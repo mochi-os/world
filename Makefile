@@ -371,6 +371,7 @@ docker: docker-stage
 # --------------------------------------------------------------------------
 
 release:
+	@$(MAKE) --no-print-directory release-publish-check
 	@mkdir -p local
 	@: > $(timing)
 	@trap '$(MAKE) release-clean' EXIT; \
@@ -392,10 +393,35 @@ release-clean:
 # across cores.
 release-build: deb rpm msi pkg docker
 
+# The package server's tree. A variable so the tests can point the check below
+# at a local directory.
+remote = root@yuzu.mochi-os.org:/srv/packages
+
+# The reindex scans all of apt/pool/main and re-signs every rpm in rpm/Packages,
+# and the upload sends both trees whole, so whatever else this tree holds there
+# goes out with world's packages. Before either runs, every file there that is
+# not world's must match the server: a core release that stopped after writing
+# its packages here would otherwise be published by this one, signed, and a
+# pool missing core's packages would publish an index without mochi-server. The
+# dry run lists what an upload with --delete would change there, directories
+# aside. `release` runs it before the build as well, so a refusal comes before
+# the docker image is pushed.
+release-publish-check:
+	@refused=; for tree in apt/pool/main rpm/Packages; do \
+	    listing=$$(rsync -n -i -rlt --delete --exclude='mochi-world_*.deb' --exclude='mochi-world-*.rpm' ../packages/$$tree/ $(remote)/$$tree/) || { echo ">>> could not compare ../packages/$$tree/ with $(remote)/$$tree/" >&2; exit 1; }; \
+	    changed=$$(printf '%s\n' "$$listing" | grep -E '^(\*deleting|.[^d])'); \
+	    if [ -n "$$changed" ]; then \
+	        echo ">>> refusing to publish: files in ../packages/$$tree/ that are not world's differ from $(remote)/$$tree/:" >&2; \
+	        printf '%s\n' "$$changed" | sed 's/^/>>>     /' >&2; \
+	        refused=1; \
+	    fi; \
+	done; \
+	[ -z "$$refused" ] || { echo ">>> finish the release they belong to, or bring this tree back to the server's copy, then release world" >&2; exit 1; }
+
 # Publish into the shared packages tree beside core's artefacts; the apt/rpm
 # indexers are core's and scan the whole pool. Writes only
 # packages/world/versions.json. Never run a core and a world release together.
-release-publish:
+release-publish: release-publish-check
 	# Not tagged here. This runs before the version bump is committed, so the
 	# tag landed on whatever HEAD happened to be - the commit declaring the
 	# PREVIOUS version - and -f meant a rebuild silently moved an existing tag.
@@ -418,26 +444,29 @@ release-publish:
 	$(MAKE) --no-print-directory release-publish-rsync
 
 # Publish to yuzu by name (not the packages.mochi-os.org alias) so the target is
-# deterministic regardless of where that record points. Only what this release
-# changed goes up, never the whole shared tree: a core release that stopped
-# between writing its files and uploading them would otherwise be published
-# here, with manifests whose signatures are still the old ones. The apt pool
-# and the stable index made from it go together, as do the rpm packages (the
-# reindex re-signs every one) and their repodata. Packages before the indexes
-# that name them, so no client meets an index naming a file not yet there; then
-# the prune, which removes only world's own superseded packages and never a file
-# of core's that this tree happens not to hold.
+# deterministic regardless of where that record points. Only world's own files
+# and the trees its packages share with core's go up, never the whole shared
+# tree: the apt pool and the stable index made from it, the rpm packages (the
+# reindex re-signs every one) and their repodata. release-publish-check has
+# already refused a shared tree whose other files differ from the server's.
+# Packages before the indexes that name them, so no client meets an index
+# naming a file not yet there: the repodata straight after the rpms, whose new
+# signatures fail dnf's checksums until it lands, and the stable suite's
+# Packages files before the InRelease and Release that hash them, which rsync
+# sorts ahead of main/. Then the prune, which removes only world's own
+# superseded packages and never a file of core's.
 release-publish-rsync:
 	@t0=$$(date +%s); \
-	rsync -av ../packages/apt/pool/main/ root@yuzu.mochi-os.org:/srv/packages/apt/pool/main/ || exit 1; \
-	rsync -av ../packages/rpm/Packages/ root@yuzu.mochi-os.org:/srv/packages/rpm/Packages/ || exit 1; \
-	rsync -av ../packages/windows/mochi-world.msi root@yuzu.mochi-os.org:/srv/packages/windows/ || exit 1; \
-	rsync -av ../packages/macos/mochi-world-amd64.pkg ../packages/macos/mochi-world-arm64.pkg root@yuzu.mochi-os.org:/srv/packages/macos/ || exit 1; \
-	rsync -av ../packages/apt/dists/stable/ root@yuzu.mochi-os.org:/srv/packages/apt/dists/stable/ || exit 1; \
-	rsync -av --delete-after ../packages/rpm/repodata/ root@yuzu.mochi-os.org:/srv/packages/rpm/repodata/ || exit 1; \
-	rsync -av --delete-after ../packages/world/ root@yuzu.mochi-os.org:/srv/packages/world/ || exit 1; \
-	rsync -av --delete-after --include='mochi-world_*.deb' --exclude='*' ../packages/apt/pool/main/ root@yuzu.mochi-os.org:/srv/packages/apt/pool/main/ || exit 1; \
-	rsync -av --delete-after --include='mochi-world-*.rpm' --exclude='*' ../packages/rpm/Packages/ root@yuzu.mochi-os.org:/srv/packages/rpm/Packages/ || exit 1; \
+	rsync -av ../packages/apt/pool/main/ $(remote)/apt/pool/main/ || exit 1; \
+	rsync -av ../packages/rpm/Packages/ $(remote)/rpm/Packages/ || exit 1; \
+	rsync -av --delete-after ../packages/rpm/repodata/ $(remote)/rpm/repodata/ || exit 1; \
+	rsync -av ../packages/windows/mochi-world.msi $(remote)/windows/ || exit 1; \
+	rsync -av ../packages/macos/mochi-world-amd64.pkg ../packages/macos/mochi-world-arm64.pkg $(remote)/macos/ || exit 1; \
+	rsync -av --exclude=InRelease --exclude=Release ../packages/apt/dists/stable/ $(remote)/apt/dists/stable/ || exit 1; \
+	rsync -av ../packages/apt/dists/stable/ $(remote)/apt/dists/stable/ || exit 1; \
+	rsync -av --delete-after ../packages/world/ $(remote)/world/ || exit 1; \
+	rsync -av --delete-after --include='mochi-world_*.deb' --exclude='*' ../packages/apt/pool/main/ $(remote)/apt/pool/main/ || exit 1; \
+	rsync -av --delete-after --include='mochi-world-*.rpm' --exclude='*' ../packages/rpm/Packages/ $(remote)/rpm/Packages/ || exit 1; \
 	echo ">>> rsync local->yuzu: $$(($$(date +%s)-t0))s" | tee -a $(timing)
 
 # Install the published version on yuzu (verified). Separate from `release`
@@ -447,4 +476,4 @@ release-publish-rsync:
 deploy:
 	./build/scripts/deploy $(version) $(DEPLOY_FLAGS)
 
-.PHONY: all run1 test test-wasm wasm clean deb deb-amd64 deb-arm64 deb-armhf rpm rpm-x86_64 rpm-aarch64 rpm-armv7hl msi pkg pkg-amd64 pkg-arm64 docker docker-stage docker-local release release-clean release-build release-publish release-publish-rsync deploy check
+.PHONY: all run1 test test-wasm wasm clean deb deb-amd64 deb-arm64 deb-armhf rpm rpm-x86_64 rpm-aarch64 rpm-armv7hl msi pkg pkg-amd64 pkg-arm64 docker docker-stage docker-local release release-clean release-build release-publish release-publish-check release-publish-rsync deploy check

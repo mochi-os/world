@@ -139,6 +139,36 @@ func TestBlockedDatagramSparesTheTick(t *testing.T) {
 	}
 }
 
+// TestRoamOutlastsThePatience: a device moving between networks stops
+// acknowledging for a few seconds, and its datagrams jam for as long. A three
+// second patience dropped it while the liveness sweep would still have kept
+// it; a link jammed past the liveness window is still closed as slow.
+func TestRoamOutlastsThePatience(t *testing.T) {
+	jammed := func(since time.Duration) *wire {
+		l := &wire{session: &record_session{closed: make(chan struct{})}, stream: &stall_stream{unblock: make(chan struct{})}, datagram: make(chan []byte, datagram_depth), closed: make(chan struct{})}
+		for range datagram_depth {
+			l.datagram <- []byte("waiting")
+		}
+		l.jammed.Store(time.Now().Add(-since).UnixNano())
+		l.write([]byte("newest"), false)
+		return l
+	}
+	select {
+	case <-jammed(4 * time.Second).closed:
+		t.Error("a link jammed through a four-second roam was closed")
+	default:
+	}
+	l := jammed(liveness + time.Second)
+	select {
+	case <-l.closed:
+		if l.reason != "slow" {
+			t.Errorf("a link jammed past the liveness window closed as %q, want slow", l.reason)
+		}
+	default:
+		t.Error("a link jammed past the liveness window was left open")
+	}
+}
+
 // TestSequenceWrap: the input-sequence comparison stays correct across the
 // uint32 rollover a multi-year session reaches (serial-number arithmetic).
 func TestSequenceWrap(t *testing.T) {

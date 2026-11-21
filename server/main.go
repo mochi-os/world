@@ -75,6 +75,7 @@ func main_serve(ready func()) int {
 	}
 	log_debug = ini_bool("log", "debug", false)
 	info("mochi-world %s starting", build_version)
+	state_prepare() // before the certificate and the listing read what it holds
 
 	games_register(air.New())
 

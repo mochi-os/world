@@ -56,12 +56,16 @@ fi
 chown -R mochi:mochi /var/lib/mochi-world
 systemctl daemon-reload
 systemctl enable mochi-world 2>/dev/null || true
-# A fresh install ($1 = 1) starts the server; an upgrade restarts it from
-# %postun, once the new binary is in place. Without the restart an upgraded
-# host keeps serving the old version, whose wire protocol and flight model the
-# new client refuses.
+# A fresh install ($1 = 1) starts the server and an upgrade ($1 >= 2) restarts
+# it. Without the restart an upgraded host keeps serving the old version, whose
+# wire protocol and flight model the new client refuses. The restart is here
+# because on an upgrade rpm runs this %post, once the new binary is in place,
+# and then the OLD package's %postun, which up to 2.2 only reloaded systemd;
+# %postun below still restarts, for whatever replaces this package.
 if [ $1 -eq 1 ]; then
     systemctl start mochi-world 2>/dev/null || true
+else
+    systemctl try-restart mochi-world.service >/dev/null 2>&1 || true
 fi
 
 %preun

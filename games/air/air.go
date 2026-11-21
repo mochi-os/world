@@ -975,7 +975,10 @@ func (i *instance) Join(player game.Player) (map[string]any, error) {
 		// a silently deleted bot is not.
 		return nil, errors.New("slot taken")
 	}
-	if i.mode == "joust" && len(i.aircraft) >= 2 {
+	// A joust seats its pair once and only once: after the start, a seat left
+	// empty is the fallen pilot's, or the deserter's, and a newcomer in it would
+	// fly a fresh armed jet into a decision that is not his.
+	if i.mode == "joust" && (i.started || len(i.aircraft) >= 2) {
 		return nil, errors.New("full")
 	}
 	// The airframe, granted like the loadout below: a valid request is
@@ -2522,9 +2525,13 @@ func (i *instance) fell(victim int, by int, cause string, other int) {
 	}
 }
 
-// verdict is a joust's first kill, waiting to know whether it was a trade.
+// verdict is a joust's first kill, waiting to know whether it was a trade. tick
+// and launched mark the kill: only a round fired by that tick, or a missile
+// numbered by that launch, is something the fallen jet left behind.
 type verdict struct {
 	winner, loser int
+	tick          uint64
+	launched      uint64
 }
 
 // reckon is a joust's first kill and what follows it. The other jet wins it,
@@ -2549,7 +2556,7 @@ func (i *instance) reckon(victim int, by int) {
 			}
 		}
 	}
-	i.decided = &verdict{winner: winner, loser: victim}
+	i.decided = &verdict{winner: winner, loser: victim, tick: i.stepped, launched: i.launched}
 }
 
 // settle finishes a decided joust once nothing the fallen jet left behind can
@@ -2563,19 +2570,20 @@ func (i *instance) settle(tick uint64) {
 }
 
 // undecided reports whether anything can still down the winner of a decided
-// joust: the fallen jet's missiles and gun rounds in flight, its wreckage while
+// joust: the missiles and gun rounds the fallen jet fired by its kill and still
+// in flight (whatever its slot fires later is not the fallen jet's), its wreckage while
 // the cloud lasts (a joust's only cloud is its kill's), or a fire burning in
 // the winner. A fuel fire runs to the explosion or the pilot's ejection, a
 // store's to its cook-off unless the round leaves the rail, an engine's until
 // it is starved out or reaches the fuel: each of them ends.
 func (i *instance) undecided(d *verdict, tick uint64) bool {
 	for _, m := range i.flying {
-		if m.shooter == d.loser {
+		if m.shooter == d.loser && m.number <= d.launched {
 			return true
 		}
 	}
 	for _, r := range i.rounds {
-		if r.Shooter == d.loser {
+		if r.Shooter == d.loser && r.Born <= d.tick {
 			return true
 		}
 	}

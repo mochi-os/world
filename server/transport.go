@@ -61,7 +61,8 @@ func transport_release() { connections.Add(-1) }
 // connections ONE address may hold at once, where the sliding-minute limiter
 // bounds connect RATE, not holds. Generous, because a household behind one NAT
 // address is ordinary; a LAN event, a campus or the load-test harness behind one
-// address raises it.
+// address raises it, and the lobby's per-address budgets (lobby_share,
+// lobby_browses) rise with it.
 const HOST_CONNECTIONS_MAXIMUM = 16
 
 // PLAYS_MINUTE is the default for [limits] plays: /play connects allowed per
@@ -75,6 +76,19 @@ const PLAYS_MINUTE = 30
 // CONNECT stream open, which stops the timer for as long as it lasts. A
 // variable so a test can shorten it.
 var transport_idle = 30 * time.Second
+
+// upgrade_deadline bounds how long an admitted connection may take to complete
+// its /play upgrade. transport_idle cannot: HTTP/3 stops it the moment a
+// request stream starts and reads that stream's HEADERS with no deadline, so a
+// peer that wrote one byte on a fresh stream held its connection for ever. A
+// real client sends its CONNECT straight after the handshake, and its SETTINGS
+// beside it. A variable so a test can shorten it.
+var upgrade_deadline = 10 * time.Second
+
+// upgraded is the context key of a connection's upgrade flag: laid by the
+// transport's ConnContext, set by the /play handler once the session is up, and
+// read when upgrade_deadline expires.
+type upgraded struct{}
 
 // UNVALIDATED_SECOND is how many connection attempts from unproven source
 // addresses the transport takes in a second before it asks each for a Retry:
@@ -216,6 +230,9 @@ func transport_start(fatal chan<- error) error {
 			debug("transport: upgrade: %v", err)
 			return
 		}
+		if flag, found := r.Context().Value(upgraded{}).(*atomic.Bool); found {
+			flag.Store(true)
+		}
 		go guard("transport connection", func() { session.CloseWithError(0, "fault") }, func() {
 			transport_serve(session)
 		})
@@ -224,8 +241,9 @@ func transport_start(fatal chan<- error) error {
 	// every QUIC handshake and only then routes a request, so a peer that
 	// completed the handshake and never asked for /play held a connection, its
 	// buffers and its goroutines, counted by nothing - and for ever, since the
-	// keep-alives above stop QUIC idling it out; transport_idle is what ends
-	// it. The budgets belong where the connection is born.
+	// keep-alives above stop QUIC idling it out; transport_idle and
+	// upgrade_deadline are what end it. The budgets belong where the connection
+	// is born.
 	// The two flags webtransport.Server.serve would have set for us, and which
 	// its ServeQUICConn refuses a connection without: taking over the accept
 	// loop means taking over the whole of what it did.
@@ -237,7 +255,7 @@ func transport_start(fatal chan<- error) error {
 	// address it claims, so the budgets below would be charged to an address
 	// anyone can forge. The server takes no 0-RTT data, so waiting for the
 	// handshake costs it nothing.
-	quictransport := &quic.Transport{Conn: connection, VerifySourceAddress: transport_verify}
+	quictransport := &quic.Transport{Conn: connection, VerifySourceAddress: transport_verify, ConnContext: transport_context}
 	listener, err := quictransport.Listen(tlsconf, quicconf)
 	if err != nil {
 		return fmt.Errorf("transport listen %s: %w", address, err)
@@ -263,6 +281,13 @@ func transport_accept(listener quic_listener, server *webtransport.Server) error
 		}
 		go guard("transport accept", func() { connection.CloseWithError(0, "fault") }, func() {
 			defer transport_drop(address)
+			flag, _ := connection.Context().Value(upgraded{}).(*atomic.Bool)
+			deadline := time.AfterFunc(upgrade_deadline, func() {
+				if flag == nil || !flag.Load() {
+					connection.CloseWithError(0, "upgrade")
+				}
+			})
+			defer deadline.Stop()
 			// The webtransport server's own method, not http3's: it registers
 			// the session manager that Upgrade later looks the connection up
 			// in. Serves until the connection closes, which is after the
@@ -271,6 +296,12 @@ func transport_accept(listener quic_listener, server *webtransport.Server) error
 			_ = server.ServeQUICConn(connection)
 		})
 	}
+}
+
+// transport_context lays each connection's upgrade flag in its context, where
+// both the /play handler's request and transport_accept can reach it.
+func transport_context(parent context.Context, _ *quic.ClientInfo) (context.Context, error) {
+	return context.WithValue(parent, upgraded{}, &atomic.Bool{}), nil
 }
 
 // quic_listener is what transport_accept needs of a QUIC listener, as an
@@ -377,8 +408,10 @@ const datagram_depth = 8
 // write finding the queue full - before it is closed as slow, as a full
 // reliable queue is. A peer that has stopped acknowledging gets no more of
 // them, and its player leaves rather than being sent snapshots into a void
-// until QUIC's idle timer notices.
-var datagram_patience = 3 * time.Second
+// until QUIC's idle timer notices. It is the liveness window: a device roaming
+// between networks stops acknowledging for as long as it stops sending, and the
+// sweep forgives that much silence. A variable so a test can shorten it.
+var datagram_patience = liveness
 
 // queue_bytes bounds the payload one connection may have waiting for the
 // consumer. The 256-message channel depth alone permits 256 x frame_most.

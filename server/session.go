@@ -108,8 +108,9 @@ type session struct {
 	// owner's match-list poll. owner is the pilot token (stable across
 	// reconnects); offered is its last heartbeat; withdrawn is set by the lobby
 	// goroutine for the tick loop to act on, since only the tick goroutine may
-	// close a session; joined latches once anyone connects and the offer rules
-	// stop applying.
+	// close a session; joined latches once anyone connects and the heartbeat
+	// stops applying. The per-address cap (sessions_offered) counts on whether
+	// anyone is connected now, not on whether anyone ever was.
 	owner     string
 	offered   time.Time
 	joined    bool
@@ -154,20 +155,22 @@ type offer struct {
 	pilot   string
 }
 
-// OFFERS_MAXIMUM is the default for [limits] offers: the unjoined offers one
-// address may hold. The pilot token is the caller's own choice, so one offer per
-// pilot bounds nothing for a caller who sends a fresh token each time, and two
-// addresses heartbeating fifty offers each held every session the server has.
-// Three is generous for a household.
+// OFFERS_MAXIMUM is the default for [limits] offers: the matches one address
+// may hold with nobody in them. The pilot token is the caller's own choice, so
+// one offer per pilot bounds nothing for a caller who sends a fresh token each
+// time, and two addresses heartbeating fifty offers each held every session the
+// server has. Three is generous for a household.
 const OFFERS_MAXIMUM = 3
 
-// sessions_offered is how many live offers count against this one's creator:
-// unjoined, not already withdrawn, and not the pilot's own, which the create
-// replaces. Called with sessions_lock held.
+// sessions_offered is how many matches count against this one's creator: those
+// nobody is connected to, not already withdrawn, and not the pilot's own, which
+// the create replaces. A match that was flown counts again once it stands
+// empty: it lives until the idle sweep, and a create, a join and a leave would
+// otherwise buy one more each time round. Called with sessions_lock held.
 func sessions_offered(o offer) int {
 	held := 0
 	for _, s := range sessions {
-		if s.creator == o.creator && !s.joined && !s.withdrawn && (o.pilot == "" || s.owner != o.pilot) {
+		if s.creator == o.creator && s.connected == 0 && !s.withdrawn && (o.pilot == "" || s.owner != o.pilot) {
 			held++
 		}
 	}

@@ -61,7 +61,7 @@ func ending(i *instance, top, low *craft) string {
 				fallen, other = low, top
 			}
 			fallen.wait = math.Inf(1)
-			i.decided = &verdict{winner: seat(other), loser: seat(fallen)}
+			i.decided = &verdict{winner: seat(other), loser: seat(fallen), tick: i.stepped, launched: i.launched}
 		case d != nil && felled(i.aircraft[d.winner]):
 			i.finish(-1, -1)
 		}
@@ -499,6 +499,53 @@ func TestJoustPosthumous(t *testing.T) {
 		}
 		run(i)
 		outcome(t, i, 0, 1)
+	})
+}
+
+// TestJoustSeated: a started joust seats nobody new. The fallen pilot leaving
+// in the decision window frees his slot, and a newcomer in it would fly a fresh
+// armed jet into a decision that is not his; and what that slot fires after the
+// kill is not the fallen jet's, so it holds nothing open.
+func TestJoustSeated(t *testing.T) {
+	t.Run("a join after the start", func(t *testing.T) {
+		for _, slot := range []int{1, 2} { // the fallen pilot's, which the server seats a joiner in first, and a fresh one
+			i := build(t, "joust", nil, 2)
+			i.kill(1, 0)
+			i.Leave(game.Player{Slot: 1})
+			if i.finished {
+				t.Fatal("the fallen pilot's leaving finished the match: this case needs the decision window open")
+			}
+			if _, err := i.Join(game.Player{Name: "late", Slot: slot}); err == nil {
+				t.Errorf("a newcomer took slot %d of a started joust in its decision window", slot)
+			}
+		}
+	})
+	t.Run("what the slot fires after the kill", func(t *testing.T) {
+		i := build(t, "joust", map[string]any{"missiles": true}, 2)
+		i.stepped, i.launched = 120, 3 // two seconds in, three rounds off the rails
+		i.kill(1, 0)
+		i.debris = nil // the kill's cloud holds any joust open by itself
+		d := i.decided
+		if d == nil {
+			t.Fatal("the kill decided nothing")
+		}
+		later := d.tick + 1
+		for _, c := range []struct {
+			name   string
+			rounds []battle.Round
+			flying []*missile
+			want   bool
+		}{
+			{"a round fired at the kill", []battle.Round{{Shooter: 1, Born: d.tick}}, nil, true},
+			{"a missile launched by the kill", nil, []*missile{{shooter: 1, target: 0, number: d.launched, life: missile_life}}, true},
+			{"a round fired after the kill", []battle.Round{{Shooter: 1, Born: later}}, nil, false},
+			{"a missile launched after the kill", nil, []*missile{{shooter: 1, target: 0, number: d.launched + 1, life: missile_life}}, false},
+		} {
+			i.rounds, i.flying = c.rounds, c.flying
+			if got := i.undecided(d, later); got != c.want {
+				t.Errorf("%s: undecided %v, want %v", c.name, got, c.want)
+			}
+		}
 	})
 }
 

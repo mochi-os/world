@@ -13,3 +13,7 @@ package main
 func state_directory() string {
 	return "/var/lib/mochi-world"
 }
+
+// state_prepare does nothing off Windows: the packages make the directory and
+// give it to the account the server runs as, and it has never moved.
+func state_prepare() {}

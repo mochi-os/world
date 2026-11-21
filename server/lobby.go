@@ -49,14 +49,20 @@ const (
 // refuses.
 const LOBBY_CONNECTIONS_MAXIMUM = 512
 
-// LOBBY_HOST_CONNECTIONS_MAXIMUM caps the lobby connections ONE address may hold
-// at once, as HOST_CONNECTIONS_MAXIMUM does the transport's: without it one
-// client opening keep-alive connections - a 429 keeps one open as well as a 200
-// does - held all 512 and nobody else could read the status, list a match or
-// fetch a map. A browser holds up to six HTTP/1.1 connections to a host and the
-// client polls two or three things at once, so sixteen players behind one
-// address fit inside it.
-const LOBBY_HOST_CONNECTIONS_MAXIMUM = 64
+// LOBBY_HOST_CONNECTIONS_PLAYER is the lobby connections ONE address may hold at
+// once for each player [limits] hosts lets it seat, as hosts caps the
+// transport's: without a cap one client opening keep-alive connections - a 429
+// keeps one open as well as a 200 does - held all 512 and nobody else could
+// read the status, list a match or fetch a map. A browser holds up to six
+// HTTP/1.1 connections to a host and the client polls two or three things at
+// once, so four a player is enough, and an operator raising hosts for a LAN
+// event raises this share with it.
+const LOBBY_HOST_CONNECTIONS_PLAYER = 4
+
+// lobby_share is the lobby connections one address may hold at once.
+func lobby_share() int {
+	return LOBBY_HOST_CONNECTIONS_PLAYER * ini_int("limits", "hosts", HOST_CONNECTIONS_MAXIMUM)
+}
 
 // listener_limit caps accepted connections, in all and per address. Excess over
 // maximum waits in the kernel's accept queue rather than being refused, and the
@@ -147,7 +153,7 @@ func lobby_start(fatal chan<- error) error {
 	if err != nil {
 		return fmt.Errorf("lobby listen %s: %w", address, err)
 	}
-	listener = listener_limit(listener, LOBBY_CONNECTIONS_MAXIMUM, LOBBY_HOST_CONNECTIONS_MAXIMUM)
+	listener = listener_limit(listener, LOBBY_CONNECTIONS_MAXIMUM, lobby_share())
 	info("lobby listening on %s", address)
 	if certificate_file != "" || acme_manager != nil {
 		// TLS resolves per handshake through certificate_get, so file
@@ -674,18 +680,22 @@ func lobby_retire(r *http.Request) bool {
 // heartbeat (#77).
 var browses = map[string][]time.Time{}
 
-// BROWSES_MINUTE is the default for [limits] browses, sized from the transport's
-// own figure for one address, HOST_CONNECTIONS_MAXIMUM players: a player on the
-// server page makes one /poll every 3 s, and a player in a match polls the
-// lobby chat at the same rate, so each spends 20 a minute. Sixteen of them are
-// 320, and the rest covers the map each fetches to join. At 120 the stock
-// client's three separate polls - 44 a minute - admitted two players behind one
-// address, and the third saw the server flicker unreachable and lost the match
-// they were offering.
-const BROWSES_MINUTE = 400
+// BROWSES_PLAYER is the default for [limits] browses for each player [limits]
+// hosts lets one address seat: a player on the server page makes one /poll every
+// 3 s, and a player in a match polls the lobby chat at the same rate, so each
+// spends 20 a minute, and the rest covers the map each fetches to join. At 120
+// for an address the stock client's three separate polls - 44 a minute -
+// admitted two players behind it, and the third saw the server flicker
+// unreachable and lost the match they were offering.
+const BROWSES_PLAYER = 25
+
+// lobby_browses is the reads one address may make a minute.
+func lobby_browses() int {
+	return ini_int("limits", "browses", BROWSES_PLAYER*ini_int("limits", "hosts", HOST_CONNECTIONS_MAXIMUM))
+}
 
 func lobby_browse(r *http.Request) bool {
-	return lobby_permit(browses, r, ini_int("limits", "browses", BROWSES_MINUTE))
+	return lobby_permit(browses, r, lobby_browses())
 }
 
 // lobby_permit is the shared per-host sliding-minute limiter.

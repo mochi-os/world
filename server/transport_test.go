@@ -12,6 +12,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -42,6 +43,9 @@ func TestMain(m *testing.M) {
 	// every session test below then also shows that a live session's open
 	// CONNECT stream holds the timer off.
 	transport_idle = time.Second
+	// Past transport_idle, so a connection with no request at all still meets
+	// the idle timer first, and far past a local upgrade.
+	upgrade_deadline = 2 * time.Second
 	games_register(echo_new())
 	games_register(air.New())
 	if err := certificate_start(); err != nil {
@@ -1050,6 +1054,61 @@ func TestLiveSessionOutlastsTheIdleTimeout(t *testing.T) {
 	}
 }
 
+// TestSilentRequestIsClosed: HTTP/3 stops its idle timer when a request stream
+// starts and reads that request's HEADERS with no deadline, so one byte on a
+// fresh stream - a HEADERS frame's type - held the connection and its budget
+// slots for ever. A connection not upgraded by upgrade_deadline is closed.
+func TestSilentRequestIsClosed(t *testing.T) {
+	before := connections.Load()
+	connection := quiet(t)
+	defer connection.CloseWithError(0, "")
+	background, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stream, err := connection.OpenStreamSync(background)
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	if _, err := stream.Write([]byte{0x01}); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	select {
+	case <-connection.Context().Done():
+	case <-time.After(upgrade_deadline + 5*time.Second):
+		t.Fatalf("a connection holding a request's first byte was still open %v past the upgrade deadline", 5*time.Second)
+	}
+	var closed *quic.ApplicationError
+	if cause := context.Cause(connection.Context()); !errors.As(cause, &closed) || closed.ErrorMessage != "upgrade" {
+		t.Errorf("closed by %v, want the upgrade deadline", cause)
+	}
+	for end := time.Now().Add(2 * time.Second); connections.Load() > before && time.Now().Before(end); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := connections.Load(); got > before {
+		t.Errorf("%d connections held after the silent one closed, want at most the %d before it", got, before)
+	}
+}
+
+// TestUpgradeOutlastsTheDeadline is the control: a connection that completed
+// its /play upgrade keeps it past upgrade_deadline.
+func TestUpgradeOutlastsTheDeadline(t *testing.T) {
+	s, err := sessions_create("echo", "test", "upgrade test", 4, nil)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	p := dial(t)
+	defer p.session.CloseWithError(0, "")
+	p.send(t, map[string]any{"kind": "join", "session": s.identifier, "name": "probe", "protocol": protocol})
+	if welcome := p.receive(t); text(welcome, "kind") != "welcome" {
+		t.Fatalf("expected welcome, got %v", welcome)
+	}
+	time.Sleep(upgrade_deadline + 500*time.Millisecond)
+	select {
+	case <-p.session.Context().Done():
+		t.Fatalf("the upgrade deadline closed a connection whose session was live: %v", context.Cause(p.session.Context()))
+	default:
+	}
+}
+
 // deaf is a client socket that sends but never hears an answer: a handshake
 // from it never completes, as one from a forged source address never does. It
 // reads and discards every packet, so deadlines and Close still end a read. It
@@ -1155,5 +1214,39 @@ func TestOffersPerAddress(t *testing.T) {
 	}
 	if code, refusal := create("198.51.100.21:1", "offer-cap-other"); code != 200 {
 		t.Errorf("another address was refused because the first held its offers: %d %s", code, refusal)
+	}
+}
+
+// TestEmptyMatchesCountAsOffers: joined latches on the first connection, the
+// creator's own included, so a match created, flown and left stopped counting
+// against its address and lived until the idle sweep - one more for each create,
+// join and leave. The cap counts every match of the address with nobody in it.
+func TestEmptyMatchesCountAsOffers(t *testing.T) {
+	const address = "198.51.100.30"
+	cases := []*session{
+		{identifier: "empty-offer", creator: address, owner: "a", created: time.Now()},
+		{identifier: "empty-left", creator: address, owner: "b", joined: true, created: time.Now()},
+		{identifier: "empty-flying", creator: address, owner: "c", joined: true, connected: 1, created: time.Now()},
+		{identifier: "empty-withdrawn", creator: address, owner: "d", joined: true, withdrawn: true, created: time.Now()},
+		{identifier: "empty-own", creator: address, owner: "e", joined: true, created: time.Now()},
+		{identifier: "empty-other", creator: "198.51.100.31", owner: "f", joined: true, created: time.Now()},
+	}
+	sessions_lock.Lock()
+	for _, s := range cases {
+		sessions[s.identifier] = s
+	}
+	sessions_lock.Unlock()
+	t.Cleanup(func() {
+		sessions_lock.Lock()
+		for _, s := range cases {
+			delete(sessions, s.identifier)
+		}
+		sessions_lock.Unlock()
+	})
+	sessions_lock.RLock()
+	held := sessions_offered(offer{creator: address, pilot: "e"})
+	sessions_lock.RUnlock()
+	if held != 2 {
+		t.Errorf("%d matches counted against the address, want the unjoined offer and the match its creator left", held)
 	}
 }

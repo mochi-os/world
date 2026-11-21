@@ -199,6 +199,37 @@ func TestTransportBudgetsAreConfigurable(t *testing.T) {
 	}
 }
 
+// TestLobbyBudgetsFollowHosts: the lobby's per-address connection share and its
+// browse budget were figures sized for sixteen players, so an operator raising
+// [limits] hosts for a LAN event let the players' game connections in and then
+// refused their server pages. Both follow hosts, at the ratio they had at its
+// default, and an explicit [limits] browses still wins.
+func TestLobbyBudgetsFollowHosts(t *testing.T) {
+	if share, reads := lobby_share(), lobby_browses(); share != 64 || reads != 400 {
+		t.Errorf("at the default hosts the lobby share is %d and the browse budget %d, want 64 and 400", share, reads)
+	}
+	t.Setenv("MOCHI_LIMITS_HOSTS", "64")
+	if share, reads := lobby_share(), lobby_browses(); share != 256 || reads != 1600 {
+		t.Errorf("under [limits] hosts = 64 the lobby share is %d and the browse budget %d, want 256 and 1600", share, reads)
+	}
+	browses = map[string][]time.Time{}
+	request := httptest.NewRequest("GET", "/poll", nil)
+	request.RemoteAddr = "203.0.113.160:5555"
+	allowed := 0
+	for range 1700 {
+		if lobby_browse(request) {
+			allowed++
+		}
+	}
+	if allowed != 1600 {
+		t.Errorf("one address made %d reads in a minute under [limits] hosts = 64, want 1600", allowed)
+	}
+	t.Setenv("MOCHI_LIMITS_BROWSES", "500")
+	if reads := lobby_browses(); reads != 500 {
+		t.Errorf("the browse budget is %d under [limits] browses = 500", reads)
+	}
+}
+
 // TestHostConnectionReleaseForgetsTheAddress — the map must not retain an entry
 // for every address that has ever connected, or the cap becomes its own leak.
 func TestHostConnectionReleaseForgetsTheAddress(t *testing.T) {

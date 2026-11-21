@@ -73,7 +73,10 @@ variable as **MOCHI\_<SECTION>\_<KEY>** (for example
     listing id (*world.id*) - what makes a rename update the existing
     listing rather than create a second one. Default */var/lib/mochi-world*,
     or *%ProgramData%\\Mochi\\world* on Windows (the [acme] cache shares that
-    default via its own key).
+    default via its own key). On Windows the server restricts this directory,
+    and the [acme] cache, to SYSTEM and Administrators at each start, and moves
+    in what an earlier release kept in *\\var\\lib\\mochi-world* on the same
+    drive when the new directory has no *world.id* yet.
 
 ## [*service*]
 
@@ -191,17 +194,20 @@ hash, which the lobby advertises.
 
 **browses**
 :   Status, match-list, chat and map reads allowed per client address per
-    minute. Default *400*: a player spends about 20 a minute, on the server
-    page or in a match, so this admits sixteen behind one address with room
-    for the map each fetches to join.
+    minute. Default *25* for each of **hosts**, *400* at its default: a player
+    spends about 20 a minute, on the server page or in a match, so this admits
+    as many players behind one address as **hosts** does, with room for the
+    map each fetches to join.
 
 **offers**
-:   Matches one client address may hold open that nobody else has joined.
-    Default *3*.
+:   Matches one client address may hold open with nobody connected to them:
+    offers nobody has joined yet, and matches everyone has left. Default *3*.
 
 **hosts**
 :   Game connections one client address may hold at once. Default *16*.
-    Raise it for a LAN event or a campus behind one address.
+    Raise it for a LAN event or a campus behind one address; the lobby
+    connections that address may hold at once (four for each) and the
+    **browses** default rise with it.
 
 **plays**
 :   Game connections one client address may open per minute. Default *30*.

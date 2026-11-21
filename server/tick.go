@@ -13,6 +13,11 @@ import (
 	"world/game"
 )
 
+// liveness is how long a joined player may go without sending an input before
+// the sweep removes them, which is what a link going quiet while its device
+// roams between networks has to fit inside.
+const liveness = 15 * time.Second
+
 // session_run is the session's tick goroutine: it owns the instance and the
 // player set, drains orders from connections, steps the simulation at the
 // game's fixed rate, and fans out snapshots and events.
@@ -54,7 +59,7 @@ func session_run(s *session, g game.Game) {
 				// still ACKs), but a live client streams inputs every frame. Remove
 				// outright rather than nil-ing the link - a timed-out join has no reader
 				// (#176) - and a later duplicate leave is a no-op.
-				if !p.seen.IsZero() && time.Since(p.seen) > 15*time.Second {
+				if !p.seen.IsZero() && time.Since(p.seen) > liveness {
 					session_remove(s, slot)
 					continue
 				}
