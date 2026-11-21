@@ -4,8 +4,9 @@
 #
 # A .pkg has no uninstall hook, so this script is installed alongside the
 # server and removes everything the installer placed. Unlike mochi-server's
-# uninstaller, the state directory goes too: /var/lib/mochi-world holds only
-# the regenerable ACME certificate cache. The _mochi account is kept - it is
+# uninstaller, the state directory goes too: /var/lib/mochi-world holds the
+# ACME certificate cache and world.id, the stable listing id, so a server
+# installed again is listed as a new one. The _mochi account is kept - it is
 # shared with mochi-server, which may still be installed - and so is the
 # _mochi-world group, which that server gives its world socket.
 
@@ -47,7 +48,7 @@ echo "Removing installed files ..."
 rm -f "$plist"
 rm -f /usr/local/sbin/mochi-world
 
-# Regenerable ACME certificate cache; safe to remove.
+# The ACME certificate cache and world.id; a reinstall lists as a new server.
 rm -rf /var/lib/mochi-world
 
 # Configuration and its packaged default; a reinstall copies the default in

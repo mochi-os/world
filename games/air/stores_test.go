@@ -886,6 +886,9 @@ func TestSeparation(t *testing.T) {
 // enough apart that neither jet starts inside the other's Rmax, and near
 // enough that a fair share start inside both radars' reach.
 func TestOpening(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	if Draw(7) != Draw(7) {
 		t.Fatal("one seed drew two openings: a match and its client would disagree")
 	}
@@ -1331,6 +1334,9 @@ func TestStoreOrder(t *testing.T) {
 // sees the fire. The machine sees it at once, the expert inside a couple of
 // seconds, and the novice may not see it before the warhead cooks off.
 func TestStoreVigil(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	const fuse = 12.0
 	for _, tier := range []string{"superhuman", "expert", "intermediate", "novice"} {
 		missed, seen, total := 0, 0, 0.0

@@ -16,6 +16,9 @@ import (
 // together: every tick the gate is open the bot asks for a round, and every
 // tick it is shut the bot does not.
 func TestGateRecord(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	i := build(t, "furball", map[string]any{"missiles": true, "weapons": "fox2",
 		"bots": map[string]any{"expert": 1.0, "intermediate": 1.0}}, 0)
 	defer i.Close()
@@ -101,6 +104,9 @@ func TestEvolveAgainstArc(t *testing.T) {
 // every tick for a shot that could not be taken. The missiles arm is the
 // control: the same fight does reach the zone when a launch is possible.
 func TestNoHeaterZoneWithoutMissiles(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	for _, missiles := range []bool{true, false} {
 		parameters := map[string]any{"missiles": missiles, "bots": map[string]any{"expert": 4.0}}
 		if missiles {

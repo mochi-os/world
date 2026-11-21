@@ -866,6 +866,9 @@ func TestPursuerReadsAStaleLookInTheAir(t *testing.T) {
 // where the looks left him over the sea, the range was off by the wind's
 // drift since the look, and the flare went at other ranges.
 func TestDecideReadsStaleLooksInTheAir(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	const tick = 600
 	now := float64(tick) / 60
 	// decided is the bot's brain after one decide, its jet and the pilot's
@@ -946,6 +949,9 @@ func TestDecideReadsStaleLooksInTheAir(t *testing.T) {
 // it is supported inside. Read where the looks left them over the sea, each
 // stood 3.3 m off in a 25 m/s wind, and the calls changed with the wind.
 func TestSectionReadsStaleLooksInTheAir(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	const tick, age = 600, 8 // inside the expert's nine-tick delay: the looks stand
 	now, then := float64(tick)/60, float64(tick-age)/60
 	type jet struct {
@@ -1358,6 +1364,9 @@ func TestComposeTrimsThroughTheAir(t *testing.T) {
 // angles still air judges it, and so is the rope's own nose gate; over the
 // ground the drift angle, seven degrees, swings them.
 func TestDefenceReadsTheAir(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	// defend flies the expert for half a second with the drone placed astern
 	// each tick and its track handed over (astern, where nobody sees), and names
 	// what it chose: its mode, and whether the guns jink ran.
@@ -1699,6 +1708,9 @@ func TestPerchReadsTheAir(t *testing.T) {
 // saddled rather than starved, and where the stalemate's lag cut toward his
 // six goes.
 func TestOffenceReadsTheAir(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	// engage flies the expert for half a second with the drone placed ahead
 	// each tick and its track handed over, and returns its brain.
 	engage := func(still bool, place func(expert, drone *craft), prime func(b *brain)) *brain {
@@ -1789,6 +1801,9 @@ func TestOffenceReadsTheAir(t *testing.T) {
 // the ground his track's drift angle would swing his tail toward or away from
 // me.
 func TestHeaterReachReadsHisHeading(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	down := trades.Scale(1 / trades.Length())
 	across := down.Cross(flight.Vec3{Y: 1})
 	const tick = 1000
@@ -1834,6 +1849,9 @@ func TestHeaterReachReadsHisHeading(t *testing.T) {
 // air. Crossing the wind, the expert turns on him at the angle still air
 // does; read off his track, the drift angle would move the commitment.
 func TestSandwichReadsHisHeading(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	down := trades.Scale(1 / trades.Length())
 	across := down.Cross(flight.Vec3{Y: 1})
 	turned := func(along flight.Vec3, degrees float64) flight.Vec3 {
@@ -1953,6 +1971,9 @@ var scriptedAim flight.Vec3
 // first look at me, his 3/9 line with me on the gun, my 3/9 line with him
 // coming, and his turn toward me as he comes nose on.
 func TestScriptReadsTheAir(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	rng := rand.New(rand.NewSource(7))
 	cases, differ := 0, 0
 	seen := map[string]int{}
@@ -2533,6 +2554,9 @@ func TestDuelBearingReadsTheAir(t *testing.T) {
 // degrees of my path - and my path is the one I fly through the air. Across
 // the wind, my heading swept through that edge, it drifts where still air does.
 func TestGlareReadsTheAir(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	across := trades.Cross(flight.Vec3{Y: 1}).Normalize()
 	run := func(still bool, off float64) (string, flight.Vec3) {
 		made, _ := New().Create(game.Session{Identifier: "glare", Game: "air", Mode: "teams", Capacity: 16, Seed: 5,

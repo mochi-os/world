@@ -148,6 +148,9 @@ func TestBanditBvr(t *testing.T) {
 // The gun half: the novice, who alone takes the head-on snapshot, pulls the
 // trigger on the run-in, and held its core must not kick for it.
 func TestBanditJoustHold(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	type outcome struct {
 		early   int    // missiles that left before either jet crossed the other's 3/9 line
 		pressed int    // frames the brain pulled the trigger before the crossing

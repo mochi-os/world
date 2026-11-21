@@ -81,6 +81,9 @@ func TestDeterminism(t *testing.T) {
 // ticks the positions have messy enough mantissas that ZERO of 8 agreed. So
 // this asks for eight respawns and requires all eight to match.
 func TestSpacedRespawnIsDeterministic(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	respawn := func() flight.Vec3 {
 		bots_live.Store(0)
 		made, err := (&Air{}).Create(game.Session{Identifier: "spacedrespawn", Game: "air",

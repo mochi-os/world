@@ -28,7 +28,8 @@ The server provides:
 
 It runs as the dedicated **mochi** user when installed from the deb/rpm
 package, logs to standard output (captured by the journal under systemd),
-and needs no state directory except the optional ACME certificate cache.
+and keeps its state - the stable listing id and the optional ACME certificate
+cache - in */var/lib/mochi-world*.
 
 # OPTIONS
 
@@ -216,7 +217,8 @@ than its literal address, since a single subscriber is normally given a whole
 
 */var/lib/mochi-world*
 :   Persistent state: ACME certificate cache and the stable listing id
-    (*world.id*).
+    (*world.id*). Purging the package, or the macOS uninstaller, removes it;
+    the server is then listed as a new one.
 
 */usr/lib/systemd/system/mochi-world.service*
 :   systemd unit shipped by the deb/rpm packages. Override it with a drop-in

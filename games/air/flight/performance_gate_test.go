@@ -22,6 +22,9 @@ import (
 
 // TestTopSpeedGate: level-held terminal speed, the drag-and-thrust anchor.
 func TestTopSpeedGate(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	terminal := func(altitude float64) (float64, float64) {
 		m := energy()
 		m.State = Level(m, Vec3{Y: altitude}, Vec3{X: 1}, 220, 2500)

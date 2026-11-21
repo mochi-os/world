@@ -26,6 +26,9 @@ func cruiser(fuel float64) *Model {
 // fuel law, not a parallel estimate. The last point is slow enough for the
 // leading edge flaps to be down.
 func TestCruiseAgreesWithFlight(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	for _, c := range []struct{ feet, mach float64 }{{30000, 0.8}, {10000, 0.5}, {15000, 0.35}, {15000, 0.30}} {
 		m := cruiser(3629)
 		altitude := c.feet * foot

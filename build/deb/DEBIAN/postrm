@@ -8,7 +8,9 @@ case "$1" in
 	purge)
 		systemctl daemon-reload >/dev/null 2>&1 || true
 
-		# Holds only the regenerable ACME certificate cache; safe to remove.
+		# The server's state: the ACME certificate cache and world.id, its
+		# stable listing id. A purge removes both, so a server installed again
+		# is listed as a new one and its old entry lapses on its own.
 		# Never touch /var/lib/mochi or /var/cache/mochi - those belong to
 		# mochi-server. The mochi user and group are kept: they are shared
 		# with mochi-server, which may still be installed.

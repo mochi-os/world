@@ -22,7 +22,7 @@ jobs:
         with:
           # The go.mod toolchain directive is the floor; this only has to be
           # new enough to honour it.
-          go-version: '1.25'
+          go-version: '1.26'
 
       - name: Vet, build, short tests and the wasm compile
         run: make check

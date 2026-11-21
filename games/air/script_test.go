@@ -175,6 +175,9 @@ func TestScriptCircles(t *testing.T) {
 // flying the run-in. The expert and the superhuman run in at a height off his and
 // pass at 1.3 bubbles or more, so the bubble never costs them the lead turn.
 func TestScriptPass(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	for _, level := range []string{"novice", "intermediate", "expert", "superhuman"} {
 		for seed := uint64(1); seed <= 8; seed++ {
 			for _, offset := range []float64{0, 300, -300} {
@@ -434,6 +437,9 @@ func approached(t *testing.T, level string, seed uint64, entry, offset float64, 
 // the same 37 went by inside it, without escape's gravity 24 (85-93 m), and
 // pulled rather than pushed 43 (50-142 m).
 func TestScriptClearsTheCrossing(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	cross := func(level string, own, his, out, angle, dive, height float64) float64 {
 		b := NewBandit(level, 1, "", false, false, "guns", 0, false)
 		b.Spawn(flight.Vec3{Y: height}, flight.Vec3{X: own})
@@ -730,6 +736,9 @@ func tow(m *flight.Model, in flight.Inputs) {
 // at a quarter of the speed it reported: the bandit porpoised behind it,
 // alpha 28 to -5 degrees every second, and the bounds stood at 4 km and 80 s.
 func TestScriptStraight(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	b := NewBandit("expert", 1, "", false, false, "guns", 0, false)
 	b.Spawn(flight.Vec3{Y: 4572}, flight.Vec3{X: 200})
 	player := flight.Level(b.craft.model, flight.Vec3{X: 300, Y: 4572}, flight.Vec3{X: 1}, 200, 2500)
@@ -998,6 +1007,9 @@ func TestScriptHoldsThePursuer(t *testing.T) {
 // 5 s from level flight and 7.5 s from a 30 degree climb; flown to the horizon
 // on four tenths of the stick it took 5.2-5.9 s and 9.0 s.
 func TestScriptRegainsNoseLow(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	for _, level := range []string{"novice", "intermediate", "expert", "superhuman"} {
 		for _, start := range []struct{ height, climb, within float64 }{{3050, 0, 5}, {4570, 0, 5}, {4570, 30, 7.5}} {
 			b := NewBandit(level, 1, "", false, true, "fox2", 0, false)

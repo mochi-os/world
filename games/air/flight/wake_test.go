@@ -463,6 +463,9 @@ func TestCull(t *testing.T) {
 // slower. The two are timed in interleaved rounds and each round's quickest
 // kept, so a busy machine does not decide it.
 func TestWakeBudget(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	w := dense()
 	pieces := w.Near(2, Vec3{X: 60 * 34, Y: 2985}, 40, 0)
 	if len(pieces) != wake_pieces {

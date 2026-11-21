@@ -55,6 +55,9 @@ func parallel_digest(i *instance) []float64 {
 // every tick, bit for bit, and the events each raised. AIR_PARALLEL_TICKS
 // flies longer (3,600 is a minute).
 func TestParallelIdentical(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	ticks, _ := strconv.Atoi(os.Getenv("AIR_PARALLEL_TICKS"))
 	if ticks == 0 {
 		ticks = 900 // past the first respawns, which read every jet's position

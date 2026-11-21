@@ -47,6 +47,9 @@ func settle(t *testing.T, fuel float64) (float64, float64) {
 // real jet's approach numbers — 8.1° alpha at roughly 135 kt (69 m/s) at a
 // typical trap weight (about half fuel).
 func TestOnspeed(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	speed, a := settle(t, 2500)
 	if math.Abs(a-8.1*math.Pi/180) > 1.2*math.Pi/180 {
 		t.Fatalf("on-speed alpha %.1f°, want ~8.1°", a*180/math.Pi)
@@ -59,6 +62,9 @@ func TestOnspeed(t *testing.T) {
 
 // TestOnspeedHeavy: heavier jets fly faster approaches at the same alpha.
 func TestOnspeedHeavy(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	light, _ := settle(t, 1000)
 	heavy, _ := settle(t, 4500)
 	if heavy <= light+1 {

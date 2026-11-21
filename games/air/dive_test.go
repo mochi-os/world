@@ -18,6 +18,9 @@ import (
 // plain invariant, not the recorded incident - with no one to fight the energy
 // floor engages at once, so it passes against the code that produced it too.
 func TestDiveRecovery(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	for _, level := range []string{"novice", "intermediate", "expert", "superhuman"} {
 		for _, dive := range []float64{45, 60, 77, 85} {
 			b := NewBandit(level, 5, "", false, false, "", 0, false)

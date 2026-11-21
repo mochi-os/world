@@ -107,6 +107,9 @@ func onsetGain(kt, stepDeg float64, gear bool) float64 {
 // it awaits its fix; the low-speed UA deficiency is logged as the baseline the
 // fix must move.
 func TestPIOTracking(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	t.Log("UA law, 6° step — PIO onset gain by speed (higher = better):")
 	for _, kt := range []float64{180, 200, 220, 250, 280, 300, 350, 400} {
 		g := onsetGain(kt, 6, false)

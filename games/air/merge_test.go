@@ -13,6 +13,9 @@ import (
 // merge. A fast coherent roll is readable; the sign changing is not, so this
 // counts roll REVERSALS in the four seconds around the pass, not roll rate.
 func TestMergeRoll(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	for _, level := range []string{"novice", "intermediate", "expert", "superhuman"} {
 		total, worst := 0.0, 0.0
 		for seed := 1; seed <= 5; seed++ {

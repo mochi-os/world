@@ -242,6 +242,9 @@ func handsoff(frame Frame, spawn Vec3, east Vec3) (heights []float64, pitches []
 // up nowhere: gravity is the sea's normal wherever the jet is, and a height
 // is above the sea there.
 func TestFlightAnywhere(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	base, pitch := handsoff(scene, Vec3{Y: 5000}, Vec3{X: 1})
 	far, _ := scene.Sea(2000000, -500000)
 	_, level := scene.Sea(2000000, -500000)
@@ -298,6 +301,9 @@ func TestNoWrap(t *testing.T) {
 // and in a gusty trade wind laid in the world's axes. The frame is
 // bookkeeping; a move that turned, rolled or slowed the jet would show here.
 func TestReframedFlight(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	for _, weather := range []Environment{{}, {Seed: 7, Wind: Vec3{X: -12.1, Z: 4.4}, Turbulence: 1.5}} {
 		reframed(t, weather)
 	}

@@ -172,6 +172,9 @@ func laid(i *instance, c *craft, place flight.Place, heading, speed float64) {
 // jets. Its bots spawn over the sea and fly, fight and fire there, and the sea
 // kills a jet only at the sea. Code reading y as height fails here at once.
 func TestEarthCentred(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
+	}
 	was := setting
 	setting.Frame, setting.Chart = flight.Frame{}, flight.Frame{}
 	defer func() { setting = was }()

@@ -27,7 +27,7 @@ jobs:
         with:
           # The go.mod toolchain directive is the floor; this only has to be
           # new enough to honour it.
-          go-version: '1.25'
+          go-version: '1.26'
 
       - name: Native compile check (go vet)
         # govulncheck has to load every package to say anything, and a file
@@ -63,7 +63,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          go-version: '1.26'
 
       - name: Container scan (Trivy)
         # Builds the image and scans it from a saved file, the same target a
