@@ -66,16 +66,19 @@ func transport_release() { connections.Add(-1) }
 const HOST_CONNECTIONS_MAXIMUM = 16
 
 // transport_hosts is [limits] hosts. A value under one would refuse every
-// connection and every lobby read from every address, so it is warned of and
-// read as the default, as ini_int reads a value that is not a number.
+// connection and every lobby read from every address, so it is read as the
+// default, as ini_int reads a value that is not a number, and warned of once:
+// this runs for every connection, lobby read and presence touch.
 func transport_hosts() int {
 	hosts := ini_int("limits", "hosts", HOST_CONNECTIONS_MAXIMUM)
 	if hosts < 1 {
-		warn("configuration limits.hosts: not a positive number: %d", hosts)
+		hosts_warning.Do(func() { warn("configuration limits.hosts: not a positive number: %d", hosts) })
 		return HOST_CONNECTIONS_MAXIMUM
 	}
 	return hosts
 }
+
+var hosts_warning sync.Once
 
 // PLAYS_MINUTE is the default for [limits] plays: /play connects allowed per
 // address per minute.
@@ -108,20 +111,50 @@ type upgraded struct{}
 // fresh stream - stops transport_idle, so the connection and its slots were
 // held for good. The webtransport-go client closes its own the same way.
 type upgrade struct {
-	complete   atomic.Bool  // a session came up, so upgrade_deadline is met
-	sessions   atomic.Int64 // sessions live on the connection
-	connection *quic.Conn   // set by transport_accept before HTTP/3 serves it
+	complete   atomic.Bool // a session came up, so upgrade_deadline is met
+	connection *quic.Conn  // set by transport_accept before HTTP/3 serves it
+	lock       sync.Mutex
+	sessions   int  // sessions upgrading or live on the connection
+	arrivals   int  // sessions ever counted, so a close pending since fewer is called off
+	closing    bool // the connection is being closed, so no session may join it
 }
 
-// leave runs once a session's serving has returned: it waits for the wire's
-// teardown to close the session, gives the close a beat to reach the peer, and
-// closes the connection if no other session is live on it.
-func (u *upgrade) leave(session *webtransport.Session) {
-	<-session.Context().Done()
-	if u.sessions.Add(-1) > 0 || u.connection == nil {
+// enter counts a session about to upgrade on the connection, reporting false
+// when the connection is already closing. It is counted before the upgrade, so
+// a close pending when it arrives is called off, and it is paired with leave.
+func (u *upgrade) enter() bool {
+	u.lock.Lock()
+	defer u.lock.Unlock()
+	if u.closing {
+		return false
+	}
+	u.sessions++
+	u.arrivals++
+	return true
+}
+
+// leave uncounts a session that has ended or failed to upgrade. When it was
+// the last on a connection a session has come up on, the connection is closed
+// after teardown_grace, which gives the session's close a beat to reach the
+// peer, unless another session arrived meanwhile: that session's own leave
+// closes it.
+func (u *upgrade) leave() {
+	u.lock.Lock()
+	u.sessions--
+	arrivals := u.arrivals
+	last := u.sessions == 0 && u.complete.Load() && u.connection != nil
+	u.lock.Unlock()
+	if !last {
 		return
 	}
 	time.Sleep(teardown_grace)
+	u.lock.Lock()
+	if u.arrivals != arrivals {
+		u.lock.Unlock()
+		return
+	}
+	u.closing = true
+	u.lock.Unlock()
 	u.connection.CloseWithError(0, "ended")
 }
 
@@ -260,15 +293,21 @@ func transport_start(fatal chan<- error) error {
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
+		state, _ := r.Context().Value(upgraded{}).(*upgrade)
+		if state != nil && !state.enter() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		session, err := server.Upgrade(w, r)
 		if err != nil {
 			debug("transport: upgrade: %v", err)
+			if state != nil {
+				state.leave()
+			}
 			return
 		}
-		state, _ := r.Context().Value(upgraded{}).(*upgrade)
 		if state != nil {
 			state.complete.Store(true)
-			state.sessions.Add(1)
 		}
 		go func() {
 			guard("transport connection", func() { session.CloseWithError(0, "fault") }, func() {
@@ -276,9 +315,10 @@ func transport_start(fatal chan<- error) error {
 			})
 			// After the guard rather than deferred inside it: a panic's session
 			// is closed by the guard's recovery, which a deferred wait would
-			// block.
+			// block. The wait is for the wire's teardown to close the session.
 			if state != nil {
-				state.leave(session)
+				<-session.Context().Done()
+				state.leave()
 			}
 		}()
 	})

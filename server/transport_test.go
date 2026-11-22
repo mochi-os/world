@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net"
 	"net/http"
@@ -1214,6 +1215,204 @@ func TestEndedSessionClosesItsConnection(t *testing.T) {
 	}
 	if got := connections.Load(); got > before {
 		t.Errorf("%d connections held after the session ended, want at most the %d before it", got, before)
+	}
+}
+
+// sessions_client is one raw QUIC connection to the transport, on which a test
+// upgrades as many /play sessions as it likes, as a browser may.
+type sessions_client struct {
+	connection *quic.Conn
+	client     *http3.ClientConn
+	address    *url.URL
+}
+
+func sessions_dial(t *testing.T) *sessions_client {
+	t.Helper()
+	background, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	connection, err := quic.DialAddr(background, fmt.Sprintf("127.0.0.1:%d", test_port), &tls.Config{InsecureSkipVerify: true, NextProtos: []string{http3.NextProtoH3}}, &quic.Config{EnableDatagrams: true, EnableStreamResetPartialDelivery: true})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { connection.CloseWithError(0, "") })
+	address, _ := url.Parse(fmt.Sprintf("https://127.0.0.1:%d/play", test_port))
+	return &sessions_client{connection: connection, client: (&http3.Transport{EnableDatagrams: true}).NewClientConn(connection), address: address}
+}
+
+// request sends method to /play on the connection and returns the stream and
+// the response's status.
+func (c *sessions_client) request(t *testing.T, method string) (*http3.RequestStream, int) {
+	t.Helper()
+	background, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	request, err := c.client.OpenRequestStream(background)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	proto := ""
+	if method == http.MethodConnect {
+		proto = "webtransport-h3"
+	}
+	if err := request.SendRequestHeader(&http.Request{Method: method, Proto: proto, Host: c.address.Host, URL: c.address, Header: http.Header{}}); err != nil {
+		t.Fatalf("%s: %v", method, err)
+	}
+	response, err := request.ReadResponse()
+	if err != nil {
+		t.Fatalf("%s response: %v", method, err)
+	}
+	return request, response.StatusCode
+}
+
+// join opens the control stream of the session upgraded on request and joins
+// match on it, returning the stream once welcomed.
+func (c *sessions_client) join(t *testing.T, request *http3.RequestStream, match *session) *quic.Stream {
+	t.Helper()
+	background, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stream, err := c.connection.OpenStreamSync(background)
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	if _, err := stream.Write(quicvarint.Append(quicvarint.Append(nil, 0x41), uint64(request.StreamID()))); err != nil {
+		t.Fatalf("stream header: %v", err)
+	}
+	sessions_frame(t, stream, map[string]any{"kind": "join", "session": match.identifier, "name": "probe", "protocol": protocol})
+	stream.SetReadDeadline(time.Now().Add(5 * time.Second))
+	header := make([]byte, 4)
+	if _, err := io.ReadFull(stream, header); err != nil {
+		t.Fatalf("read header: %v", err)
+	}
+	payload := make([]byte, binary.BigEndian.Uint32(header))
+	if _, err := io.ReadFull(stream, payload); err != nil {
+		t.Fatalf("read payload: %v", err)
+	}
+	if welcome, err := decode(payload); err != nil || text(welcome, "kind") != "welcome" {
+		t.Fatalf("expected welcome, got %v, %v", welcome, err)
+	}
+	stream.SetReadDeadline(time.Time{})
+	return stream
+}
+
+// sessions_frame writes message to stream as one control frame.
+func sessions_frame(t *testing.T, stream *quic.Stream, message map[string]any) {
+	t.Helper()
+	payload, err := encode(message)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if _, err := stream.Write(append(binary.BigEndian.AppendUint32(nil, uint32(len(payload))), payload...)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+}
+
+// closed waits up to within for the connection to close, returning the message
+// it was closed with, or false while it is still open.
+func (c *sessions_client) closed(within time.Duration) (string, bool) {
+	select {
+	case <-c.connection.Context().Done():
+	case <-time.After(within):
+		return "", false
+	}
+	var closed *quic.ApplicationError
+	if cause := context.Cause(c.connection.Context()); !errors.As(cause, &closed) {
+		return fmt.Sprint(cause), true
+	}
+	return closed.ErrorMessage, true
+}
+
+// TestSecondSessionOutlivesTheFirst: a connection is closed a beat after its
+// last session ends, and a session upgraded on it during that beat was cut off
+// with "ended" as the beat ran out. A session is counted from before its
+// upgrade, which calls the pending close off; the connection still closes once
+// that session has ended too.
+func TestSecondSessionOutlivesTheFirst(t *testing.T) {
+	t.Setenv("MOCHI_LIMITS_PLAYS", "1000")
+	s, err := sessions_create("echo", "test", "second session", 4, nil)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	c := sessions_dial(t)
+	first, status := c.request(t, http.MethodConnect)
+	if status != http.StatusOK {
+		t.Fatalf("the first upgrade answered %d", status)
+	}
+	control := c.join(t, first, s)
+	sessions_frame(t, control, map[string]any{"kind": "leave"})
+	// The first session's close reaches the client as its CONNECT stream
+	// ending, at the moment the server starts the beat before it closes the
+	// connection.
+	first.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.Copy(io.Discard, first); errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatal("the first session had not ended 5 s after it left")
+	}
+	second, status := c.request(t, http.MethodConnect)
+	if status != http.StatusOK {
+		t.Fatalf("the second upgrade answered %d", status)
+	}
+	control = c.join(t, second, s)
+	if message, closed := c.closed(4 * teardown_grace); closed {
+		t.Fatalf("the connection closed with %q while its second session was live", message)
+	}
+	sessions_frame(t, control, map[string]any{"kind": "leave"})
+	if message, closed := c.closed(5 * time.Second); !closed || message != "ended" {
+		t.Errorf("after the second session ended the connection closed %v with %q, want it closed with ended", closed, message)
+	}
+}
+
+// TestFailedUpgradeIsUncounted: a /play request on a connection is counted from
+// before its upgrade, so one whose upgrade fails is uncounted again, or the
+// connection outlives its last session.
+func TestFailedUpgradeIsUncounted(t *testing.T) {
+	t.Setenv("MOCHI_LIMITS_PLAYS", "1000")
+	s, err := sessions_create("echo", "test", "failed upgrade", 4, nil)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	c := sessions_dial(t)
+	first, status := c.request(t, http.MethodConnect)
+	if status != http.StatusOK {
+		t.Fatalf("the upgrade answered %d", status)
+	}
+	control := c.join(t, first, s)
+	if _, status := c.request(t, http.MethodGet); status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
+		t.Fatalf("the request that cannot upgrade was refused before it tried, with %d", status)
+	}
+	sessions_frame(t, control, map[string]any{"kind": "leave"})
+	// The idle timer would close the connection too, but not with "ended".
+	if message, closed := c.closed(5 * time.Second); !closed || message != "ended" {
+		t.Errorf("after its session ended the connection closed %v with %q, want it closed with ended", closed, message)
+	}
+}
+
+// TestClosingConnectionRefusesAnUpgrade: once a connection's close is decided
+// no session is counted on it, as it would be cut off at once.
+func TestClosingConnectionRefusesAnUpgrade(t *testing.T) {
+	u := &upgrade{}
+	if !u.enter() {
+		t.Fatal("an open connection refused an upgrade")
+	}
+	u.closing = true
+	if u.enter() {
+		t.Error("a closing connection counted an upgrade")
+	}
+}
+
+// TestHostsUnderOneWarnsOnce: [limits] hosts is read for every connection,
+// lobby read and presence touch, and a value under one was warned of at each.
+// It is warned of once, and read as the default every time.
+func TestHostsUnderOneWarnsOnce(t *testing.T) {
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	hosts_warning = sync.Once{} // TestLobbyBudgetsFollowHosts has spent it
+	t.Setenv("MOCHI_LIMITS_HOSTS", "0")
+	for range 2 {
+		if hosts := transport_hosts(); hosts != HOST_CONNECTIONS_MAXIMUM {
+			t.Errorf("[limits] hosts = 0 read as %d, want the default %d", hosts, HOST_CONNECTIONS_MAXIMUM)
+		}
+	}
+	if count := strings.Count(logged.String(), "limits.hosts"); count != 1 {
+		t.Errorf("two reads of [limits] hosts = 0 warned %d times, want once: %q", count, logged.String())
 	}
 }
 

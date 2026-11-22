@@ -73,17 +73,17 @@ variable as **MOCHI\_<SECTION>\_<KEY>** (for example
     listing id (*world.id*) - what makes a rename update the existing
     listing rather than create a second one. Default */var/lib/mochi-world*,
     or *%ProgramData%\\Mochi\\world* on Windows (the [acme] cache shares that
-    default via its own key). On Windows the server restricts this directory,
-    and the [acme] cache, to SYSTEM, Administrators and the account it runs
-    as at each start. At its first start there it moves in what an earlier
-    release kept in *\\var\\lib\\mochi-world* on the same drive: *world.id*,
-    the ACME account key and the [acme] hosts' certificates, each only as a
-    regular file the new directory lacks. A link or junction anywhere on that
-    path, or an old directory not owned by SYSTEM, Administrators or the
-    server's account, is refused and logged at each start; a file in it that
-    is a link or has another owner stays where it is. Once the move has
-    finished, or found nothing to move, *.moved* in the new directory marks it
-    done.
+    default via its own key). When run as the Windows service, the server
+    restricts this directory, and the [acme] cache, to SYSTEM, Administrators
+    and the account it runs as at each start, leaving an owner no rights
+    beyond reading the access list; it then refuses to start if either holds
+    a link, a junction or an entry owned by any other account, naming the
+    entry and its owner. Run interactively, it leaves both as they are. With
+    this key unset and no *world.id* in the new directory, the service copies
+    in the *world.id* an earlier release kept in *\\var\\lib\\mochi-world* on
+    the same drive, if it is a regular file holding a valid listing id, and
+    leaves the old directory unchanged. Nothing else is carried over: the
+    ACME account and the certificates are obtained again.
 
 ## [*service*]
 
@@ -215,10 +215,11 @@ hash, which the lobby advertises.
 
 **hosts**
 :   Game connections one client address may hold at once. Default *16*.
-    Raise it for a LAN event or a campus behind one address; the lobby
-    connections that address may hold at once (four for each, at most *128*,
-    a quarter of the lobby's 512) and the **browses** default rise with it. A
-    value under *1* is warned about and read as the default.
+    Raise it for a LAN event or a campus behind one address; the **browses**
+    default rises with it, as do the lobby connections that address may hold
+    at once, four for each, until *32* hosts: there the share stops at *128*
+    connections per address, a quarter of the lobby's *512* in all. A value
+    under *1* is warned about once and read as the default.
 
 **plays**
 :   Game connections one client address may open per minute. Default *30*.

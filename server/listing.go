@@ -54,10 +54,8 @@ func listing_id() string {
 	directory := ini_string("world", "data", state_directory())
 	path := filepath.Join(directory, "world.id")
 	if data, err := os.ReadFile(path); err == nil {
-		// Core takes only 32 of [0-9a-z], and refuses every push carrying
-		// anything else, so a file holding another id is replaced.
-		id := strings.TrimSpace(string(data))
-		if match_listing_id.MatchString(id) {
+		// A file holding an id core refuses is replaced.
+		if id, valid := listing_parse(data); valid {
 			return id
 		}
 	}
@@ -94,6 +92,14 @@ func listing_id() string {
 }
 
 var match_listing_id = regexp.MustCompile(`^[0-9a-z]{32}$`)
+
+// listing_parse is the listing id a world.id holds, and whether it is one core
+// takes: 32 of [0-9a-z], with space around it ignored. Core refuses every push
+// carrying anything else.
+func listing_parse(data []byte) (string, bool) {
+	id := strings.TrimSpace(string(data))
+	return id, match_listing_id.MatchString(id)
+}
 
 // LISTING_NAME_MOST and LISTING_ADDRESS_MOST are core's bounds on a listing's
 // names and its address (world_name_most, world_address_most): core refuses a

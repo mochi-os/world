@@ -1,4 +1,4 @@
-// Mochi world: moving the server's state tests
+// Mochi world: carrying the listing id over tests
 // Copyright © 2026 Mochisoft OÜ
 // SPDX-License-Identifier: AGPL-3.0-only
 // This file is part of Mochi, licensed under the GNU AGPL v3 with the
@@ -7,299 +7,214 @@
 package main
 
 import (
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
 
-// TestStateMoves: the Windows default for [world] data and [acme] cache moved
-// from the Unix path, which resolved to C:\var\lib\mochi-world, into
-// ProgramData, so an install upgraded across it left its listing id and its
-// certificates behind: listed as a new server, and asking for certificates it
-// held. They move once, and only for the keys still at their default. Any local
-// account may make the old path, so the move refuses a linked path, moves only
-// regular files it names, and is marked done in the new directory rather than
-// judged by world.id, which a server that is not listed never writes.
-func TestStateMoves(t *testing.T) {
-	lay := func(t *testing.T, directory string, names ...string) {
+// TestStateMigrates: the Windows default for [world] data and [acme] cache
+// moved from the Unix path, which resolved to C:\var\lib\mochi-world, into
+// ProgramData. What an earlier release kept there inherits the drive root's
+// entry letting any local account change it, so only the listing id is
+// carried, copied and only in the form core takes; the certificates and the
+// ACME account are left for autocert to replace, and the old directory is not
+// changed.
+func TestStateMigrates(t *testing.T) {
+	id := "0123456789abcdefghijklmnopqrstuv"
+	other := "vutsrqponmlkjihgfedcba9876543210"
+	// places makes the new directory, as state_prepare does before the copy,
+	// and lays the old one with an earlier release's files and world.id
+	// holding identity.
+	places := func(t *testing.T, identity string) (string, string) {
 		t.Helper()
-		if err := os.MkdirAll(directory, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		for _, name := range names {
-			if err := os.WriteFile(filepath.Join(directory, name), []byte(directory+"/"+name), 0o600); err != nil {
+		root := t.TempDir()
+		previous := filepath.Join(root, "var", "lib", "mochi-world")
+		current := filepath.Join(root, "ProgramData", "Mochi", "world")
+		for _, directory := range []string{previous, current} {
+			if err := os.MkdirAll(directory, 0o700); err != nil {
 				t.Fatal(err)
 			}
 		}
+		for _, name := range []string{"acme_account+key", "acme_account.key", "example.org", "example.org+rsa"} {
+			if err := os.WriteFile(filepath.Join(previous, name), []byte(name), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if identity != "" {
+			if err := os.WriteFile(filepath.Join(previous, "world.id"), []byte(identity), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return previous, current
 	}
-	// holds reports whether directory holds name, laid in origin.
-	holds := func(directory string, name string, origin string) bool {
-		content, err := os.ReadFile(filepath.Join(directory, name))
-		return err == nil && string(content) == origin+"/"+name
-	}
-	finished := func(current string) bool {
-		_, err := os.Lstat(filepath.Join(current, state_marker))
-		return err == nil
-	}
-	// The temporary directory resolved, so the path's own components are
-	// plain directories wherever the test runs.
-	places := func(t *testing.T) (string, string, string) {
-		root, err := filepath.EvalSymlinks(t.TempDir())
+	// snapshot is every entry under directory with its mode and content.
+	snapshot := func(t *testing.T, directory string) map[string]string {
+		t.Helper()
+		found := map[string]string{}
+		err := filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			status, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			content := ""
+			if status.Mode().IsRegular() {
+				data, err := os.ReadFile(path)
+				if err != nil {
+					return err
+				}
+				content = string(data)
+			}
+			found[path] = status.Mode().String() + " " + content
+			return nil
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return root, filepath.Join(root, "var", "lib", "mochi-world"), filepath.Join(root, "ProgramData", "Mochi", "world")
+		return found
 	}
-	hosts := []string{"example.org"}
-	everything := []string{"world.id", "acme_account+key", "example.org"}
+	// holds is the names current holds.
+	holds := func(t *testing.T, current string) []string {
+		t.Helper()
+		entries, err := os.ReadDir(current)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := []string{}
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		return names
+	}
 
-	t.Run("both keys at their defaults", func(t *testing.T) {
-		_, previous, current := places(t)
-		lay(t, previous, everything...)
-		moved, err := state_migrate(previous, current, "", "", hosts)
-		if err != nil || moved != 3 {
-			t.Fatalf("moved %d, %v; want all three", moved, err)
+	t.Run("a valid id", func(t *testing.T) {
+		previous, current := places(t, id+"\r\n")
+		before := snapshot(t, previous)
+		copied, err := state_migrate(previous, current, "")
+		if err != nil || !copied {
+			t.Fatalf("copied %v, %v; want the id copied", copied, err)
 		}
-		for _, name := range everything {
-			if !holds(current, name, previous) {
-				t.Errorf("%s did not arrive", name)
-			}
+		content, err := os.ReadFile(filepath.Join(current, "world.id"))
+		if err != nil || string(content) != id+"\n" {
+			t.Errorf("the new world.id holds %q, %v; want %q", content, err, id+"\n")
 		}
-		if _, err := os.Stat(previous); !os.IsNotExist(err) {
-			t.Errorf("the emptied directory is still there: %v", err)
+		if status, err := os.Stat(filepath.Join(current, "world.id")); err != nil || status.Mode().Perm() != 0o600 {
+			t.Errorf("the new world.id is %v, %v; want 0600", status.Mode(), err)
 		}
-		if !finished(current) {
-			t.Error("the finished move was not marked")
+		if names := holds(t, current); len(names) != 1 || names[0] != "world.id" {
+			t.Errorf("the new directory holds %v; want world.id alone, the certificates and the ACME account left behind", names)
 		}
-		if moved, err := state_migrate(previous, current, "", "", hosts); err != nil || moved != 0 {
-			t.Errorf("the next start moved %d, %v; want nothing", moved, err)
-		}
-	})
-	t.Run("a server that has run in the new directory", func(t *testing.T) {
-		_, previous, current := places(t)
-		lay(t, previous, everything...)
-		lay(t, current, "world.id")
-		if moved, err := state_migrate(previous, current, "", "", hosts); err != nil || moved != 2 {
-			t.Errorf("moved %d, %v; want the two the new directory lacks", moved, err)
-		}
-		if !holds(current, "world.id", current) {
-			t.Error("the listing id the server made was replaced")
-		}
-		if !holds(previous, "world.id", previous) {
-			t.Error("the old listing id left the old directory")
-		}
-		for _, name := range []string{"acme_account+key", "example.org"} {
-			if !holds(current, name, previous) {
-				t.Errorf("%s did not arrive", name)
-			}
+		if after := snapshot(t, previous); !maps.Equal(before, after) {
+			t.Errorf("the old directory changed: %v, then %v", before, after)
 		}
 	})
-	t.Run("an entry the server has made since", func(t *testing.T) {
-		_, previous, current := places(t)
-		lay(t, previous, everything...)
-		lay(t, current, "acme_account+key")
-		if moved, err := state_migrate(previous, current, "", "", hosts); err != nil || moved != 2 {
-			t.Errorf("moved %d, %v; want the two the new directory lacks", moved, err)
+	t.Run("an id the new directory already holds", func(t *testing.T) {
+		previous, current := places(t, id)
+		if err := os.WriteFile(filepath.Join(current, "world.id"), []byte(other+"\n"), 0o600); err != nil {
+			t.Fatal(err)
 		}
-		if !holds(current, "acme_account+key", current) {
-			t.Error("the account key the server made was replaced")
+		before := snapshot(t, previous)
+		if copied, err := state_migrate(previous, current, ""); err != nil || copied {
+			t.Errorf("copied %v, %v; want nothing", copied, err)
 		}
-		if !holds(previous, "acme_account+key", previous) {
-			t.Error("the old account key went, and with it the directory that held it")
+		if content, err := os.ReadFile(filepath.Join(current, "world.id")); err != nil || string(content) != other+"\n" {
+			t.Errorf("the id the server made was replaced by %q, %v", content, err)
+		}
+		if after := snapshot(t, previous); !maps.Equal(before, after) {
+			t.Errorf("the old directory changed: %v, then %v", before, after)
 		}
 	})
 	for _, c := range []struct {
-		name        string
-		data, cache string
-		arrive      []string
-		stay        []string
+		name     string
+		identity string
+		lay      func(t *testing.T, previous string)
 	}{
-		{"[world] data set", "/srv/world", "", []string{"acme_account+key", "example.org"}, []string{"world.id"}},
-		{"[acme] cache set", "", "/srv/certificates", []string{"world.id"}, []string{"acme_account+key", "example.org"}},
-		{"both set", "/srv/world", "/srv/certificates", nil, everything},
+		{"an id core refuses", strings.Repeat("A", 32), nil},
+		{"an id too short", id[:31], nil},
+		{"an oversized file", id + strings.Repeat(" ", state_identity_most), nil},
+		{"a directory", "", func(t *testing.T, previous string) {
+			if err := os.Mkdir(filepath.Join(previous, "world.id"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"no id", "", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			_, previous, current := places(t)
-			lay(t, previous, everything...)
-			if moved, err := state_migrate(previous, current, c.data, c.cache, hosts); err != nil || moved != len(c.arrive) {
-				t.Errorf("moved %d, %v; want %d", moved, err, len(c.arrive))
+			previous, current := places(t, c.identity)
+			if c.lay != nil {
+				c.lay(t, previous)
 			}
-			for _, name := range c.arrive {
-				if !holds(current, name, previous) {
-					t.Errorf("%s did not arrive", name)
-				}
+			before := snapshot(t, previous)
+			if copied, err := state_migrate(previous, current, ""); err != nil || copied {
+				t.Errorf("copied %v, %v; want it ignored", copied, err)
 			}
-			for _, name := range c.stay {
-				if !holds(previous, name, previous) {
-					t.Errorf("%s moved, though its key names where it lives", name)
-				}
+			if names := holds(t, current); len(names) != 0 {
+				t.Errorf("the new directory holds %v; want nothing", names)
+			}
+			if after := snapshot(t, previous); !maps.Equal(before, after) {
+				t.Errorf("the old directory changed: %v, then %v", before, after)
 			}
 		})
 	}
-	t.Run("nothing there before, then a directory planted", func(t *testing.T) {
-		_, previous, current := places(t)
-		if moved, err := state_migrate(previous, current, "", "", hosts); err != nil || moved != 0 {
-			t.Errorf("moved %d, %v; want nothing", moved, err)
+	t.Run("[world] data set", func(t *testing.T) {
+		previous, current := places(t, id)
+		before := snapshot(t, previous)
+		if copied, err := state_migrate(previous, current, "/srv/world"); err != nil || copied {
+			t.Errorf("copied %v, %v; want nothing, the key naming where the id lives", copied, err)
 		}
-		if !finished(current) {
-			t.Fatal("a start that found nothing to move left the move open")
+		if names := holds(t, current); len(names) != 0 {
+			t.Errorf("the new directory holds %v; want nothing", names)
 		}
-		lay(t, previous, everything...)
-		if moved, err := state_migrate(previous, current, "", "", hosts); err != nil || moved != 0 {
-			t.Errorf("moved %d, %v from a directory made after the move was done; want nothing", moved, err)
-		}
-		for _, name := range everything {
-			if !holds(previous, name, previous) {
-				t.Errorf("%s left the directory made after the move was done", name)
-			}
-		}
-	})
-	// A local account plants a link at the old path or above it, pointing at
-	// a directory of the server's choosing to empty into the new one.
-	for _, c := range []struct {
-		name string
-		link func(t *testing.T, root string) string // lays the link and returns the directory it reaches
-	}{
-		{"a linked old directory", func(t *testing.T, root string) string {
-			if err := os.MkdirAll(filepath.Join(root, "var", "lib"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(filepath.Join(root, "elsewhere"), filepath.Join(root, "var", "lib", "mochi-world")); err != nil {
-				t.Fatal(err)
-			}
-			return filepath.Join(root, "elsewhere")
-		}},
-		{"a linked parent", func(t *testing.T, root string) string {
-			if err := os.Symlink(filepath.Join(root, "elsewhere"), filepath.Join(root, "var")); err != nil {
-				t.Fatal(err)
-			}
-			return filepath.Join(root, "elsewhere", "lib", "mochi-world")
-		}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			root, previous, current := places(t)
-			reached := c.link(t, root)
-			lay(t, reached, everything...)
-			moved, err := state_migrate(previous, current, "", "", hosts)
-			if err == nil || !strings.Contains(err.Error(), "refused") || moved != 0 {
-				t.Errorf("moved %d, %v; want the path refused", moved, err)
-			}
-			for _, name := range everything {
-				if !holds(reached, name, reached) {
-					t.Errorf("%s left the directory the link reached", name)
-				}
-			}
-			if finished(current) {
-				t.Error("a refused move was marked done")
-			}
-		})
-	}
-	t.Run("a link inside", func(t *testing.T) {
-		root, previous, current := places(t)
-		lay(t, root, "secret")
-		lay(t, previous, "world.id", "example.org")
-		if err := os.Symlink(filepath.Join(root, "secret"), filepath.Join(previous, "acme_account+key")); err != nil {
-			t.Fatal(err)
-		}
-		if moved, err := state_migrate(previous, current, "", "", hosts); err != nil || moved != 2 {
-			t.Errorf("moved %d, %v; want the two regular files", moved, err)
-		}
-		if _, err := os.Lstat(filepath.Join(current, "acme_account+key")); !os.IsNotExist(err) {
-			t.Errorf("the link moved in: %v", err)
-		}
-		if !holds(root, "secret", root) {
-			t.Error("the file the link named was moved")
-		}
-	})
-	t.Run("only the files it names", func(t *testing.T) {
-		_, previous, current := places(t)
-		lay(t, previous, append([]string{"planted", "acme_account.key"}, everything...)...)
-		if err := os.MkdirAll(filepath.Join(previous, "example.org+rsa"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if moved, err := state_migrate(previous, current, "", "", []string{"EXAMPLE.org"}); err != nil || moved != 4 {
-			t.Errorf("moved %d, %v; want both account keys, the certificate and the listing id", moved, err)
-		}
-		for _, name := range append([]string{"acme_account.key"}, everything...) {
-			if !holds(current, name, previous) {
-				t.Errorf("%s did not arrive", name)
-			}
-		}
-		if !holds(previous, "planted", previous) {
-			t.Error("a file of no name the server keeps moved")
-		}
-		if status, err := os.Lstat(filepath.Join(previous, "example.org+rsa")); err != nil || !status.IsDir() {
-			t.Errorf("a directory under a name the server keeps moved: %v", err)
-		}
-	})
-	t.Run("a move cut short", func(t *testing.T) {
-		if os.Geteuid() == 0 {
-			t.Skip("root renames out of a directory it cannot write")
-		}
-		_, previous, current := places(t)
-		lay(t, previous, everything...)
-		if err := os.Chmod(previous, 0o500); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := state_migrate(previous, current, "", "", hosts); err == nil {
-			t.Error("a move that could not rename reported no error")
-		}
-		if finished(current) {
-			t.Error("a move cut short was marked done")
-		}
-		if err := os.Chmod(previous, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		// As a start that stopped after its first rename leaves it.
-		if err := os.Rename(filepath.Join(previous, "acme_account+key"), filepath.Join(current, "acme_account+key")); err != nil {
-			t.Fatal(err)
-		}
-		if moved, err := state_migrate(previous, current, "", "", hosts); err != nil || moved != 2 {
-			t.Errorf("the next start moved %d, %v; want the two left", moved, err)
-		}
-		for _, name := range everything {
-			if !holds(current, name, previous) {
-				t.Errorf("%s did not arrive", name)
-			}
-		}
-		if !finished(current) {
-			t.Error("the resumed move was not marked done")
+		if after := snapshot(t, previous); !maps.Equal(before, after) {
+			t.Errorf("the old directory changed: %v, then %v", before, after)
 		}
 	})
 }
 
-// TestStateNames: the move names what autocert caches under for each [acme]
-// host - lower case, as it looks a handshake's name up - and world.id last, so
-// the new directory holds no listing id until the rest is in.
-func TestStateNames(t *testing.T) {
-	names := state_names("", "", []string{"Example.ORG", "b.example.", "", "../escape"})
-	for _, name := range []string{"acme_account+key", "acme_account.key", "example.org", "example.org+rsa", "b.example", "b.example+rsa"} {
-		if !slices.Contains(names, name) {
-			t.Errorf("%v lacks %s", names, name)
+// TestStateTrusted: what a Windows state directory holds may be owned by
+// SYSTEM, the Administrators group or the server's own account; an entry any
+// other account owns was planted, and an owner no SID names is no one's.
+func TestStateTrusted(t *testing.T) {
+	account := "S-1-5-21-1004336348-1177238915-682003330-1001"
+	for _, c := range []struct {
+		owner   string
+		account string
+		want    bool
+	}{
+		{"S-1-5-18", account, true},     // SYSTEM
+		{"S-1-5-32-544", account, true}, // Administrators
+		{account, account, true},
+		{"S-1-5-21-1004336348-1177238915-682003330-1002", account, false},
+		{"S-1-5-32-545", account, false}, // Users
+		{"S-1-5-11", account, false},     // Authenticated Users
+		{"S-1-1-0", account, false},      // Everyone
+		{"S-1-3-4", account, false},      // OWNER RIGHTS
+		{"", "", false},
+	} {
+		if got := state_trusted(c.owner, c.account); got != c.want {
+			t.Errorf("state_trusted(%q, %q) = %v, want %v", c.owner, c.account, got, c.want)
 		}
-	}
-	for _, name := range names {
-		if filepath.Base(name) != name || name == "" {
-			t.Errorf("%v holds %q, not one file name", names, name)
-		}
-	}
-	if names[len(names)-1] != "world.id" {
-		t.Errorf("%v does not end in world.id", names)
 	}
 }
 
 // TestStateDescriptor: the Windows state directories were locked to SYSTEM and
 // Administrators alone, so a server run as another account locked itself out
 // of its own listing id and certificates; that account is named beside them.
+// OWNER RIGHTS is granted only the right to read the descriptor, so a local
+// account that made the directory or planted a file in it holds nothing over
+// it as its owner.
 func TestStateDescriptor(t *testing.T) {
-	base := "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+	base := "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;RC;;;OW)"
 	if got := state_descriptor("S-1-5-18"); got != base {
 		t.Errorf("as LocalSystem the descriptor is %q, want %q", got, base)
 	}
 	account := "S-1-5-21-1004336348-1177238915-682003330-1001"
 	if got := state_descriptor(account); got != base+"(A;OICI;FA;;;"+account+")" {
-		t.Errorf("as %s the descriptor is %q, which does not give it full control", account, got)
+		t.Errorf("as %s the descriptor is %q, want it given full control and an owner only the right to read it", account, got)
 	}
 }
