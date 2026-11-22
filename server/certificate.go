@@ -72,11 +72,7 @@ func certificate_start() error {
 		}
 		return nil // reloaded on change per handshake in certificate_get
 	}
-	if hosts := ini_string("acme", "hosts", ""); hosts != "" {
-		names := strings.Split(hosts, ",")
-		for i := range names {
-			names[i] = strings.TrimSpace(names[i])
-		}
+	if names := certificate_hosts(); names != nil {
 		acme_manager = &autocert.Manager{
 			Prompt:     autocert.AcceptTOS,
 			HostPolicy: autocert.HostWhitelist(names...),
@@ -106,6 +102,20 @@ func certificate_start() error {
 	}
 	go certificate_manager()
 	return nil
+}
+
+// certificate_hosts is [acme] hosts as a list, each name trimmed, or nil when
+// it is unset.
+func certificate_hosts() []string {
+	hosts := ini_string("acme", "hosts", "")
+	if hosts == "" {
+		return nil
+	}
+	names := strings.Split(hosts, ",")
+	for i := range names {
+		names[i] = strings.TrimSpace(names[i])
+	}
+	return names
 }
 
 // RESPONDER_CONNECTIONS_MAXIMUM caps the ACME responder's accepted connections.

@@ -74,9 +74,16 @@ variable as **MOCHI\_<SECTION>\_<KEY>** (for example
     listing rather than create a second one. Default */var/lib/mochi-world*,
     or *%ProgramData%\\Mochi\\world* on Windows (the [acme] cache shares that
     default via its own key). On Windows the server restricts this directory,
-    and the [acme] cache, to SYSTEM and Administrators at each start, and moves
-    in what an earlier release kept in *\\var\\lib\\mochi-world* on the same
-    drive when the new directory has no *world.id* yet.
+    and the [acme] cache, to SYSTEM, Administrators and the account it runs
+    as at each start. At its first start there it moves in what an earlier
+    release kept in *\\var\\lib\\mochi-world* on the same drive: *world.id*,
+    the ACME account key and the [acme] hosts' certificates, each only as a
+    regular file the new directory lacks. A link or junction anywhere on that
+    path, or an old directory not owned by SYSTEM, Administrators or the
+    server's account, is refused and logged at each start; a file in it that
+    is a link or has another owner stays where it is. Once the move has
+    finished, or found nothing to move, *.moved* in the new directory marks it
+    done.
 
 ## [*service*]
 
@@ -125,7 +132,9 @@ directory - each gets its own listing.
 **address**
 :   The lobby's public URL, which a public server publishes to the
     network-wide join list. Defaults to [transport] address while both ports
-    are the same; must be set when they differ.
+    are the same; must be set when they differ, including behind a proxy that
+    forwards the transport's port number to a different lobby port. Without it
+    such a server is not listed, and says so at start.
 
 ## [transport]
 
@@ -194,10 +203,11 @@ hash, which the lobby advertises.
 
 **browses**
 :   Status, match-list, chat and map reads allowed per client address per
-    minute. Default *25* for each of **hosts**, *400* at its default: a player
-    spends about 20 a minute, on the server page or in a match, so this admits
-    as many players behind one address as **hosts** does, with room for the
-    map each fetches to join.
+    minute. Default *25* for each of **hosts**, *400* at its default, and at
+    least *50*: a player spends about 20 a minute, on the server page or in a
+    match, so this admits as many players behind one address as **hosts**
+    does, with room for the map each fetches to join; the floor covers one
+    player on an older client, which spends 44.
 
 **offers**
 :   Matches one client address may hold open with nobody connected to them:
@@ -206,8 +216,9 @@ hash, which the lobby advertises.
 **hosts**
 :   Game connections one client address may hold at once. Default *16*.
     Raise it for a LAN event or a campus behind one address; the lobby
-    connections that address may hold at once (four for each) and the
-    **browses** default rise with it.
+    connections that address may hold at once (four for each, at most *128*,
+    a quarter of the lobby's 512) and the **browses** default rise with it. A
+    value under *1* is warned about and read as the default.
 
 **plays**
 :   Game connections one client address may open per minute. Default *30*.

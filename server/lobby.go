@@ -59,9 +59,18 @@ const LOBBY_CONNECTIONS_MAXIMUM = 512
 // event raises this share with it.
 const LOBBY_HOST_CONNECTIONS_PLAYER = 4
 
-// lobby_share is the lobby connections one address may hold at once.
+// LOBBY_HOST_CONNECTIONS_MAXIMUM is the most lobby connections one address may
+// hold however far [limits] hosts is raised: a quarter of the lobby. Raising
+// hosts raises every address's share at once, a stranger's as well as the LAN
+// event's, so without a ceiling hosts = 128 let one address hold all 512; at a
+// quarter the lobby still answers three others at the full share, and the
+// share follows hosts to 32 players, twice the default.
+const LOBBY_HOST_CONNECTIONS_MAXIMUM = LOBBY_CONNECTIONS_MAXIMUM / 4
+
+// lobby_share is the lobby connections one address may hold at once: at least
+// one player's, and at most LOBBY_HOST_CONNECTIONS_MAXIMUM.
 func lobby_share() int {
-	return LOBBY_HOST_CONNECTIONS_PLAYER * ini_int("limits", "hosts", HOST_CONNECTIONS_MAXIMUM)
+	return min(max(LOBBY_HOST_CONNECTIONS_PLAYER*transport_hosts(), LOBBY_HOST_CONNECTIONS_PLAYER), LOBBY_HOST_CONNECTIONS_MAXIMUM)
 }
 
 // listener_limit caps accepted connections, in all and per address. Excess over
@@ -347,7 +356,7 @@ func presence_touch(address string, pilot string) {
 				delete(seen, token)
 			}
 		}
-		if len(seen) >= ini_int("limits", "hosts", HOST_CONNECTIONS_MAXIMUM) {
+		if len(seen) >= transport_hosts() {
 			return
 		}
 	}
@@ -689,9 +698,14 @@ var browses = map[string][]time.Time{}
 // unreachable and lost the match they were offering.
 const BROWSES_PLAYER = 25
 
+// BROWSES_MINIMUM is the least of the default for [limits] browses: one player
+// on the older client, whose three separate polls spend 44 a minute, and the
+// map it fetches to join. Below it, hosts = 1 left even that one player short.
+const BROWSES_MINIMUM = 50
+
 // lobby_browses is the reads one address may make a minute.
 func lobby_browses() int {
-	return ini_int("limits", "browses", BROWSES_PLAYER*ini_int("limits", "hosts", HOST_CONNECTIONS_MAXIMUM))
+	return ini_int("limits", "browses", max(BROWSES_PLAYER*transport_hosts(), BROWSES_MINIMUM))
 }
 
 func lobby_browse(r *http.Request) bool {

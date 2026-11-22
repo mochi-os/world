@@ -19,12 +19,15 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
+	"github.com/quic-go/quic-go/quicvarint"
 	"github.com/quic-go/webtransport-go"
 
 	"strings"
@@ -1106,6 +1109,111 @@ func TestUpgradeOutlastsTheDeadline(t *testing.T) {
 	case <-p.session.Context().Done():
 		t.Fatalf("the upgrade deadline closed a connection whose session was live: %v", context.Cause(p.session.Context()))
 	default:
+	}
+}
+
+// raw upgrades a connection to /play as a client that keeps the connection when
+// its session ends, as a hostile one does - webtransport-go's Dialer closes its
+// own - and returns the connection with the session's CONNECT stream.
+func raw(t *testing.T) (*quic.Conn, *http3.RequestStream) {
+	t.Helper()
+	background, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	connection, err := quic.DialAddr(background, fmt.Sprintf("127.0.0.1:%d", test_port), &tls.Config{InsecureSkipVerify: true, NextProtos: []string{http3.NextProtoH3}}, &quic.Config{EnableDatagrams: true, EnableStreamResetPartialDelivery: true})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { connection.CloseWithError(0, "") })
+	client := (&http3.Transport{EnableDatagrams: true}).NewClientConn(connection)
+	request, err := client.OpenRequestStream(background)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	address, _ := url.Parse(fmt.Sprintf("https://127.0.0.1:%d/play", test_port))
+	if err := request.SendRequestHeader(&http.Request{Method: http.MethodConnect, Proto: "webtransport-h3", Host: address.Host, URL: address, Header: http.Header{}}); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	response, err := request.ReadResponse()
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("upgrade: %v, %v", response, err)
+	}
+	return connection, request
+}
+
+// TestEndedSessionClosesItsConnection: once its /play upgrade is done neither
+// the upgrade deadline nor the idle timer can end a connection, and one byte on
+// a stray stream stops the idle timer, so a connection outlived its session and
+// held its budget slots for good. It is closed when its session ends, and not
+// while the session is live.
+func TestEndedSessionClosesItsConnection(t *testing.T) {
+	s, err := sessions_create("echo", "test", "ended test", 4, nil)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	before := connections.Load()
+	connection, request := raw(t)
+	background, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stray, err := connection.OpenStreamSync(background)
+	if err != nil {
+		t.Fatalf("stray stream: %v", err)
+	}
+	if _, err := stray.Write([]byte{0x01}); err != nil {
+		t.Fatalf("stray write: %v", err)
+	}
+	// The control stream as webtransport-go opens one: its type, then the
+	// session it belongs to, the CONNECT stream's id.
+	stream, err := connection.OpenStreamSync(background)
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	send := func(message map[string]any) {
+		t.Helper()
+		payload, err := encode(message)
+		if err != nil {
+			t.Fatalf("encode: %v", err)
+		}
+		frame := binary.BigEndian.AppendUint32(nil, uint32(len(payload)))
+		if _, err := stream.Write(append(frame, payload...)); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+	if _, err := stream.Write(quicvarint.Append(quicvarint.Append(nil, 0x41), uint64(request.StreamID()))); err != nil {
+		t.Fatalf("stream header: %v", err)
+	}
+	send(map[string]any{"kind": "join", "session": s.identifier, "name": "probe", "protocol": protocol})
+	header := make([]byte, 4)
+	if _, err := io.ReadFull(stream, header); err != nil {
+		t.Fatalf("read header: %v", err)
+	}
+	payload := make([]byte, binary.BigEndian.Uint32(header))
+	if _, err := io.ReadFull(stream, payload); err != nil {
+		t.Fatalf("read payload: %v", err)
+	}
+	if welcome, err := decode(payload); err != nil || text(welcome, "kind") != "welcome" {
+		t.Fatalf("expected welcome, got %v, %v", welcome, err)
+	}
+	time.Sleep(transport_idle + 500*time.Millisecond)
+	select {
+	case <-connection.Context().Done():
+		t.Fatalf("a connection whose session was live was closed: %v", context.Cause(connection.Context()))
+	default:
+	}
+	send(map[string]any{"kind": "leave"})
+	select {
+	case <-connection.Context().Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("a connection holding a stray stream was still open 5 s after its session ended")
+	}
+	var closed *quic.ApplicationError
+	if cause := context.Cause(connection.Context()); !errors.As(cause, &closed) || closed.ErrorMessage != "ended" {
+		t.Errorf("closed by %v, want the session's end", cause)
+	}
+	for end := time.Now().Add(2 * time.Second); connections.Load() > before && time.Now().Before(end); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := connections.Load(); got > before {
+		t.Errorf("%d connections held after the session ended, want at most the %d before it", got, before)
 	}
 }
 

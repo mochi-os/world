@@ -65,6 +65,18 @@ func transport_release() { connections.Add(-1) }
 // lobby_browses) rise with it.
 const HOST_CONNECTIONS_MAXIMUM = 16
 
+// transport_hosts is [limits] hosts. A value under one would refuse every
+// connection and every lobby read from every address, so it is warned of and
+// read as the default, as ini_int reads a value that is not a number.
+func transport_hosts() int {
+	hosts := ini_int("limits", "hosts", HOST_CONNECTIONS_MAXIMUM)
+	if hosts < 1 {
+		warn("configuration limits.hosts: not a positive number: %d", hosts)
+		return HOST_CONNECTIONS_MAXIMUM
+	}
+	return hosts
+}
+
 // PLAYS_MINUTE is the default for [limits] plays: /play connects allowed per
 // address per minute.
 const PLAYS_MINUTE = 30
@@ -85,10 +97,33 @@ var transport_idle = 30 * time.Second
 // beside it. A variable so a test can shorten it.
 var upgrade_deadline = 10 * time.Second
 
-// upgraded is the context key of a connection's upgrade flag: laid by the
-// transport's ConnContext, set by the /play handler once the session is up, and
-// read when upgrade_deadline expires.
+// upgraded is the context key of a connection's upgrade: laid by the
+// transport's ConnContext, where both the /play handler's request and
+// transport_accept reach it.
 type upgraded struct{}
+
+// upgrade is what a connection's context holds under upgraded. A connection is
+// closed once the last session on it has ended: neither timer can do it then,
+// since upgrade_deadline is met and one stray request stream - a byte on a
+// fresh stream - stops transport_idle, so the connection and its slots were
+// held for good. The webtransport-go client closes its own the same way.
+type upgrade struct {
+	complete   atomic.Bool  // a session came up, so upgrade_deadline is met
+	sessions   atomic.Int64 // sessions live on the connection
+	connection *quic.Conn   // set by transport_accept before HTTP/3 serves it
+}
+
+// leave runs once a session's serving has returned: it waits for the wire's
+// teardown to close the session, gives the close a beat to reach the peer, and
+// closes the connection if no other session is live on it.
+func (u *upgrade) leave(session *webtransport.Session) {
+	<-session.Context().Done()
+	if u.sessions.Add(-1) > 0 || u.connection == nil {
+		return
+	}
+	time.Sleep(teardown_grace)
+	u.connection.CloseWithError(0, "ended")
+}
 
 // UNVALIDATED_SECOND is how many connection attempts from unproven source
 // addresses the transport takes in a second before it asks each for a Retry:
@@ -148,7 +183,7 @@ func transport_host_admit(address string) bool {
 	host := origin(address)
 	hosts_lock.Lock()
 	defer hosts_lock.Unlock()
-	if hosts[host] >= ini_int("limits", "hosts", HOST_CONNECTIONS_MAXIMUM) {
+	if hosts[host] >= transport_hosts() {
 		return false
 	}
 	hosts[host]++
@@ -230,12 +265,22 @@ func transport_start(fatal chan<- error) error {
 			debug("transport: upgrade: %v", err)
 			return
 		}
-		if flag, found := r.Context().Value(upgraded{}).(*atomic.Bool); found {
-			flag.Store(true)
+		state, _ := r.Context().Value(upgraded{}).(*upgrade)
+		if state != nil {
+			state.complete.Store(true)
+			state.sessions.Add(1)
 		}
-		go guard("transport connection", func() { session.CloseWithError(0, "fault") }, func() {
-			transport_serve(session)
-		})
+		go func() {
+			guard("transport connection", func() { session.CloseWithError(0, "fault") }, func() {
+				transport_serve(session)
+			})
+			// After the guard rather than deferred inside it: a panic's session
+			// is closed by the guard's recovery, which a deferred wait would
+			// block.
+			if state != nil {
+				state.leave(session)
+			}
+		}()
 	})
 	// Own the accept loop rather than handing the socket to Serve: it accepts
 	// every QUIC handshake and only then routes a request, so a peer that
@@ -281,9 +326,12 @@ func transport_accept(listener quic_listener, server *webtransport.Server) error
 		}
 		go guard("transport accept", func() { connection.CloseWithError(0, "fault") }, func() {
 			defer transport_drop(address)
-			flag, _ := connection.Context().Value(upgraded{}).(*atomic.Bool)
+			state, _ := connection.Context().Value(upgraded{}).(*upgrade)
+			if state != nil {
+				state.connection = connection
+			}
 			deadline := time.AfterFunc(upgrade_deadline, func() {
-				if flag == nil || !flag.Load() {
+				if state == nil || !state.complete.Load() {
 					connection.CloseWithError(0, "upgrade")
 				}
 			})
@@ -298,10 +346,9 @@ func transport_accept(listener quic_listener, server *webtransport.Server) error
 	}
 }
 
-// transport_context lays each connection's upgrade flag in its context, where
-// both the /play handler's request and transport_accept can reach it.
+// transport_context lays each connection's upgrade in its context.
 func transport_context(parent context.Context, _ *quic.ClientInfo) (context.Context, error) {
-	return context.WithValue(parent, upgraded{}, &atomic.Bool{}), nil
+	return context.WithValue(parent, upgraded{}, &upgrade{}), nil
 }
 
 // quic_listener is what transport_accept needs of a QUIC listener, as an
@@ -457,15 +504,20 @@ func (l *wire) allow() bool {
 
 // send_deadline bounds a single stream write: a peer that stops reading its
 // stream must not block the writer (and thus the whole session teardown) on
-// QUIC flow control forever. A healthy client acks far inside this.
-const send_deadline = 5 * time.Second
+// QUIC flow control forever. It is the liveness window, as datagram_patience
+// is: a roaming device acknowledges nothing until it is back, and a busy match
+// queues a packet of reliable events well inside that, so a shorter deadline
+// cut the roam the datagram path forgives.
+const send_deadline = liveness
 
 const frame_most = 65536 // largest accepted message
 
 // frame_deadline bounds the DELIVERY of a frame once it has begun; silence
 // between frames is legitimate. QUIC's idle timeout watches connection packets,
-// not stream progress, so two bytes would park the reader forever.
-const frame_deadline = 10 * time.Second
+// not stream progress, so two bytes would park the reader forever. It is the
+// liveness window, as send_deadline is: a frame a roam interrupts completes when
+// the device is back.
+const frame_deadline = liveness
 
 // streams reads length-framed messages off the control stream.
 func (l *wire) streams() {
@@ -593,6 +645,10 @@ func (l *wire) writer() {
 	}
 }
 
+// teardown_grace is the beat QUIC is given to deliver what a closing stream or
+// session last sent before the next step cuts it off.
+const teardown_grace = 200 * time.Millisecond
+
 // teardown ends the transport once the writer exits - always, via the writer's
 // defer. A graceful exit FINs the stream and gives QUIC a beat to deliver it; a
 // hard exit cancels the write side immediately.
@@ -600,7 +656,7 @@ func (l *wire) teardown(graceful bool) {
 	l.close("gone") // set a reason if none yet (send-error path); no-op if already closed
 	if graceful {
 		l.stream.Close()
-		time.Sleep(200 * time.Millisecond) // let QUIC deliver the FIN + last bytes
+		time.Sleep(teardown_grace) // let QUIC deliver the FIN + last bytes
 	} else {
 		l.stream.CancelWrite(0)
 	}

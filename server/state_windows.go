@@ -10,8 +10,10 @@ package main
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"golang.org/x/sys/windows"
 )
@@ -30,7 +32,8 @@ func state_directory() string {
 }
 
 // state_previous is where [world] data and [acme] cache resolved before their
-// default moved to ProgramData: the Unix path, on the current drive.
+// default moved to ProgramData: the Unix path, on the current drive. Any local
+// account may make that path, so state_move trusts nothing in it unchecked.
 func state_previous() string {
 	previous, err := filepath.Abs(`\var\lib\mochi-world`)
 	if err != nil {
@@ -41,15 +44,17 @@ func state_previous() string {
 
 // state_prepare readies the state directories at start: an earlier release's
 // state is moved in, and each directory that holds the server's keys is locked
-// down to SYSTEM and Administrators. ProgramData grants BUILTIN\Users read and
-// create to everything beneath it, which would let any local account read the
-// ACME account key and the certificates' private keys, and plant its own.
+// down to SYSTEM, Administrators and the account the server runs as.
+// ProgramData grants BUILTIN\Users read and create to everything beneath it,
+// which would let any local account read the ACME account key and the
+// certificates' private keys, and plant its own. The lock comes after the move,
+// so what moved in takes it too.
 func state_prepare() {
 	current := state_directory()
 	data := ini_string("world", "data", "")
 	cache := ini_string("acme", "cache", "")
 	previous := state_previous()
-	if moved, err := state_migrate(previous, current, data, cache); err != nil {
+	if moved, err := state_migrate(previous, current, data, cache, certificate_hosts()); err != nil {
 		warn("state: cannot move %s into %s: %v", previous, current, err)
 	} else if moved > 0 {
 		info("state: moved %d entries from %s into %s", moved, previous, current)
@@ -69,19 +74,60 @@ func state_prepare() {
 	}
 }
 
-// state_descriptor is a protected DACL giving SYSTEM and the Administrators
-// group full control, inherited by every file and directory beneath. PAI stops
-// ProgramData's permissive entry (BUILTIN\Users: read and create) from flowing
-// back in.
-const state_descriptor = "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+// state_reparse reports whether status is of a reparse point: a junction, a
+// symbolic link, or anything else that sends a path elsewhere. Go reports a
+// junction as irregular rather than as a link, and a deduplicated file as
+// regular, so the attribute itself is read; a status that does not carry it is
+// taken as one.
+func state_reparse(status fs.FileInfo) bool {
+	attributes, found := status.Sys().(*syscall.Win32FileAttributeData)
+	return !found || attributes.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
 
-// state_secure applies state_descriptor to a directory, and through
-// inheritance to what it holds. The MSI cannot: it is built with wixl, which
-// rejects both <Permission> and <PermissionEx>, and doing it at each start also
-// repairs an installation made before. Core applies the same descriptor to its
-// own data directory (directories_secure).
+// state_owner refuses path unless it is owned by SYSTEM, the Administrators
+// group or the account the server runs as: what an earlier release made is
+// owned by one of them, and what another local account made is that account's,
+// planted for the server to adopt.
+func state_owner(path string) error {
+	descriptor, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return fmt.Errorf("read the owner of %s: %w", path, err)
+	}
+	owner, _, err := descriptor.Owner()
+	if err != nil {
+		return fmt.Errorf("read the owner of %s: %w", path, err)
+	}
+	if owner == nil {
+		return fmt.Errorf("refused: %s has no owner", path)
+	}
+	if owner.IsWellKnown(windows.WinLocalSystemSid) || owner.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
+		return nil
+	}
+	if user, err := state_user(); err == nil && owner.Equals(user) {
+		return nil
+	}
+	return fmt.Errorf("refused: %s is owned by %s, not SYSTEM, Administrators or this server's account", path, owner)
+}
+
+// state_user is the SID of the account the server runs as.
+func state_user() (*windows.SID, error) {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return nil, fmt.Errorf("read this server's account: %w", err)
+	}
+	return user.User.Sid, nil
+}
+
+// state_secure applies state_descriptor, for the account the server runs as,
+// to a directory, and through inheritance to what it holds. The MSI cannot: it
+// is built with wixl, which rejects both <Permission> and <PermissionEx>, and
+// doing it at each start also repairs an installation made before.
 func state_secure(directory string) error {
-	descriptor, err := windows.SecurityDescriptorFromString(state_descriptor)
+	user, err := state_user()
+	if err != nil {
+		return err
+	}
+	descriptor, err := windows.SecurityDescriptorFromString(state_descriptor(user.String()))
 	if err != nil {
 		return fmt.Errorf("parse security descriptor: %w", err)
 	}

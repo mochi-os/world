@@ -404,18 +404,24 @@ remote = root@yuzu.mochi-os.org:/srv/packages
 # its packages here would otherwise be published by this one, signed, and a
 # pool missing core's packages would publish an index without mochi-server. The
 # dry run lists what an upload with --delete would change there, directories
-# aside. `release` runs it before the build as well, so a refusal comes before
+# aside, judging files by their content: a server tree that lost its times is
+# not a changed one. A refusal listing only files the server lacks is worded
+# apart, since bringing this tree back to an emptied server's copy would empty
+# it too. `release` runs it before the build as well, so a refusal comes before
 # the docker image is pushed.
 release-publish-check:
-	@refused=; for tree in apt/pool/main rpm/Packages; do \
-	    listing=$$(rsync -n -i -rlt --delete --exclude='mochi-world_*.deb' --exclude='mochi-world-*.rpm' ../packages/$$tree/ $(remote)/$$tree/) || { echo ">>> could not compare ../packages/$$tree/ with $(remote)/$$tree/" >&2; exit 1; }; \
-	    changed=$$(printf '%s\n' "$$listing" | grep -E '^(\*deleting|.[^d])'); \
+	@refused=; drift=; for tree in apt/pool/main rpm/Packages; do \
+	    listing=$$(rsync -n -ii -rl -c --delete --exclude='mochi-world_*.deb' --exclude='mochi-world-*.rpm' ../packages/$$tree/ $(remote)/$$tree/) || { echo ">>> could not compare ../packages/$$tree/ with $(remote)/$$tree/" >&2; exit 1; }; \
+	    changed=$$(printf '%s\n' "$$listing" | grep -E '^(\*deleting|.[^d])' | grep -vE '^\.[fL] {9} '); \
 	    if [ -n "$$changed" ]; then \
 	        echo ">>> refusing to publish: files in ../packages/$$tree/ that are not world's differ from $(remote)/$$tree/:" >&2; \
 	        printf '%s\n' "$$changed" | sed 's/^/>>>     /' >&2; \
 	        refused=1; \
+	        if printf '%s\n' "$$listing" | grep -qE '^(\*deleting|.[fL][^+])'; then drift=1; \
+	        else echo ">>>     the server holds none of the files compared here: bringing this tree back to its copy would empty this one" >&2; fi; \
 	    fi; \
 	done; \
+	[ -z "$$refused" ] || [ -n "$$drift" ] || { echo ">>> finish the release they belong to, or, if the server's tree was lost, restore it from this one, then release world" >&2; exit 1; }; \
 	[ -z "$$refused" ] || { echo ">>> finish the release they belong to, or bring this tree back to the server's copy, then release world" >&2; exit 1; }
 
 # Publish into the shared packages tree beside core's artefacts; the apt/rpm

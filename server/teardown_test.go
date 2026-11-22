@@ -9,6 +9,7 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -166,6 +167,100 @@ func TestRoamOutlastsThePatience(t *testing.T) {
 		}
 	default:
 		t.Error("a link jammed past the liveness window was left open")
+	}
+}
+
+// roam_stream is a wire_stream whose peer is away for roam: a write is taken
+// once the peer is back, or fails at its deadline if that comes first.
+type roam_stream struct {
+	stall_stream
+	roam     time.Duration
+	deadline time.Time
+}
+
+func (r *roam_stream) SetWriteDeadline(deadline time.Time) error {
+	r.deadline = deadline
+	return nil
+}
+
+func (r *roam_stream) Write(p []byte) (int, error) {
+	if r.deadline.IsZero() || time.Until(r.deadline) >= r.roam {
+		return len(p), nil
+	}
+	return 0, os.ErrDeadlineExceeded
+}
+
+// TestRoamOutlastsTheSendDeadline: a busy match queues reliable events through
+// a roam as well as datagrams, and a five-second write deadline cut the link
+// the liveness window was forgiving. A write the peer takes inside the window
+// goes through; one it takes only past the window fails.
+func TestRoamOutlastsTheSendDeadline(t *testing.T) {
+	roamed := func(roam time.Duration) error {
+		l := &wire{stream: &roam_stream{stall_stream: stall_stream{unblock: make(chan struct{})}, roam: roam}}
+		return l.send([]byte("event"))
+	}
+	if err := roamed(liveness - time.Second); err != nil {
+		t.Errorf("a write through a roam inside the liveness window failed: %v", err)
+	}
+	if err := roamed(liveness + time.Second); err == nil {
+		t.Error("a write the peer takes only past the liveness window went through")
+	}
+}
+
+// roam_reader holds a frame whose first byte arrives at once and whose rest
+// arrives after a roam, and only to a reader whose deadline outlasts it.
+type roam_reader struct {
+	stall_stream
+	roam     time.Duration
+	deadline time.Time
+	data     []byte
+	read     int
+}
+
+func (r *roam_reader) SetReadDeadline(deadline time.Time) error {
+	r.deadline = deadline
+	return nil
+}
+
+func (r *roam_reader) Read(p []byte) (int, error) {
+	if len(r.data) == 0 {
+		<-r.unblock
+		return 0, errors.New("closed")
+	}
+	if r.read > 0 && !r.deadline.IsZero() && time.Until(r.deadline) < r.roam {
+		return 0, os.ErrDeadlineExceeded
+	}
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	r.read += n
+	return n, nil
+}
+
+// TestRoamOutlastsTheFrameDeadline: a roam that lands inside a frame the client
+// is sending holds the frame's remaining packets until the device is back, and
+// a ten-second read deadline cut the link the liveness window was forgiving.
+func TestRoamOutlastsTheFrameDeadline(t *testing.T) {
+	roamed := func(roam time.Duration) (bool, string) {
+		stream := &roam_reader{stall_stream: stall_stream{unblock: make(chan struct{})}, roam: roam,
+			data: append([]byte{0, 0, 0, 5}, "event"...)}
+		defer stream.Close()
+		l := &wire{stream: stream, inbound: make(chan []byte, 1), closed: make(chan struct{})}
+		go l.streams()
+		select {
+		case <-l.inbound:
+			return true, ""
+		case <-l.closed:
+			return false, l.reason
+		case <-time.After(5 * time.Second):
+			t.Fatal("the reader neither took the frame nor closed")
+			return false, ""
+		}
+	}
+	if taken, reason := roamed(liveness - time.Second); !taken {
+		t.Errorf("a frame finished through a roam inside the liveness window was refused: %s", reason)
+	}
+	if taken, _ := roamed(liveness + time.Second); taken {
+		t.Error("a frame finished only past the liveness window was taken")
 	}
 }
 

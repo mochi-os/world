@@ -203,15 +203,48 @@ func TestTransportBudgetsAreConfigurable(t *testing.T) {
 // browse budget were figures sized for sixteen players, so an operator raising
 // [limits] hosts for a LAN event let the players' game connections in and then
 // refused their server pages. Both follow hosts, at the ratio they had at its
-// default, and an explicit [limits] browses still wins.
+// default, and an explicit [limits] browses still wins. They are bounded as
+// they follow it: hosts under one closed every lobby connection and refused
+// every read and connect, hosts = 1 left an older client's player short of
+// reads, and hosts = 128 let one address hold the whole lobby.
 func TestLobbyBudgetsFollowHosts(t *testing.T) {
 	if share, reads := lobby_share(), lobby_browses(); share != 64 || reads != 400 {
 		t.Errorf("at the default hosts the lobby share is %d and the browse budget %d, want 64 and 400", share, reads)
 	}
-	t.Setenv("MOCHI_LIMITS_HOSTS", "64")
-	if share, reads := lobby_share(), lobby_browses(); share != 256 || reads != 1600 {
-		t.Errorf("under [limits] hosts = 64 the lobby share is %d and the browse budget %d, want 256 and 1600", share, reads)
+	for _, c := range []struct {
+		hosts        string
+		share, reads int
+		connections  int
+		reason       string
+	}{
+		{"0", 64, 400, HOST_CONNECTIONS_MAXIMUM, "read as the default"},
+		{"-3", 64, 400, HOST_CONNECTIONS_MAXIMUM, "read as the default"},
+		{"1", 4, BROWSES_MINIMUM, 1, "one player's share and the older client's reads"},
+		{"32", 128, 800, 32, "the ratio, at the ceiling"},
+		{"64", LOBBY_HOST_CONNECTIONS_MAXIMUM, 1600, 64, "capped at a quarter of the lobby"},
+		{"200", LOBBY_HOST_CONNECTIONS_MAXIMUM, 5000, 200, "capped at a quarter of the lobby"},
+	} {
+		t.Run("hosts "+c.hosts, func(t *testing.T) {
+			t.Setenv("MOCHI_LIMITS_HOSTS", c.hosts)
+			if share, reads := lobby_share(), lobby_browses(); share != c.share || reads != c.reads {
+				t.Errorf("the lobby share is %d and the browse budget %d, want %d and %d: %s", share, reads, c.share, c.reads, c.reason)
+			}
+			address := "203.0.113.161:5555"
+			granted := 0
+			for range c.connections + 5 {
+				if transport_host_admit(address) {
+					granted++
+				}
+			}
+			for range granted {
+				transport_host_release(address)
+			}
+			if granted != c.connections {
+				t.Errorf("one address held %d game connections, want %d", granted, c.connections)
+			}
+		})
 	}
+	t.Setenv("MOCHI_LIMITS_HOSTS", "64")
 	browses = map[string][]time.Time{}
 	request := httptest.NewRequest("GET", "/poll", nil)
 	request.RemoteAddr = "203.0.113.160:5555"
