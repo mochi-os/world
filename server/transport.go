@@ -284,7 +284,48 @@ func transport_start(fatal chan<- error) error {
 	if err != nil {
 		return fmt.Errorf("transport listen %s: %w", address, err)
 	}
-	mux.HandleFunc("/play", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/play", transport_play(server))
+	// Own the accept loop rather than handing the socket to Serve: it accepts
+	// every QUIC handshake and only then routes a request, so a peer that
+	// completed the handshake and never asked for /play held a connection, its
+	// buffers and its goroutines, counted by nothing - and for ever, since the
+	// keep-alives above stop QUIC idling it out; transport_idle and
+	// upgrade_deadline are what end it. The budgets belong where the connection
+	// is born.
+	// The two flags webtransport.Server.serve would have set for us, and which
+	// its ServeQUICConn refuses a connection without: taking over the accept
+	// loop means taking over the whole of what it did.
+	quicconf := server.H3.QUICConfig.Clone()
+	quicconf.EnableDatagrams = true
+	quicconf.EnableStreamResetPartialDelivery = true
+	// Listen, not ListenEarly: an early connection is handed over as soon as the
+	// client's first flight is read, before it has shown it can receive at the
+	// address it claims, so the budgets below would be charged to an address
+	// anyone can forge. The server takes no 0-RTT data, so waiting for the
+	// handshake costs it nothing.
+	quictransport := &quic.Transport{Conn: connection, VerifySourceAddress: transport_verify, ConnContext: transport_context}
+	listener, err := quictransport.Listen(tlsconf, quicconf)
+	if err != nil {
+		return fmt.Errorf("transport listen %s: %w", address, err)
+	}
+	info("transport listening on %s (udp)", address)
+	go func() { fatal <- fmt.Errorf("transport: %w", transport_accept(listener, server)) }()
+	return nil
+}
+
+// transport_upgrader is what the /play handler needs of the WebTransport
+// server, as an interface so a test can see what the connection had counted
+// when an upgrade began, and whether one began at all.
+type transport_upgrader interface {
+	Upgrade(http.ResponseWriter, *http.Request) (*webtransport.Session, error)
+}
+
+// transport_play is the /play handler, upgrading through server. A session is
+// counted on its connection before the upgrade, so a close pending there from
+// the last session's end is called off however long the upgrade takes, and a
+// connection already closing is refused with 503 before one is tried.
+func transport_play(server transport_upgrader) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		// The data plane gets the lobby's per-host sliding-minute limiter: session
 		// and player caps bound the steady state, not connection churn. The
 		// capacity budgets are already spent by transport_accept, which admitted
@@ -321,33 +362,7 @@ func transport_start(fatal chan<- error) error {
 				state.leave()
 			}
 		}()
-	})
-	// Own the accept loop rather than handing the socket to Serve: it accepts
-	// every QUIC handshake and only then routes a request, so a peer that
-	// completed the handshake and never asked for /play held a connection, its
-	// buffers and its goroutines, counted by nothing - and for ever, since the
-	// keep-alives above stop QUIC idling it out; transport_idle and
-	// upgrade_deadline are what end it. The budgets belong where the connection
-	// is born.
-	// The two flags webtransport.Server.serve would have set for us, and which
-	// its ServeQUICConn refuses a connection without: taking over the accept
-	// loop means taking over the whole of what it did.
-	quicconf := server.H3.QUICConfig.Clone()
-	quicconf.EnableDatagrams = true
-	quicconf.EnableStreamResetPartialDelivery = true
-	// Listen, not ListenEarly: an early connection is handed over as soon as the
-	// client's first flight is read, before it has shown it can receive at the
-	// address it claims, so the budgets below would be charged to an address
-	// anyone can forge. The server takes no 0-RTT data, so waiting for the
-	// handshake costs it nothing.
-	quictransport := &quic.Transport{Conn: connection, VerifySourceAddress: transport_verify, ConnContext: transport_context}
-	listener, err := quictransport.Listen(tlsconf, quicconf)
-	if err != nil {
-		return fmt.Errorf("transport listen %s: %w", address, err)
 	}
-	info("transport listening on %s (udp)", address)
-	go func() { fatal <- fmt.Errorf("transport: %w", transport_accept(listener, server)) }()
-	return nil
 }
 
 // transport_accept admits QUIC connections against the same global and

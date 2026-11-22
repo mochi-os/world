@@ -13,12 +13,14 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"time"
 
 	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/eventlog"
 )
 
 type service struct{}
@@ -74,38 +76,54 @@ func windows_service_run() bool {
 	if err != nil || !launched {
 		return false
 	}
-	if err := svc.Run("mochi-world", &service{}); err != nil {
-		// SCM logs are inaccessible here; write to stderr so a manual
-		// `mochi-world.exe` invocation surfaces the problem.
+	// No console: what is logged before the log file opens is kept for it.
+	log_hold()
+	if err := svc.Run(service_name, &service{}); err != nil {
+		// The log file may never have opened, so the event log too.
 		log.Printf("Windows service handler exited with error: %v", err)
+		windows_service_event(fmt.Sprintf("Windows service handler exited with error: %v", err))
 	}
 	return true
 }
 
-// windows_service_redirect_logs sends stdout/stderr to a file so the SCM
-// (which has no console) still produces a log. No-op when running
-// interactively (a console is attached) — preserves the dev experience.
-func windows_service_redirect_logs() {
+// windows_service_redirect_logs gives the service its log file,
+// mochi-world.log in directory, the [world] data directory, once state_prepare
+// has checked and locked it, and writes what was logged before to it first
+// (log_hold). ProgramData\Mochi, where the file used to be, lets any local
+// account create a file, so one could make the log before the service did, own
+// it and read it. No-op when running interactively, where the console shows
+// everything.
+func windows_service_redirect_logs(directory string) {
 	launched, err := svc.IsWindowsService()
 	if err != nil || !launched {
 		return
 	}
-	base := os.Getenv("ProgramData")
-	if base == "" {
+	path := filepath.Join(directory, "mochi-world.log")
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		windows_service_event(fmt.Sprintf("cannot open the log file %s: %v", path, err))
+		log_release(nil)
 		return
 	}
-	directory := filepath.Join(base, "Mochi")
-	if err := os.MkdirAll(directory, 0o755); err != nil {
+	// Not log.SetOutput(file): that would replace log_writer, which stamps
+	// each line with the time.
+	log_release(file)
+}
+
+// windows_service_event writes message, which the service's operator may have
+// no log file to read in, to the Windows Application event log. No-op when
+// running interactively, where the console shows it. The mochi-world source is
+// not registered, so Event Viewer puts a note that it has no description ahead
+// of the message.
+func windows_service_event(message string) {
+	launched, err := svc.IsWindowsService()
+	if err != nil || !launched {
 		return
 	}
-	file, err := os.OpenFile(filepath.Join(directory, "mochi-world.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	events, err := eventlog.Open(service_name)
 	if err != nil {
 		return
 	}
-	// Assigning os.Stdout is enough: log_writer, which stamps each line with
-	// the time, writes through fmt.Printf. A log.SetOutput(file) here replaced
-	// that writer, and with SetFlags(0) the service log then had no times at
-	// all.
-	os.Stdout = file
-	os.Stderr = file
+	defer events.Close()
+	events.Error(1, message)
 }

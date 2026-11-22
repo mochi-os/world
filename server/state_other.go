@@ -1,4 +1,4 @@
-// Mochi world: where the server keeps its state off Windows.
+// Mochi world: where the server keeps its state and configuration off Windows.
 // Copyright © 2026 Mochisoft OÜ
 // SPDX-License-Identifier: AGPL-3.0-only
 // This file is part of Mochi, licensed under the GNU AGPL v3 with the
@@ -13,6 +13,22 @@ package main
 func state_directory() string {
 	return "/var/lib/mochi-world"
 }
+
+// ini_default is the configuration read when -f is not given.
+func ini_default() string {
+	return "/etc/mochi/world.conf"
+}
+
+// ini_installer is the configuration an installer ships a default for: none
+// off Windows, where the packages install world.conf itself as a
+// configuration file their package manager keeps.
+func ini_installer() string {
+	return ""
+}
+
+// ini_check refuses nothing off Windows, where no configuration is the
+// installer's.
+func ini_check(_ string) error { return nil }
 
 // state_prepare does nothing off Windows: the packages make the directory and
 // give it to the account the server runs as, and it has never moved.

@@ -1322,9 +1322,10 @@ func (c *sessions_client) closed(within time.Duration) (string, bool) {
 
 // TestSecondSessionOutlivesTheFirst: a connection is closed a beat after its
 // last session ends, and a session upgraded on it during that beat was cut off
-// with "ended" as the beat ran out. A session is counted from before its
-// upgrade, which calls the pending close off; the connection still closes once
-// that session has ended too.
+// with "ended" as the beat ran out. A session's arrival calls the pending
+// close off, and the connection still closes once that session has ended too.
+// TestUpgradeIsCountedBeforeItRuns pins that the arrival is counted before the
+// upgrade.
 func TestSecondSessionOutlivesTheFirst(t *testing.T) {
 	t.Setenv("MOCHI_LIMITS_PLAYS", "1000")
 	s, err := sessions_create("echo", "test", "second session", 4, nil)
@@ -1384,16 +1385,63 @@ func TestFailedUpgradeIsUncounted(t *testing.T) {
 	}
 }
 
+// play_upgrader stands in for the WebTransport server behind the /play
+// handler: it notes how many sessions the connection had counted when each
+// upgrade began, and fails the upgrade.
+type play_upgrader struct {
+	state   *upgrade
+	counted []int
+}
+
+func (p *play_upgrader) Upgrade(http.ResponseWriter, *http.Request) (*webtransport.Session, error) {
+	p.state.lock.Lock()
+	p.counted = append(p.counted, p.state.sessions)
+	p.state.lock.Unlock()
+	return nil, errors.New("stand-in")
+}
+
+// play_serve sends one /play request on a connection holding state through
+// the handler, upgrading with server, and returns the response's status.
+func play_serve(t *testing.T, server *play_upgrader) int {
+	t.Helper()
+	t.Setenv("MOCHI_LIMITS_PLAYS", "1000")
+	request := httptest.NewRequest(http.MethodGet, "/play", nil)
+	request = request.WithContext(context.WithValue(request.Context(), upgraded{}, server.state))
+	response := httptest.NewRecorder()
+	transport_play(server)(response, request)
+	return response.Code
+}
+
 // TestClosingConnectionRefusesAnUpgrade: once a connection's close is decided
-// no session is counted on it, as it would be cut off at once.
+// no session is counted on it, as it would be cut off at once, and the
+// request is answered 503 without an upgrade being tried.
 func TestClosingConnectionRefusesAnUpgrade(t *testing.T) {
-	u := &upgrade{}
-	if !u.enter() {
-		t.Fatal("an open connection refused an upgrade")
+	server := &play_upgrader{state: &upgrade{closing: true}}
+	if status := play_serve(t, server); status != http.StatusServiceUnavailable {
+		t.Errorf("a /play request on a closing connection answered %d, want 503", status)
 	}
-	u.closing = true
-	if u.enter() {
-		t.Error("a closing connection counted an upgrade")
+	if len(server.counted) != 0 {
+		t.Errorf("a closing connection tried %d upgrades, want none", len(server.counted))
+	}
+	if server.state.sessions != 0 || server.state.arrivals != 0 {
+		t.Errorf("a closing connection counted %d sessions and %d arrivals, want none", server.state.sessions, server.state.arrivals)
+	}
+}
+
+// TestUpgradeIsCountedBeforeItRuns: a session is counted before its upgrade
+// begins, so a close pending from the connection's last session is called off
+// even by an upgrade that outlasts teardown_grace; counted after it, the
+// session was cut off with "ended" as the beat ran out. A local upgrade ends
+// well inside the beat, which is why TestSecondSessionOutlivesTheFirst cannot
+// see the order. The failed upgrade is then uncounted.
+func TestUpgradeIsCountedBeforeItRuns(t *testing.T) {
+	server := &play_upgrader{state: &upgrade{}}
+	play_serve(t, server)
+	if len(server.counted) != 1 || server.counted[0] != 1 {
+		t.Fatalf("the upgrades began with %v sessions counted, want one upgrade with its own session counted", server.counted)
+	}
+	if server.state.sessions != 0 || server.state.arrivals != 1 {
+		t.Errorf("after the failed upgrade the connection counts %d sessions and %d arrivals, want 0 and 1", server.state.sessions, server.state.arrivals)
 	}
 }
 

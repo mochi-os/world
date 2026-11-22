@@ -29,7 +29,7 @@ func listing_test_conf(t *testing.T, content string) {
 	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := ini_load(path); err != nil {
+	if err := ini_load(path, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ini_file = previous })

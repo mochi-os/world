@@ -34,8 +34,22 @@ cache - in */var/lib/mochi-world*.
 # OPTIONS
 
 **-f** *config_file*
-:   Path to *world.conf*. Defaults to */etc/mochi/world.conf*. A missing
-    configuration file is not an error; every setting has a default.
+:   Path to *world.conf*. Defaults to */etc/mochi/world.conf*, or
+    *%ProgramData%\\Mochi\\world.conf* on Windows. A missing configuration
+    file is not an error; every setting has a default. On Windows the
+    installer does not install *world.conf*: it ships *world.conf.default*
+    beside it, and when *world.conf* is missing at that default path the
+    server creates it from *world.conf.default* before reading it. An upgrade
+    may replace *world.conf.default* and never touches *world.conf*, however
+    it was edited, copied in or restored. Any local account may create either
+    file while it is missing, so at each start the server refuses to start if
+    *world.conf*, or *world.conf.default* when it is about to copy it, is a
+    link or a junction, is not a regular file, has other names (hard links),
+    or is owned by an account other
+    than SYSTEM, Administrators, the account it runs as and the account the
+    installed **mochi-world** service is configured to run as, naming the file
+    and its owner; delete the file or change its owner. A configuration named
+    with **-f** elsewhere is never created or checked.
 
 # CONFIGURATION
 
@@ -73,17 +87,25 @@ variable as **MOCHI\_<SECTION>\_<KEY>** (for example
     listing id (*world.id*) - what makes a rename update the existing
     listing rather than create a second one. Default */var/lib/mochi-world*,
     or *%ProgramData%\\Mochi\\world* on Windows (the [acme] cache shares that
-    default via its own key). When run as the Windows service, the server
-    restricts this directory, and the [acme] cache, to SYSTEM, Administrators
-    and the account it runs as at each start, leaving an owner no rights
-    beyond reading the access list; it then refuses to start if either holds
-    a link, a junction or an entry owned by any other account, naming the
-    entry and its owner. Run interactively, it leaves both as they are. With
-    this key unset and no *world.id* in the new directory, the service copies
-    in the *world.id* an earlier release kept in *\\var\\lib\\mochi-world* on
-    the same drive, if it is a regular file holding a valid listing id, and
-    leaves the old directory unchanged. Nothing else is carried over: the
-    ACME account and the certificates are obtained again.
+    default via its own key). On Windows, at each start, however it is run,
+    the server restricts this directory, and the [acme] cache, to SYSTEM,
+    Administrators, the account it runs as and the account the installed
+    **mochi-world** service is configured to run as, leaving an owner no
+    rights beyond reading the access list. It refuses to start if either
+    directory is itself a link or a junction (set this key, or [acme] cache,
+    to the directory it leads to instead), holds one at its top level, or is
+    or holds an entry owned by any other account, naming it and its owner; it
+    checks before restricting and again after. A directory on a volume that
+    keeps no access lists, such as FAT, is left as it is, with a warning.
+    With this key unset and no *world.id* in the new directory, the server
+    copies in the *world.id* an earlier release kept in
+    *\\var\\lib\\mochi-world* on the same drive, if it is a regular file
+    holding a valid listing id, no directory on the way to it is a link or a
+    junction, and neither it nor any of them is owned by an account other
+    than those; a refusal is logged. The old directory is left unchanged.
+    Nothing else is carried over: the ACME account and the certificates are
+    obtained again. The Windows service also keeps its log, *mochi-world.log*,
+    in this directory.
 
 ## [*service*]
 
@@ -232,6 +254,19 @@ than its literal address, since a single subscriber is normally given a whole
 
 */etc/mochi/world.conf*
 :   Server configuration.
+
+*%ProgramData%\\Mochi\\world.conf*, *%ProgramData%\\Mochi\\world.conf.default*
+:   Server configuration on Windows, and the default the installer ships,
+    from which the server creates *world.conf* when it is missing. The server
+    refuses either when another account may have planted it (see **-f**). An
+    uninstall removes the default and leaves *world.conf*.
+
+*%ProgramData%\\Mochi\\world\\mochi-world.log*
+:   Log of the Windows service, in the [world] data directory. It is opened
+    once that directory has been checked and restricted, and what the server
+    logged before then is written to it first. A failure that stops the
+    service before then also goes to the Windows Application event log,
+    source *mochi-world*.
 
 */var/lib/mochi-world*
 :   Persistent state: ACME certificate cache and the stable listing id

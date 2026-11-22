@@ -13,6 +13,7 @@ package main
 import (
 	"crypto/rand"
 	"flag"
+	"fmt"
 	"io"
 	"os"
 	"os/signal"
@@ -56,30 +57,49 @@ func guard(name string, after func(), f func()) {
 
 func main() {
 	log_start()
-	windows_service_redirect_logs()
 	if windows_service_run() {
 		return
 	}
 	os.Exit(main_serve(nil))
 }
 
+// main_failure logs a failure that stops the server before
+// windows_service_redirect_logs has given the Windows service its log file,
+// and writes it to the Windows event log too, the only place the service's
+// operator can then read it.
+func main_failure(format string, values ...any) {
+	warn(format, values...)
+	windows_service_event(fmt.Sprintf(format, values...))
+}
+
 // main_serve runs the server until an OS signal or a service stop request
 // arrives. ready, when non-nil, is called once serving begins (the Windows
 // SCM watches it); the return value is the process exit code.
 func main_serve(ready func()) int {
-	path := flag.String("f", "/etc/mochi/world.conf", "configuration file")
+	path := flag.String("f", ini_default(), "configuration file")
 	flag.Parse()
-	if err := ini_load(*path); err != nil {
-		warn("startup: %v", err)
+	// At the installer's path the default is checked before it is copied, and
+	// the configuration before it is read, made just now or there already.
+	if seeded, err := ini_seed(*path, ini_installer(), ini_check); err != nil {
+		main_failure("startup: cannot create %s from %s.default: %v", *path, *path, err)
+		return 1
+	} else if seeded {
+		info("configuration %s created from %s.default", *path, *path)
+	}
+	if err := ini_load(*path, ini_installer(), ini_check); err != nil {
+		main_failure("startup: %v", err)
 		return 1
 	}
 	log_debug = ini_bool("log", "debug", false)
 	info("mochi-world %s starting", build_version)
 	// Before the certificate and the listing read what it holds.
 	if err := state_prepare(); err != nil {
-		warn("startup: %v", err)
+		main_failure("startup: %v", err)
 		return 1
 	}
+	// The service's log file is in the state directory, so not before
+	// state_prepare has checked and locked it.
+	windows_service_redirect_logs(ini_string("world", "data", state_directory()))
 
 	games_register(air.New())
 

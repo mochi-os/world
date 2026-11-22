@@ -16,14 +16,13 @@
         <MajorUpgrade DowngradeErrorMessage="A newer version of Mochi World is already installed." />
         <!-- The old product is removed once this one is installed, not before.
              Removed first, it takes every file its components own that no
-             other product holds yet, and before 2.3 world.conf was not
-             Permanent, so the operator's edited file went at each upgrade.
-             Installed first, this product holds the same components (the same
-             GUIDs), and the old one's removal leaves them, world.conf and the
-             service included. wixl drops MajorUpgrade's Schedule attribute, so
-             the action is placed here. The executable carries a version
-             (DefaultVersion below), so the new one replaces the old whatever
-             its date. -->
+             other product holds yet. Installed first, this product holds the
+             same components (the same GUIDs), and the old one's removal
+             leaves what they own: the service, and the world.conf a release
+             up to 2.2 installed (ConfigFile below). wixl drops MajorUpgrade's
+             Schedule attribute, so the action is placed here. The executable
+             carries a version (DefaultVersion below), so the new one replaces
+             the old whatever its date. -->
         <InstallExecuteSequence>
             <RemoveExistingProducts After="InstallExecute" />
         </InstallExecuteSequence>
@@ -34,6 +33,7 @@
         <Feature Id="ProductFeature" Title="Mochi World" Level="1">
             <ComponentRef Id="MainExecutable" />
             <ComponentRef Id="ConfigFile" />
+            <ComponentRef Id="ConfigDefault" />
             <ComponentRef Id="WorldFolderComp" />
             <ComponentRef Id="MochiDataFolderComp" />
         </Feature>
@@ -68,8 +68,11 @@
                 <!-- Register mochi-world.exe as a Windows service running as
                      LocalSystem. The Go-side handler in service_windows.go
                      detects svc.IsWindowsService() and routes to the SCM
-                     control loop. The config lives in ProgramData, so pass it
-                     explicitly (the Unix default path has no meaning here). -->
+                     control loop. -f names world.conf in ProgramData, the
+                     server's default on Windows too, which the server creates
+                     from world.conf.default when it is missing (ConfigDefault
+                     below). The state directories grant the account named here
+                     as well as the one the server runs as. -->
                 <ServiceInstall Id="WorldServiceInstall"
                                 Name="mochi-world"
                                 DisplayName="Mochi World"
@@ -101,23 +104,34 @@
                 <CreateFolder />
                 <RegistryValue Root="HKLM" Key="Software\Mochi" Name="WorldInstalled" Type="integer" Value="1" KeyPath="yes" />
             </Component>
-            <!-- The operator edits this file. An upgrade, unattended self-updates
-                 included, installs over it, and Windows Installer judges an
-                 unversioned file that differs from the new one by its dates: one
-                 modified since it was created is kept, so an edited file
-                 survives. One whose dates show no change takes the new default,
-                 but anything that touched them, a restore or a copy, makes it
-                 count as edited and keeps the old one. The
-                 old product's removal then leaves it, as this product holds the
-                 component (RemoveExistingProducts above). Permanent keeps a
-                 removal from deleting it too, so an uninstall leaves it behind,
-                 as configuration should be. NeverOverwrite would be dropped by
-                 wixl without a word. -->
-            <Component Id="ConfigFile" Guid="2DDF1BED-8537-4498-B3F2-E308D0709BE0" Win64="yes" Permanent="yes">
-                <File Id="WorldConf"
-                      Name="world.conf"
+            <!-- The installer does not install world.conf, the file the
+                 operator edits: it ships world.conf.default, and the server
+                 creates world.conf from it at a start that finds none. Windows
+                 Installer keeps an unversioned file at an upgrade only when its
+                 modified date is later than its created date, so a world.conf
+                 copied in from another machine or restored from a backup,
+                 which keeps its old modified date, read as unedited and was
+                 replaced by the default. world.conf.default is the
+                 installer's own: an upgrade replaces it unless it was edited,
+                 and an uninstall removes it. world.conf belongs to no
+                 component, so neither touches it. -->
+            <Component Id="ConfigDefault" Guid="6D813B05-9AB4-435C-A00C-9BAF877A13B3" Win64="yes">
+                <File Id="WorldConfDefault"
+                      Name="world.conf.default"
                       Source="$(var.SourceDir)/world.conf"
                       KeyPath="yes" />
+            </Component>
+            <!-- Releases up to 2.2 installed world.conf in this component, not
+                 Permanent, so their removal at the upgrade deletes it unless
+                 another product still holds the component's GUID. This one
+                 holds it, with a registry value in place of the file, so that
+                 removal leaves the operator's world.conf, and the server then
+                 finds it and creates none. world.conf is not in this product's
+                 tables, so its own removal leaves the file too. Keep the GUID
+                 for as long as an installation of 2.2 or earlier may be
+                 upgraded. -->
+            <Component Id="ConfigFile" Guid="2DDF1BED-8537-4498-B3F2-E308D0709BE0" Win64="yes">
+                <RegistryValue Root="HKLM" Key="Software\Mochi" Name="WorldConfiguration" Type="string" Value="[MochiDataFolder]world.conf" KeyPath="yes" />
             </Component>
         </DirectoryRef>
 

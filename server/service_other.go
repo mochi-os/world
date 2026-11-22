@@ -13,4 +13,7 @@ package main
 func windows_service_run() bool { return false }
 
 // windows_service_redirect_logs is a no-op outside Windows.
-func windows_service_redirect_logs() {}
+func windows_service_redirect_logs(_ string) {}
+
+// windows_service_event is a no-op outside Windows.
+func windows_service_event(_ string) {}
