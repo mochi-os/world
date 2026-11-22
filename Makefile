@@ -309,11 +309,13 @@ rpm: rpm-x86_64 rpm-aarch64 rpm-armv7hl
 # Windows MSI (requires wixl from msitools on Linux)
 # --------------------------------------------------------------------------
 
+# FileVersion is the release version in the four parts Windows Installer
+# compares an executable's by: build/msi/world.wxs states it.
 msi: $(bin)/mochi-world.exe
 	mkdir $(build_windows)
 	cp $(bin)/mochi-world.exe $(build_windows)/
 	cp build/msi/world.conf $(build_windows)/
-	wixl -v --ext ui -a x64 -D Version=$(version) -D SourceDir=$(build_windows) -o $(msi) build/msi/world.wxs
+	wixl -v --ext ui -a x64 -D Version=$(version) -D FileVersion=$(shell printf '%s.0.0.0' '$(version)' | cut -d. -f1-4) -D SourceDir=$(build_windows) -o $(msi) build/msi/world.wxs
 	rm -rf $(build_windows)
 	ls -l $(msi)
 
