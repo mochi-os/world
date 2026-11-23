@@ -119,6 +119,38 @@ func TestLogReleasedWithNoFileHoldsNothingMore(t *testing.T) {
 	)
 }
 
+// TestLogReleasedOnAnEarlyFailure: when the configuration or the state
+// directories stop the service before its log file opens, what it held was
+// never released, and the lines that said why were lost. A failure then
+// releases them, itself last, to the Windows event log and standard error,
+// and nothing more is held.
+func TestLogReleasedOnAnEarlyFailure(t *testing.T) {
+	log_restore(t)
+	log_start()
+	console := log_file(t)
+	standard := log_file(t)
+	os.Stdout, os.Stderr = console, standard
+	log_hold()
+	info("configuration %s created from %s.default", "world.conf", "world.conf")
+	main_failure("startup: %v", "refused: world.conf is a link or a junction")
+	if log_held != nil {
+		t.Error("still holding after the failure")
+	}
+	got := log_lines(t, standard)
+	if len(got) != 2 || !strings.HasSuffix(got[0], " configuration world.conf created from world.conf.default") || !strings.HasSuffix(got[1], " WARN startup: refused: world.conf is a link or a junction") {
+		t.Errorf("standard error holds %q, want what was held, then the failure", got)
+	}
+	if held := log_lines(t, console); len(held) != 1 || held[0] != "" {
+		t.Errorf("the console holds %q", held)
+	}
+	// Run as anything but the service, nothing is held, and the failure is
+	// logged as it is.
+	main_failure("startup: %v", "again")
+	if got := log_lines(t, console); len(got) != 1 || !strings.HasSuffix(got[0], " WARN startup: again") {
+		t.Errorf("the console holds %q, want the failure", got)
+	}
+}
+
 // TestLogParts: an event log entry holds a bounded text, so what was held is
 // written in parts, each ending at the end of a line where one does.
 func TestLogParts(t *testing.T) {

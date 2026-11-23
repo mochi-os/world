@@ -13,7 +13,6 @@ package main
 import (
 	"crypto/rand"
 	"flag"
-	"fmt"
 	"io"
 	"os"
 	"os/signal"
@@ -56,6 +55,8 @@ func guard(name string, after func(), f func()) {
 }
 
 func main() {
+	// Before anything is opened.
+	state_guard()
 	log_start()
 	if windows_service_run() {
 		return
@@ -65,11 +66,12 @@ func main() {
 
 // main_failure logs a failure that stops the server before
 // windows_service_redirect_logs has given the Windows service its log file,
-// and writes it to the Windows event log too, the only place the service's
-// operator can then read it.
+// and releases what the service held for that file, the failure last, to the
+// Windows event log and standard error (log_release), the only places the
+// service's operator can then read it.
 func main_failure(format string, values ...any) {
 	warn(format, values...)
-	windows_service_event(fmt.Sprintf(format, values...))
+	log_release(nil)
 }
 
 // main_serve runs the server until an OS signal or a service stop request

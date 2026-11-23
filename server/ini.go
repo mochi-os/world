@@ -139,6 +139,71 @@ func ini_installed(path string, installer string) bool {
 	return strings.EqualFold(ini_absolute(path), ini_absolute(installer)) || ini_same(path, installer)
 }
 
+// ini_spelled reports whether path, an absolute Windows path named with -f, is
+// installer, absolute too, under another spelling, given final, which opens a
+// path as reading it would and gives the \\?\ name Windows gives what it
+// opened: path's own when it is there, and when it is missing its directory's
+// with path's last name after it, compared without case as Windows compares
+// names, so the installer's configuration is recognised while it is still to
+// be made from its default.
+func ini_spelled(path string, installer string, final func(string) (string, error)) bool {
+	name, err := final(path)
+	if err == nil {
+		return state_same(name, installer)
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	directory, leaf, err := state_parent(path)
+	if err != nil {
+		return false
+	}
+	name, err = final(directory)
+	return err == nil && state_same(state_join(name, leaf), installer)
+}
+
+// ini_examine refuses path, an absolute Windows path to world.conf at the
+// installer's path, the default beside it, or a [tls] certificate or key,
+// which another account may have planted or may change: the directory it is in
+// is walked to from its volume's root (state_walk), so nothing on the way can
+// send the opens elsewhere, and the file is then opened relative to that
+// directory's handle, as itself, and judged through its own handle as the walk
+// judges what is on the way, as a file no other account may write to or
+// replace (state_step), and by ini_refusal; when secret is true, a [tls] key,
+// also as one no other account may read (state_secret). A missing file, or
+// directory, is fs.ErrNotExist rather than nothing to refuse, so nothing is
+// read from a path another account may fill between this check and the read.
+func ini_examine(files state_files, path string, secret bool, judge state_judge) error {
+	directory, name, err := state_parent(path)
+	if err != nil {
+		return err
+	}
+	handle, above, err := state_walk(files, directory, "", false, state_control, judge)
+	if err != nil {
+		return err
+	}
+	defer files.close(handle)
+	node, err := files.open(handle, name, state_control)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", path, err)
+	}
+	defer files.close(node)
+	object, err := files.read(node, path, above.persistent)
+	if err != nil {
+		return err
+	}
+	if err := state_step(path, "", object, directory, &above, true, judge); err != nil {
+		return err
+	}
+	if err := ini_refusal(path, object.attributes, object.links); err != nil {
+		return err
+	}
+	if secret {
+		return state_secret(path, object, judge)
+	}
+	return nil
+}
+
 // ini_absolute is path absolute and clean, or only clean when it cannot be
 // made absolute.
 func ini_absolute(path string) string {

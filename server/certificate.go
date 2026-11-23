@@ -189,7 +189,7 @@ func certificate_operator() (*tls.Certificate, error) {
 	if current != nil && when.Equal(loaded) {
 		return current, nil
 	}
-	pair, err := tls.LoadX509KeyPair(certificate_file, key_file)
+	pair, err := certificate_load()
 	if err != nil {
 		if current != nil {
 			// Once per failure, not once per handshake. This runs before any
@@ -219,6 +219,37 @@ func certificate_operator() (*tls.Certificate, error) {
 	operator_lock.Unlock()
 	info("certificate: loaded %s", certificate_file)
 	return &pair, nil
+}
+
+// certificate_check refuses path, a [tls] certificate, which another account
+// may have planted or may change, and certificate_secret path, a [tls] key,
+// for that or because another account may read it: on Windows each is judged
+// as world.conf at the installer's path is (ini_check, ini_secret), so the
+// server serves only a pair no other account could have put there or can
+// replace, with a key no other account can read; elsewhere the packages own
+// the directories they are kept in, and nothing is refused. Variables, so a
+// test can refuse.
+var (
+	certificate_check  = ini_check
+	certificate_secret = ini_secret
+)
+
+// certificate_load reads the [tls] pair, each file once it is accepted, at
+// every load, the first and each reload: the certificate by
+// certificate_check, unless it is the key's file too, and the key by
+// certificate_secret.
+func certificate_load() (tls.Certificate, error) {
+	if certificate_file != "" && certificate_file != key_file {
+		if err := certificate_check(certificate_file); err != nil {
+			return tls.Certificate{}, err
+		}
+	}
+	if key_file != "" {
+		if err := certificate_secret(key_file); err != nil {
+			return tls.Certificate{}, err
+		}
+	}
+	return tls.LoadX509KeyPair(certificate_file, key_file)
 }
 
 // certificate_hash returns the base64 SHA-256 of the active ephemeral

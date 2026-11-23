@@ -29,8 +29,15 @@ func ini_installer() string {
 }
 
 // ini_check refuses nothing off Windows, where no configuration is the
-// installer's.
+// installer's and the packages own the directories a [tls] file is kept in.
 func ini_check(_ string) error { return nil }
+
+// ini_secret refuses nothing off Windows, where the packages own the
+// directories a [tls] key is kept in.
+func ini_secret(_ string) error { return nil }
+
+// state_guard does nothing off Windows, which has no junctions to refuse.
+func state_guard() {}
 
 // ini_same reports whether path and installer, both there, are one file, as
 // os.SameFile reads it.

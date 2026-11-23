@@ -204,7 +204,7 @@ func TestIniRefusal(t *testing.T) {
 	// The owner and the link are judged as for an entry in a state directory.
 	other := "S-1-5-21-1004336348-1177238915-682003330-1002"
 	trusted := state_judging(nil, nil).trusted
-	if err := state_refusal(path, "", false, other, `HOST\mallory`, trusted); err == nil || err.Error() != "refused: "+path+` is owned by HOST\mallory (`+other+"), not SYSTEM, TrustedInstaller, Administrators or one of its members, this server's account or the account the mochi-world service runs as; remove it or make Administrators its owner" {
+	if err := state_refusal(path, "", false, other, `HOST\mallory`, trusted); err == nil || err.Error() != "refused: "+path+` is owned by HOST\mallory (`+other+"), not SYSTEM, TrustedInstaller, Administrators, this server's account or the account the mochi-world service runs as; remove it, or make Administrators its owner with: icacls \""+path+"\" /setowner *S-1-5-32-544" {
 		t.Errorf("another account's configuration: %v", err)
 	}
 }
@@ -224,8 +224,9 @@ func ini_recording(checked *[]string, refusals map[string]error) func(string) er
 // TestConfigurationInstalledHoweverSpelled: the installer's configuration is
 // checked however -f names it: in another case, as Windows names files
 // without regard to it, relative, with . or .. in it, or under another
-// spelling that names the same file, an 8.3 name on Windows or a link on the
-// way. A configuration elsewhere, or one not there, is the operator's.
+// spelling that names the same file, here a link on the way, through the twin
+// of ini_same used off Windows (TestIniSpelled runs the Windows one). A
+// configuration elsewhere, or one not there, is the operator's.
 func TestConfigurationInstalledHoweverSpelled(t *testing.T) {
 	directory := t.TempDir()
 	installer := filepath.Join(directory, "world.conf")
@@ -276,6 +277,58 @@ func TestConfigurationInstalledHoweverSpelled(t *testing.T) {
 	}
 	if ini_installed(installer, "") {
 		t.Error("off Windows a configuration is the installer's")
+	}
+}
+
+// TestIniSpelled: on Windows the installer's configuration is recognised from
+// the name Windows gives what -f opens, and while it is missing, as it is
+// until the server makes it from its default, from the name Windows gives its
+// directory with -f's last name after it, compared without case: an 8.3 name,
+// a link on the way or a SUBST drive. TestConfigurationInstalledHoweverSpelled
+// runs the twin used off Windows.
+func TestIniSpelled(t *testing.T) {
+	installer := `C:\ProgramData\Mochi\world.conf`
+	finals := map[string]string{
+		`C:\Link\world.conf`:      `\\?\C:\ProgramData\Mochi\world.conf`,
+		`C:\Link`:                 `\\?\C:\ProgramData\Mochi`,
+		`C:\PROGRA~3\Mochi`:       `\\?\C:\ProgramData\Mochi`,
+		`X:\Mochi`:                `\\?\C:\ProgramData\Mochi`,
+		`C:\Elsewhere`:            `\\?\C:\Elsewhere`,
+		`C:\Elsewhere\world.conf`: `\\?\C:\Elsewhere\world.conf`,
+		`C:\Denied`:               `\\?\C:\ProgramData\Mochi`,
+		`C:\`:                     `\\?\C:\`,
+	}
+	final := func(path string) (string, error) {
+		if name, found := finals[path]; found {
+			return name, nil
+		}
+		if path == `C:\Denied\world.conf` {
+			return "", fs.ErrPermission
+		}
+		return "", &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
+	}
+	for _, c := range []struct {
+		name string
+		path string
+		want bool
+	}{
+		{"there, through a link", `C:\Link\world.conf`, true},
+		{"there, another file", `C:\Elsewhere\world.conf`, false},
+		{"missing, its directory by an 8.3 name", `C:\PROGRA~3\Mochi\world.conf`, true},
+		{"missing, its directory on a SUBST drive", `X:\Mochi\world.conf`, true},
+		{"missing, its last name in another case", `C:\PROGRA~3\Mochi\WORLD.CONF`, true},
+		{"missing, another name in its directory", `C:\PROGRA~3\Mochi\other.conf`, false},
+		{"missing, in another directory", `C:\Elsewhere\other.conf`, false},
+		{"missing, and its directory too", `C:\Nowhere\world.conf`, false},
+		{"missing, in a volume's root", `C:\world.conf`, false},
+		{"not opened for another reason", `C:\Denied\world.conf`, false},
+	} {
+		if got := ini_spelled(c.path, installer, final); got != c.want {
+			t.Errorf("%s: ini_spelled(%q) = %v, want %v", c.name, c.path, got, c.want)
+		}
+	}
+	if !ini_spelled(`C:\world.conf`, `C:\world.conf`, final) {
+		t.Error("missing, in a volume's root, as the installer's: not recognised")
 	}
 }
 

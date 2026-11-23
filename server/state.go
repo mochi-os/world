@@ -1,7 +1,9 @@
 // Mochi world: the Windows state directories' access list and the accounts it
 // names, the rules the configuration and the state directories are walked and
-// judged by, and carrying the listing id over from where the state used to
-// live, decided here on every platform so their tests run where the suite does.
+// judged by, the walks, the lock and the replacement of what a first lock
+// finds, through handles a small interface gives (state_files), and carrying
+// the listing id over from where the state used to live, decided here on every
+// platform so their tests run where the suite does.
 // Copyright © 2026 Mochisoft OÜ
 // SPDX-License-Identifier: AGPL-3.0-only
 // This file is part of Mochi, licensed under the GNU AGPL v3 with the
@@ -15,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"slices"
@@ -37,7 +40,7 @@ const state_identity_most = 64
 const state_installer = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
 
 // state_trustees names the accounts state_trusted accepts, for a refusal.
-const state_trustees = "SYSTEM, TrustedInstaller, Administrators or one of its members, this server's account or the account the " + service_name + " service runs as"
+const state_trustees = "SYSTEM, TrustedInstaller, Administrators, this server's account or the account the " + service_name + " service runs as"
 
 // state_migrate copies world.id, the listing id, from previous into current
 // when data, [world] data, is at its default and current holds none, and
@@ -125,21 +128,67 @@ func state_accounts(accounts []string) []string {
 	return kept
 }
 
+// state_group is a group a token holds, by its SID, with its attributes.
+type state_group struct {
+	identity   string
+	attributes uint32
+}
+
+// The group attributes state_privileged reads, by their winnt.h names.
+const (
+	state_enabled = 0x00000004 // SE_GROUP_ENABLED
+	state_denying = 0x00000010 // SE_GROUP_USE_FOR_DENY_ONLY
+)
+
+// state_privileged reports whether a token whose user is user and whose
+// groups are groups acts as SYSTEM, or with the Administrators group enabled
+// for granting access, as an elevated administrator's does: the lock's own
+// entries for SYSTEM and Administrators then cover it. An administrator's
+// process that runs without elevation holds the group for denying only.
+func state_privileged(user string, groups []state_group) bool {
+	if user == "S-1-5-18" {
+		return true
+	}
+	for _, group := range groups {
+		if group.identity == "S-1-5-32-544" && group.attributes&state_enabled != 0 && group.attributes&state_denying == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// state_granted is the accounts the lock names beside SYSTEM and
+// Administrators (state_descriptor): service, the account the installed
+// service is configured to run as, which an administrator's run must not lock
+// out, and user, the account the server runs as, only when its token, holding
+// groups, is not privileged (state_privileged). An elevated administrator's
+// run then leaves no entry naming its own account, which a later start as the
+// service would judge as another account's and refuse.
+func state_granted(user string, groups []state_group, service string) []string {
+	if state_privileged(user, groups) {
+		user = ""
+	}
+	return state_accounts([]string{user, service})
+}
+
 // state_trusted reports whether identity, a SID, may own, or hold rights
 // over, the configuration, a state directory, what it holds or a directory on
 // the way to one: SYSTEM, the Administrators group, TrustedInstaller, or one
 // of accounts, the account the server runs as and the one the installed
-// service is configured to run as. OWNER RIGHTS, CREATOR OWNER and CREATOR
-// GROUP stand in an entry for the object's owner, its creator or the
-// creator's group, and no account holds them: OWNER RIGHTS only narrows what
-// the owner, judged on its own, may do, and the other two grant nothing on the
-// object that carries them. Nothing is owned by no SID. The Windows side also
-// trusts a member of Administrators (state_member).
+// service is configured to run as. OWNER RIGHTS and CREATOR OWNER stand in an
+// entry for the object's owner and its creator, and no account holds them:
+// OWNER RIGHTS only narrows what the owner, judged on its own, may do, and
+// CREATOR OWNER grants nothing on the object that carries it. CREATOR GROUP
+// becomes the creator's primary group on what is made beneath, which may be
+// any group, so it is not trusted. Nothing is owned by no SID. A member of
+// Administrators is not trusted as itself: an administrator's processes that
+// run without elevation carry the same SID, and asking whether an account is
+// a member can need a domain controller.
 func state_trusted(identity string, accounts []string) bool {
 	switch identity {
 	case "":
 		return false
-	case "S-1-5-18", "S-1-5-32-544", state_installer, "S-1-3-4", "S-1-3-0", "S-1-3-1":
+	case "S-1-5-18", "S-1-5-32-544", state_installer, "S-1-3-4", "S-1-3-0":
 		return true
 	}
 	return slices.Contains(accounts, identity)
@@ -159,8 +208,9 @@ type state_judge struct {
 // granted only the right to read the descriptor, which replaces the right to
 // change it that an owner otherwise holds whatever the DACL says, so a local
 // account that made the directory or a file in it keeps nothing over it.
-// accounts are the account the server runs as and the one the installed
-// service is configured to run as: an owner then holds only what an entry
+// accounts are state_granted's: the one the installed service is configured to
+// run as, and the account the server runs as unless SYSTEM's or
+// Administrators' entry covers it. An owner then holds only what an entry
 // grants, so a server run as an account the DACL left out would lock itself
 // out of world.id and its certificates, and an administrator's run would lock
 // out the service.
@@ -178,7 +228,8 @@ func state_descriptor(accounts []string) string {
 // reparse point, a junction or link, would carry the server's opens wherever
 // it points, and an owner trusted does not accept keeps rights over what it
 // owns that the lock does not take away. owner is the SID and name its
-// account, "" when the SID does not resolve.
+// account, "" when the SID does not resolve. The refusal of an owner names
+// the command that makes Administrators the owner instead.
 func state_refusal(path string, key string, reparse bool, owner string, name string, trusted func(string) bool) error {
 	if reparse && key != "" {
 		return fmt.Errorf("refused: %s is a link or a junction; set %s in world.conf to the directory it leads to rather than linking to it", path, key)
@@ -189,7 +240,18 @@ func state_refusal(path string, key string, reparse bool, owner string, name str
 	if trusted(owner) {
 		return nil
 	}
-	return fmt.Errorf("refused: %s is owned by %s, not %s; remove it or make Administrators its owner", path, state_account(owner, name), state_trustees)
+	return fmt.Errorf("refused: %s is owned by %s, not %s; remove it, or make Administrators its owner with: icacls \"%s\" /setowner *S-1-5-32-544", path, state_account(owner, name), state_trustees, path)
+}
+
+// state_examined is state_refusal for path, given object, what was read of
+// it through a handle.
+func state_examined(path string, key string, object state_object, judge state_judge) error {
+	reparse := object.attributes&ini_reparse != 0
+	name := ""
+	if !reparse && !judge.trusted(object.owner) {
+		name = judge.name(object.owner)
+	}
+	return state_refusal(path, key, reparse, object.owner, name, judge.trusted)
 }
 
 // state_account is owner, a SID, and name, its account, as a refusal names
@@ -204,7 +266,7 @@ func state_account(owner string, name string) string {
 	return name + " (" + owner + ")"
 }
 
-// state_linked refuses path, an entry at a state directory's top level, when
+// state_linked refuses path, an entry in a state directory at any depth, when
 // it is a file with other names, hard links: every name shares the one access
 // list, so the lock would change the access of a file elsewhere, and what the
 // server writes there would land in it.
@@ -351,6 +413,27 @@ func state_permission(path string, object state_object, rights uint32, judge sta
 			continue
 		}
 		return fmt.Errorf("refused: %s lets %s %s; remove that entry from its permissions, or take that right away", path, state_holder(entry.identity, judge), state_described(held))
+	}
+	return nil
+}
+
+// state_secret is the refusal for path, a [tls] private key, given object,
+// what was read of it, when an account judge does not trust may read it, an
+// inherited entry, such as ProgramData's for Users, among them, or when its
+// volume keeps no access lists and so lets every account read it; nil when
+// none may. A denying entry never grants, and an inherit-only one applies only
+// to what is made beneath; generic rights count as the file rights they
+// stand for.
+func state_secret(path string, object state_object, judge state_judge) error {
+	remedy := "; move it into the [world] data directory, or remove the other accounts' read access"
+	if !object.persistent || object.null {
+		return fmt.Errorf("refused: %s holds the private key and every account may read it%s", path, remedy)
+	}
+	for _, entry := range object.entries {
+		if !state_allows(entry.kind) || entry.flags&state_beneath != 0 || state_mapped(entry.mask)&state_reading == 0 || judge.trusted(entry.identity) {
+			continue
+		}
+		return fmt.Errorf("refused: %s holds the private key and lets %s read it%s", path, state_holder(entry.identity, judge), remedy)
 	}
 	return nil
 }
@@ -686,4 +769,693 @@ func state_principal(name string, computer string) (identity string, account str
 		return "", computer + `\` + rest
 	}
 	return "", name
+}
+
+// The access the walks, the lock and the replacement ask for what they open,
+// by their winnt.h names. Windows adds the right to read attributes, and to
+// wait on the handle, to each.
+const (
+	state_control = 0x00020000 // READ_CONTROL
+	state_reading = 0x00000001 // FILE_READ_DATA; FILE_LIST_DIRECTORY on a directory
+)
+
+// state_marker is the empty file the server keeps at a state directory's top
+// level, so the directory is never empty: an account that held a handle to an
+// empty directory from before the lock could make it a mount point, and one
+// that holds anything cannot be made one. The server never removes it, and
+// nothing that reads the directory looks at it.
+const state_marker = ".keep"
+
+// state_suffix ends the name an entry at a state directory's top level is
+// given while the replacement that follows a first lock makes it new
+// (state_replace): a name the server never gives anything else.
+const state_suffix = "~replaced"
+
+// state_files is what the walks, the lock and the replacement do to the file
+// system, each through a handle to what it acts on, never by a name built from
+// a volume's root: on Windows the system's own handles (state_system), and in
+// the tests a tree held in memory. node is a handle; name, one component
+// (state_name), is opened, made or created relative to parent, the handle of a
+// directory, as itself, a link there opened rather than followed. A call given
+// path names it in its errors; the others' errors are named by the caller.
+type state_files interface {
+	// root opens path, a volume's root, as itself by its \\?\ name.
+	root(path string) (uintptr, error)
+	// final is the \\?\ name Windows gives what node, path, has open.
+	final(node uintptr, path string) (string, error)
+	// volume reports whether the volume of node, path, keeps access lists.
+	volume(node uintptr, path string) (bool, error)
+	// open opens name relative to parent with access.
+	open(parent uintptr, name string, access uint32) (uintptr, error)
+	// make makes name, a directory, relative to parent, and opens it with
+	// access; fs.ErrExist when anything is there.
+	make(parent uintptr, name string, access uint32) (uintptr, error)
+	// create creates name, an empty file, relative to parent, open for
+	// writing, or opens the one there when reuse is true; fs.ErrExist when
+	// anything is there and reuse is false.
+	create(parent uintptr, name string, reuse bool) (uintptr, error)
+	// read reads what node, path, has open, as state_read does.
+	read(node uintptr, path string, persistent bool) (state_object, error)
+	// list lists what node, path, a directory, holds.
+	list(node uintptr, path string) ([]state_listed, error)
+	// rename renames node, open with DELETE, to name in parent, never over
+	// anything there.
+	rename(node uintptr, parent uintptr, name string) error
+	// remove deletes node, open with DELETE, as itself: its name is gone once
+	// node is closed.
+	remove(node uintptr) error
+	// copy writes from's contents to to, gives to from's times and
+	// attributes, and flushes it.
+	copy(from uintptr, to uintptr) error
+	// target is what the access list descriptor, in SDDL, reads as.
+	target(descriptor string) (state_object, error)
+	// lock puts descriptor's access list on node, which passes it down to
+	// everything node holds.
+	lock(node uintptr, descriptor string) error
+	// held reports whether err says another process holds open what was
+	// opened, renamed or deleted, or that access to it was refused.
+	held(err error) bool
+	// close closes node.
+	close(node uintptr)
+}
+
+// state_name refuses name unless it is a single name a handle-relative open
+// can take: not empty, not . or .., and holding no separator, no colon, which
+// would name a stream of a file, and no NUL.
+func state_name(name string) error {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "\\/:\x00") {
+		return fmt.Errorf("refused: %q is not a single name", name)
+	}
+	return nil
+}
+
+// state_join is name in directory, a Windows path, as a refusal names it.
+func state_join(directory string, name string) string {
+	return strings.TrimSuffix(directory, `\`) + `\` + name
+}
+
+// state_parent is path, an absolute Windows path, as the directory it is in
+// and its last name.
+func state_parent(path string) (string, string, error) {
+	root, names, err := state_split(path)
+	if err != nil {
+		return "", "", err
+	}
+	if len(names) == 0 {
+		return "", "", fmt.Errorf("refused: %s names no file", path)
+	}
+	return root + strings.Join(names[:len(names)-1], `\`), names[len(names)-1], nil
+}
+
+// state_rooted opens root, a volume's root, through files, and returns its
+// handle, the root it is and names, the names below it on the way. When the
+// name Windows gives what it opened is not a volume's root but a directory
+// below one - a drive SUBST made, or a letter mapped to a folder on a share -
+// it starts again from that directory's own volume, with the directories down
+// to it put before names, so that each of them is judged as the walk judges
+// every directory, and only a volume's or a share's own root is passed over as
+// a root.
+func state_rooted(files state_files, root string, names []string) (uintptr, string, []string, error) {
+	for range 2 {
+		handle, err := files.root(root)
+		if err != nil {
+			return 0, "", nil, err
+		}
+		final, err := files.final(handle, root)
+		if err == nil {
+			volume, below, failure := state_split(final)
+			if failure == nil && len(below) == 0 {
+				return handle, volume, names, nil
+			}
+			root, names, err = volume, append(below, names...), failure
+		}
+		files.close(handle)
+		if err != nil {
+			return 0, "", nil, err
+		}
+	}
+	return 0, "", nil, fmt.Errorf("refused: %s does not lead to a volume's root", root)
+}
+
+// state_walk walks path, an absolute Windows path to a state directory or the
+// directory a configuration is in, from its volume's root down through handles
+// alone, before anything opens it by name: the root is opened by its \\?\ name
+// (state_rooted), and each directory below it relative to the handle of the one
+// above, as itself, read through its own handle and judged by state_step, the
+// root as the parent of the first. When create is true a missing directory is
+// made relative to the handle of the one above, which passed; that one is then
+// read through its handle and judged again, and the new one judged like the
+// rest: it inherits what its parent passes down, and is refused when that lets
+// another account replace it. A directory's handle is closed only once the one
+// below it has passed. A missing directory is otherwise fs.ErrNotExist. A state
+// directory is never a volume's root, which the lock would close to every other
+// account. key is the world.conf setting path comes from, for a refusal. It
+// returns the handle of path itself, opened with access, which the caller
+// closes, and what was read of it, persistent false when its volume keeps no
+// access lists and only links were judged.
+func state_walk(files state_files, path string, key string, create bool, access uint32, judge state_judge) (uintptr, state_object, error) {
+	if err := state_spelling(path); err != nil {
+		return 0, state_object{}, err
+	}
+	root, names, err := state_split(path)
+	if err != nil {
+		return 0, state_object{}, err
+	}
+	handle, root, names, err := state_rooted(files, root, names)
+	if err != nil {
+		return 0, state_object{}, err
+	}
+	if create && len(names) == 0 {
+		files.close(handle)
+		return 0, state_object{}, fmt.Errorf("refused: %s is a volume's root; set %s in world.conf to a directory below it", root, key)
+	}
+	persistent, err := files.volume(handle, root)
+	above := state_object{}
+	if err == nil {
+		above, err = files.read(handle, root, persistent)
+	}
+	if err == nil {
+		err = state_step(root, key, above, "", nil, false, judge)
+	}
+	if err != nil {
+		files.close(handle)
+		return 0, state_object{}, err
+	}
+	parent, upper, grand := root, "", (*state_object)(nil)
+	for index, name := range names {
+		current := state_join(parent, name)
+		wanted := uint32(state_control)
+		if index == len(names)-1 {
+			wanted = access
+		}
+		node, made, err := state_level(files, handle, name, wanted, create)
+		if err != nil {
+			files.close(handle)
+			return 0, state_object{}, fmt.Errorf("open %s: %w", current, err)
+		}
+		if made {
+			again, err := files.read(handle, parent, persistent)
+			if err == nil {
+				err = state_step(parent, key, again, upper, grand, false, judge)
+			}
+			if err != nil {
+				files.close(node)
+				files.close(handle)
+				return 0, state_object{}, err
+			}
+			above = again
+		}
+		object, err := files.read(node, current, persistent)
+		if err == nil {
+			err = state_step(current, key, object, parent, &above, false, judge)
+		}
+		files.close(handle)
+		if err != nil {
+			files.close(node)
+			return 0, state_object{}, err
+		}
+		kept := above
+		grand, upper = &kept, parent
+		handle, parent, above = node, current, object
+	}
+	return handle, above, nil
+}
+
+// state_level opens name relative to parent with access, first making it, a
+// directory, when create is true and it is missing; made reports whether it
+// did. One made meanwhile is opened as found.
+func state_level(files state_files, parent uintptr, name string, access uint32, create bool) (uintptr, bool, error) {
+	node, err := files.open(parent, name, access)
+	if !create || !errors.Is(err, fs.ErrNotExist) {
+		return node, false, err
+	}
+	node, err = files.make(parent, name, access)
+	if errors.Is(err, fs.ErrExist) {
+		node, err = files.open(parent, name, access)
+		return node, false, err
+	}
+	return node, err == nil, err
+}
+
+// state_check refuses directory, a state directory open as top, when it or an
+// entry at its top level is one state_examined refuses, or a file there with
+// other names (state_linked); key is the world.conf setting the directory
+// comes from, for the refusal. The entries are listed through top and each
+// opened relative to it, as itself. The lock replaces only inherited entries,
+// so once it is on no account it leaves out can add anything to the
+// directory, but what was planted before it keeps whatever entries its maker
+// gave it, below the top level too: state_tree looks there when the lock
+// changes the directory's access list.
+func state_check(files state_files, top uintptr, directory string, key string, judge state_judge) error {
+	object, err := files.read(top, directory, true)
+	if err != nil {
+		return err
+	}
+	if err := state_examined(directory, key, object, judge); err != nil {
+		return err
+	}
+	listed, err := files.list(top, directory)
+	if err != nil {
+		return err
+	}
+	for _, entry := range listed {
+		path := state_join(directory, entry.name)
+		node, err := files.open(top, entry.name, state_control)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // removed since it was listed
+		} else if err != nil {
+			return fmt.Errorf("open %s: %w", path, err)
+		}
+		object, err := files.read(node, path, true)
+		files.close(node)
+		if err == nil {
+			err = state_examined(path, "", object, judge)
+		}
+		if err == nil {
+			err = state_linked(path, object.attributes, object.links)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// state_tree refuses anything below path, a directory open as node, that
+// state_explicit or state_linked refuses: the lock replaces what a state
+// directory and everything below it inherit, and nothing else, so what another
+// account planted before it, the entries it gave what it planted, and a file
+// with other names, would outlast it. Each entry is listed through its
+// directory's handle and opened relative to it, as itself, never through a
+// link.
+func state_tree(files state_files, node uintptr, path string, judge state_judge) error {
+	listed, err := files.list(node, path)
+	if err != nil {
+		return err
+	}
+	for _, entry := range listed {
+		if err := state_branch(files, node, path, entry, judge); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// state_branch applies state_tree's refusals to entry, as parent, directory,
+// listed it, and to everything below it.
+func state_branch(files state_files, parent uintptr, directory string, entry state_listed, judge state_judge) error {
+	path := state_join(directory, entry.name)
+	access := uint32(state_control)
+	listing := entry.attributes&ini_directory != 0 && entry.attributes&ini_reparse == 0
+	if listing {
+		access |= state_reading
+	}
+	node, err := files.open(parent, entry.name, access)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // removed since it was listed
+	} else if err != nil {
+		return fmt.Errorf("open %s: %w", path, err)
+	}
+	defer files.close(node)
+	object, err := files.read(node, path, true)
+	if err != nil {
+		return err
+	}
+	if err := state_explicit(path, object, judge); err != nil {
+		return err
+	}
+	if err := state_linked(path, object.attributes, object.links); err != nil {
+		return err
+	}
+	if object.attributes&ini_directory == 0 {
+		return nil
+	}
+	if !listing {
+		return fmt.Errorf("refused: %s changed while it was examined", path)
+	}
+	return state_tree(files, node, path, judge)
+}
+
+// state_first reports whether object, what was read of a state directory just
+// before the lock, lets an account judge does not trust have any access at
+// all, inherited or not, to it or, inherit-only, to what it holds, or has no
+// access list at all: only then could another account hold a handle to
+// anything below it, and the lock is a first lock, after which what the
+// directory holds is made new (state_replace). A lock that only changes which
+// of the server's accounts a list already granting no one else names is not.
+func state_first(object state_object, judge state_judge) bool {
+	if object.null {
+		return true
+	}
+	for _, entry := range object.entries {
+		if state_allows(entry.kind) && entry.mask != 0 && !judge.trusted(entry.identity) {
+			return true
+		}
+	}
+	return false
+}
+
+// state_unfinished is the access list a first lock puts on until the
+// replacement is done: state_descriptor's, with SYSTEM's full control over the
+// directory alone named once more, which grants nothing the lock does not. A
+// start that finds it was interrupted part way through the replacement, with
+// some of what the directory holds still as it was, so it makes all of it new
+// again before the lock's own list goes on.
+func state_unfinished(accounts []string) string {
+	return state_descriptor(accounts) + "(A;;FA;;;SY)"
+}
+
+// state_secure locks directory, a state directory open as top, to
+// state_descriptor for accounts, and through inheritance what it holds,
+// through top, the handle the walk judged, so the lock lands on the object
+// checked and never on what a junction made since leads to. When the
+// directory does not carry that access list already, the lock changes it, and
+// state_tree refuses what below it would outlast the lock, before the lock and
+// again after it, for anything put there between the two. A first lock
+// (state_first) also leaves any handle another account opened below the
+// directory before it, so once it is on, under state_unfinished's list,
+// everything below the top is made new (state_replace), and the lock's own
+// list put on after. Whatever the lock, the directory is given its marker
+// (state_marker) and what an interrupted replacement left is finished
+// (state_finish); a directory that carries the lock's list already is not
+// locked again. The MSI cannot lock: it is built with wixl, which rejects both
+// <Permission> and <PermissionEx>.
+func state_secure(files state_files, top uintptr, directory string, key string, accounts []string, judge state_judge) error {
+	current, err := files.read(top, directory, true)
+	if err != nil {
+		return err
+	}
+	if err := state_examined(directory, key, current, judge); err != nil {
+		return err
+	}
+	locked, unfinished := state_descriptor(accounts), state_unfinished(accounts)
+	target, err := files.target(locked)
+	if err != nil {
+		return err
+	}
+	interim, err := files.target(unfinished)
+	if err != nil {
+		return err
+	}
+	first := state_first(current, judge) || state_locked(current, interim)
+	changed := first || !state_locked(current, target)
+	if changed {
+		if err := state_tree(files, top, directory, judge); err != nil {
+			return err
+		}
+	}
+	switch {
+	case first:
+		err = files.lock(top, unfinished)
+	case changed:
+		err = files.lock(top, locked)
+	}
+	if err != nil {
+		return fmt.Errorf("set the permissions of %s: %w", directory, err)
+	}
+	if err := state_keep(files, top, directory); err != nil {
+		return err
+	}
+	if err := state_finish(files, top, directory, judge); err != nil {
+		return err
+	}
+	if first {
+		if err := state_replace(files, top, directory, judge); err != nil {
+			return err
+		}
+		if err := files.lock(top, locked); err != nil {
+			return fmt.Errorf("set the permissions of %s: %w", directory, err)
+		}
+	}
+	if changed {
+		return state_tree(files, top, directory, judge)
+	}
+	return nil
+}
+
+// state_keep makes the marker in directory, open as top, unless it is there:
+// the directories the installer makes, and one made since, are empty.
+func state_keep(files state_files, top uintptr, directory string) error {
+	node, err := files.create(top, state_marker, true)
+	if err != nil {
+		return fmt.Errorf("create %s: %w", state_join(directory, state_marker), err)
+	}
+	files.close(node)
+	return nil
+}
+
+// state_original is the name the replacement renamed name from, found false
+// when name is not one it gives.
+func state_original(name string) (string, bool) {
+	original, found := strings.CutSuffix(name, state_suffix)
+	return original, found && original != ""
+}
+
+// state_finish finishes, at every start once the lock is on, the replacement
+// of each entry at the top level of directory, open as top, that an
+// interrupted start left under its name and state_suffix (state_leftover).
+// Only the top level is renamed, so only it is looked at.
+func state_finish(files state_files, top uintptr, directory string, judge state_judge) error {
+	listed, err := files.list(top, directory)
+	if err != nil {
+		return err
+	}
+	for _, entry := range listed {
+		if name, found := state_original(entry.name); found {
+			if err := state_leftover(files, top, directory, name, judge); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// state_replace makes new everything below directory, open as top, once a
+// first lock is on: each entry of the top is renamed, through its own handle,
+// to its name and state_suffix, and then carried back under its own name as
+// new objects (state_leftover), so that a handle another account opened to it
+// before the lock never reaches what the server writes there later. A start
+// interrupted part way through leaves each entry under one name or the other.
+// The marker is left as it is: the server never reads or writes it.
+func state_replace(files state_files, top uintptr, directory string, judge state_judge) error {
+	listed, err := files.list(top, directory)
+	if err != nil {
+		return err
+	}
+	for _, entry := range listed {
+		if _, found := state_original(entry.name); found || entry.name == state_marker {
+			continue // carried by state_finish just before, or the marker
+		}
+		path := state_join(directory, entry.name)
+		node, err := files.open(top, entry.name, state_control|state_delete)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // removed since it was listed
+		} else if err != nil {
+			return state_hold(files, path, err)
+		}
+		err = files.rename(node, top, entry.name+state_suffix)
+		files.close(node)
+		if err != nil {
+			return state_hold(files, path, err)
+		}
+		if err := state_leftover(files, top, directory, entry.name, judge); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// state_leftover carries name and state_suffix, an entry at the top level of
+// directory, open as top, back under name as new objects (state_carry), and
+// deletes it.
+func state_leftover(files state_files, top uintptr, directory string, name string, judge state_judge) error {
+	path := state_join(directory, name+state_suffix)
+	node, err := files.open(top, name+state_suffix, state_control|state_reading|state_delete)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return state_hold(files, path, err)
+	}
+	defer files.close(node)
+	return state_carry(files, node, path, top, directory, name, judge)
+}
+
+// state_carry carries node, open as path, into fresh, the directory open as
+// within, as name, and then deletes node, never following a link. A file is
+// copied into a file created there, after deleting a copy found there, which a
+// start interrupted before it deleted node left not known to be whole; a
+// directory is made there, or the one an interrupted start made kept, and what
+// node holds carried into it in turn. What node is is judged by state_explicit
+// and state_linked before anything is copied, so nothing planted since the
+// tree was judged is given a new object the server trusts. A link or a
+// junction can only have been made since the tree was judged: it is deleted as
+// itself, and an empty directory made in place of a junction. Refused access
+// or a sharing violation stops the start (state_hold), and nothing is passed
+// over.
+func state_carry(files state_files, node uintptr, path string, fresh uintptr, within string, name string, judge state_judge) error {
+	object, err := files.read(node, path, true)
+	if err != nil {
+		return err
+	}
+	destination := state_join(within, name)
+	if object.attributes&ini_reparse != 0 {
+		if err := files.remove(node); err != nil {
+			return state_hold(files, path, err)
+		}
+		if object.attributes&ini_directory == 0 {
+			return nil
+		}
+		made, err := state_fresh(files, fresh, within, name, judge)
+		if err != nil {
+			return err
+		}
+		files.close(made)
+		return nil
+	}
+	if err := state_explicit(path, object, judge); err != nil {
+		return err
+	}
+	if err := state_linked(path, object.attributes, object.links); err != nil {
+		return err
+	}
+	if object.attributes&ini_directory != 0 {
+		made, err := state_fresh(files, fresh, within, name, judge)
+		if err != nil {
+			return err
+		}
+		defer files.close(made)
+		listed, err := files.list(node, path)
+		if err != nil {
+			return err
+		}
+		for _, entry := range listed {
+			inner := state_join(path, entry.name)
+			child, err := files.open(node, entry.name, state_control|state_reading|state_delete)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue // removed since it was listed
+			} else if err != nil {
+				return state_hold(files, inner, err)
+			}
+			err = state_carry(files, child, inner, made, destination, entry.name, judge)
+			files.close(child)
+			if err != nil {
+				return err
+			}
+		}
+		if err := files.remove(node); err != nil {
+			return state_hold(files, path, err)
+		}
+		return nil
+	}
+	earlier, err := files.open(fresh, name, state_control|state_delete)
+	if err == nil {
+		err = files.remove(earlier)
+		files.close(earlier)
+		if err != nil {
+			return state_hold(files, destination, err)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return state_hold(files, destination, err)
+	}
+	copied, err := files.create(fresh, name, false)
+	if err != nil {
+		return fmt.Errorf("create %s: %w", destination, err)
+	}
+	err = files.copy(node, copied)
+	files.close(copied)
+	if err != nil {
+		return fmt.Errorf("copy %s to %s: %w", path, destination, err)
+	}
+	if err := files.remove(node); err != nil {
+		return state_hold(files, path, err)
+	}
+	return nil
+}
+
+// state_fresh opens name, a directory in fresh, the directory open as within,
+// as itself, and makes it when it is missing. One an interrupted start made is
+// kept once state_explicit accepts it; anything else there, a link or a file,
+// is deleted as itself and a directory made in its place.
+func state_fresh(files state_files, fresh uintptr, within string, name string, judge state_judge) (uintptr, error) {
+	path := state_join(within, name)
+	node, err := files.open(fresh, name, state_control|state_reading|state_delete)
+	if err == nil {
+		object, failure := files.read(node, path, true)
+		if failure == nil && object.attributes&ini_directory != 0 && object.attributes&ini_reparse == 0 {
+			if failure = state_explicit(path, object, judge); failure == nil {
+				return node, nil
+			}
+		}
+		if failure == nil {
+			if failure = files.remove(node); failure != nil {
+				failure = state_hold(files, path, failure)
+			}
+		}
+		files.close(node)
+		if failure != nil {
+			return 0, failure
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return 0, state_hold(files, path, err)
+	}
+	node, err = files.make(fresh, name, state_control|state_reading)
+	if err != nil {
+		return 0, fmt.Errorf("create %s: %w", path, err)
+	}
+	return node, nil
+}
+
+// state_hold is err, met replacing path, as the refusal it is when another
+// process holds path open, which restarting the computer closes.
+func state_hold(files state_files, path string, err error) error {
+	if files.held(err) {
+		return fmt.Errorf("refused: %s is held open by another process, so the server cannot replace it; restart the computer, then start Mochi World", path)
+	}
+	return fmt.Errorf("replace %s: %w", path, err)
+}
+
+// state_ready readies directory, an absolute Windows path to a state
+// directory, through files: it is walked to from its volume's root and made
+// where missing (state_walk), its top level checked (state_check), locked
+// (state_secure) and checked again, all through the handle the walk opened.
+// key is the world.conf setting it comes from, for a refusal. persistent is
+// false when its volume keeps no access lists, and it has nothing to lock.
+func state_ready(files state_files, directory string, key string, accounts []string, judge state_judge) (bool, error) {
+	top, object, err := state_walk(files, directory, key, true, state_control|state_reading|state_permissions, judge)
+	if err != nil {
+		return false, err
+	}
+	defer files.close(top)
+	if !object.persistent {
+		return false, nil
+	}
+	if err := state_check(files, top, directory, key, judge); err != nil {
+		return true, err
+	}
+	if err := state_secure(files, top, directory, key, accounts, judge); err != nil {
+		return true, fmt.Errorf("cannot secure %s: %w", directory, err)
+	}
+	return true, state_check(files, top, directory, key, judge)
+}
+
+// state_renaming is FILE_RENAME_INFO, as winbase.h lays it out, naming name
+// in the directory whose handle is root and never replacing what is there:
+// its flags, ReplaceIfExists before Windows 10, at 0, RootDirectory at the
+// next pointer's boundary, FileNameLength, in bytes, after it, and FileName,
+// with a NUL after it; on amd64 at 0, 8, 16 and 20.
+func state_renaming(root uintptr, name string) []byte {
+	units := utf16.Encode([]rune(name))
+	pointer := bits.UintSize / 8
+	start := 2*pointer + 4
+	data := make([]byte, start+2*len(units)+2)
+	if pointer == 8 {
+		binary.LittleEndian.PutUint64(data[pointer:], uint64(root))
+	} else {
+		binary.LittleEndian.PutUint32(data[pointer:], uint32(root))
+	}
+	binary.LittleEndian.PutUint32(data[2*pointer:], uint32(2*len(units)))
+	for index, unit := range units {
+		binary.LittleEndian.PutUint16(data[start+2*index:], unit)
+	}
+	return data
 }

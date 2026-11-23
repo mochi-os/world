@@ -19,6 +19,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -99,6 +100,105 @@ func TestCertificateReload(t *testing.T) {
 	}
 	if serial := certificate_serial(t, pair); serial != 2 {
 		t.Fatalf("serial %d after rotation, want 2", serial)
+	}
+}
+
+// TestCertificateChecked: the [tls] certificate and key were read wherever
+// they were, and the Windows installer's template named ProgramData\Mochi,
+// where any local account may create a file while it is missing. Each is now
+// put to the check world.conf at the installer's path gets before it is
+// read, and the key to the stricter one that also refuses a key another
+// account may read, at the first load and at each reload: a refused one stops
+// the start, and a reload refused keeps the pair being served. One file
+// holding both holds the key, and is judged as the key, once.
+func TestCertificateChecked(t *testing.T) {
+	directory := t.TempDir()
+	certificate := filepath.Join(directory, "certificate.pem")
+	key := filepath.Join(directory, "key.pem")
+	certificate_write(t, certificate, key, 1)
+	held_file, held_key, held_check, held_secret := certificate_file, key_file, certificate_check, certificate_secret
+	held_pair, held_time := operator, operator_time
+	t.Cleanup(func() {
+		certificate_file, key_file, certificate_check, certificate_secret = held_file, held_key, held_check, held_secret
+		operator, operator_time = held_pair, held_time
+		os.Unsetenv("MOCHI_TLS_CERTIFICATE")
+		os.Unsetenv("MOCHI_TLS_KEY")
+	})
+	os.Setenv("MOCHI_TLS_CERTIFICATE", certificate)
+	os.Setenv("MOCHI_TLS_KEY", key)
+	checked := []string{}
+	refused := map[string]bool{}
+	refusal := errors.New("refused: planted")
+	judging := func(kind string) func(string) error {
+		return func(path string) error {
+			checked = append(checked, kind+" "+path)
+			if refused[path] {
+				return refusal
+			}
+			return nil
+		}
+	}
+	certificate_check, certificate_secret = judging("check"), judging("secret")
+
+	refused[key] = true
+	operator, operator_time = nil, time.Time{}
+	if err := certificate_start(); !errors.Is(err, refusal) {
+		t.Errorf("a refused key: %v, want the refusal", err)
+	}
+	if len(checked) != 2 || checked[0] != "check "+certificate || checked[1] != "secret "+key {
+		t.Errorf("checked %q, want the certificate, then the key as a secret", checked)
+	}
+
+	refused[key], checked = false, nil
+	operator, operator_time = nil, time.Time{}
+	if err := certificate_start(); err != nil {
+		t.Fatalf("an accepted pair: %v", err)
+	}
+	certificate_write(t, certificate, key, 2)
+	future := time.Now().Add(time.Hour)
+	if err := os.Chtimes(certificate, future, future); err != nil {
+		t.Fatal(err)
+	}
+	refused[certificate], checked = true, nil
+	pair, err := certificate_get(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if serial := certificate_serial(t, pair); serial != 1 || len(checked) == 0 {
+		t.Errorf("a reload the check refused serves serial %d, checked %q; want serial 1 kept", serial, checked)
+	}
+	refused[certificate], refused[key], checked = false, true, nil
+	pair, err = certificate_get(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if serial := certificate_serial(t, pair); serial != 1 || !slices.Contains(checked, "secret "+key) {
+		t.Errorf("a reload whose key was refused serves serial %d, checked %q; want serial 1 kept", serial, checked)
+	}
+	refused[key] = false
+
+	combined := filepath.Join(directory, "combined.pem")
+	certificate_write(t, combined+".certificate", combined+".key", 3)
+	parts := []byte{}
+	for _, part := range []string{combined + ".certificate", combined + ".key"} {
+		content, err := os.ReadFile(part)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parts = append(parts, content...)
+	}
+	if err := os.WriteFile(combined, parts, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	os.Setenv("MOCHI_TLS_CERTIFICATE", combined)
+	os.Setenv("MOCHI_TLS_KEY", combined)
+	checked = nil
+	operator, operator_time = nil, time.Time{}
+	if err := certificate_start(); err != nil {
+		t.Fatalf("a combined file: %v", err)
+	}
+	if len(checked) != 1 || checked[0] != "secret "+combined {
+		t.Errorf("checked %q, want the one file once, as a secret", checked)
 	}
 }
 

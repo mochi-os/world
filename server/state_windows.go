@@ -11,7 +11,7 @@ package main
 import (
 	"errors"
 	"fmt"
-	"io/fs"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,74 +54,68 @@ func ini_installer() string {
 	return ini_default()
 }
 
-// ini_check refuses path, world.conf at the installer's path or the default
-// beside it, which any local account may create while it is missing. The
-// directory it is in is walked from its volume's root first (state_walk), so
-// nothing on the way can send the opens elsewhere; the file is then read as
-// itself through one handle and judged as the walk judges what is on the way,
-// as a file no other account may write to or replace (state_step), and by
-// ini_refusal. The accounts trusted are those the state directories grant. A
-// missing file, or directory, is fs.ErrNotExist rather than nothing to
-// refuse, so nothing is read from a path another account may fill between this
-// check and the read.
+// ini_check refuses path, world.conf at the installer's path, the default
+// beside it, or a configured [tls] certificate, which another account may
+// have planted or may change (ini_examine), by the accounts the state
+// directories trust.
 func ini_check(path string) error {
+	return ini_judged(path, false)
+}
+
+// ini_secret refuses path, a configured [tls] key, as ini_check does, and
+// also when another account may read it.
+func ini_secret(path string) error {
+	return ini_judged(path, true)
+}
+
+// ini_judged is ini_examine for path through the Windows handles, secret
+// saying whether it holds a private key.
+func ini_judged(path string, secret bool) error {
 	user, err := state_user()
 	if err != nil {
 		return err
 	}
 	judge := state_judgement(state_accounts([]string{user, state_service()}))
-	if err := state_spelling(path); err != nil {
-		return err
-	}
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return fmt.Errorf("refused: %s: %w", path, err)
-	}
-	directory := filepath.Dir(absolute)
-	above, err := state_walk(directory, "", false, judge)
+	absolute, err := state_resolve(path)
 	if err != nil {
 		return err
 	}
-	handle, err := state_handle(absolute, windows.READ_CONTROL)
-	if err != nil {
-		return err
-	}
-	defer windows.CloseHandle(handle)
-	object, err := state_read(handle, absolute, above.persistent)
-	if err != nil {
-		return err
-	}
-	if err := state_step(absolute, "", object, directory, &above, true, judge); err != nil {
-		return err
-	}
-	return ini_refusal(absolute, object.attributes, object.links)
+	return ini_examine(state_system{}, absolute, secret, judge)
 }
 
 // ini_same reports whether path, a configuration named with -f, is installer
 // under another spelling: an 8.3 name, a link on the way or a drive SUBST
-// makes. It opens path alone, as reading it would, following links but
-// letting a named pipe it reaches only identify this server's account, and
-// compares the name Windows gives what it opened with installer. installer is
-// not opened by name: ini_check walks to it first.
+// makes, by the names Windows gives what ini_final opens (ini_spelled).
+// installer is not opened by name: ini_check walks to it first.
 func ini_same(path string, installer string) bool {
-	absolute, err := filepath.Abs(installer)
+	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return false
 	}
-	name, err := windows.UTF16PtrFromString(path)
+	target, err := filepath.Abs(installer)
 	if err != nil {
 		return false
+	}
+	return ini_spelled(absolute, target, ini_final)
+}
+
+// ini_final is the \\?\ name Windows gives what path opens, opened as reading
+// it would, following links, but letting a named pipe it reaches only
+// identify this server's account, never act as it.
+func ini_final(path string) (string, error) {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return "", err
 	}
 	handle, err := windows.CreateFile(name, 0,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
 		nil, windows.OPEN_EXISTING,
 		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.SECURITY_SQOS_PRESENT|windows.SECURITY_IDENTIFICATION, 0)
 	if err != nil {
-		return false
+		return "", err
 	}
 	defer windows.CloseHandle(handle)
-	final, err := state_location(handle, path)
-	return err == nil && state_same(final, absolute)
+	return state_location(handle, path)
 }
 
 // ini_place puts temporary, a configuration written whole, at path by
@@ -157,30 +151,37 @@ func state_previous() string {
 }
 
 // state_prepare readies the state directories in every mode the server runs
-// in, as the service, interactively or under another supervisor: each
-// directory that holds the server's keys is walked to from its volume's root,
-// and made if it is missing (state_walk), checked, locked down to SYSTEM,
+// in, as the service, interactively or under another supervisor, before
+// anything opens what they hold: each directory that holds the server's keys
+// and its log is walked to from its volume's root through handles, made one
+// level at a time where missing, checked, locked down to SYSTEM,
 // Administrators, the account the server runs as and the account the
-// installed service is configured to run as, checked again, and only then
-// given the listing id an earlier release kept. ProgramData grants
-// BUILTIN\Users read and create to everything beneath it, which would let any
-// local account read the ACME account key and the certificates' private keys,
-// and plant its own. Both accounts are named so that an administrator's run
-// keeps the service's access, and the service's keeps the administrator's.
-// The walk keeps the opens of the directory from going anywhere a link or
-// another account sends them; the check before the lock keeps it from
-// landing on anything a link leads to; the one after it refuses anything
-// planted in between. A directory that is a link, holds one, has an owner
-// other than those, lets another account replace it, or cannot be locked, is
-// an error, and the server does not start; one on a volume that keeps no
-// access lists has nothing to lock, and is warned of.
+// installed service is configured to run as, its contents made new on a first
+// lock, and checked again (state_ready), and only then given the listing id an
+// earlier release kept. ProgramData grants BUILTIN\Users read and create to
+// everything beneath it, which would let any local account read the ACME
+// account key and the certificates' private keys, and plant its own. The
+// service's account is named so that an administrator's run keeps its
+// access; the running account is named only when SYSTEM's or
+// Administrators' entry does not cover it (state_granted), so an elevated
+// administrator's run leaves no entry the service's next start would refuse
+// as another account's. The judge trusts both accounts. A directory that is a
+// link, holds one, has an owner other than those, lets another account
+// replace it, or cannot be locked, is an error, and the server does not
+// start; one on a volume that keeps no access lists has nothing to lock, and
+// is warned of.
 func state_prepare() error {
 	user, err := state_user()
 	if err != nil {
 		return fmt.Errorf("state: %w", err)
 	}
-	accounts := state_accounts([]string{user, state_service()})
-	judge := state_judgement(accounts)
+	groups, err := state_groups()
+	if err != nil {
+		return fmt.Errorf("state: %w", err)
+	}
+	service := state_service()
+	accounts := state_granted(user, groups, service)
+	judge := state_judgement(state_accounts([]string{user, service}))
 	current := state_directory()
 	data := ini_string("world", "data", current)
 	directories := []string{data}
@@ -194,22 +195,16 @@ func state_prepare() error {
 		}
 	}
 	for _, directory := range directories {
-		object, err := state_walk(directory, keys[directory], true, judge)
+		absolute, err := state_resolve(directory)
 		if err != nil {
 			return fmt.Errorf("state: %w", err)
 		}
-		if !object.persistent {
+		persistent, err := state_ready(state_system{}, absolute, keys[directory], accounts, judge)
+		if err != nil {
+			return fmt.Errorf("state: %w", err)
+		}
+		if !persistent {
 			warn("state: %s is on a volume that keeps no access lists, so it is not locked", directory)
-			continue
-		}
-		if err := state_check(directory, keys[directory], judge); err != nil {
-			return fmt.Errorf("state: %w", err)
-		}
-		if err := state_secure(directory, keys[directory], accounts, judge); err != nil {
-			return fmt.Errorf("state: cannot secure %s: %w", directory, err)
-		}
-		if err := state_check(directory, keys[directory], judge); err != nil {
-			return fmt.Errorf("state: %w", err)
 		}
 	}
 	previous := state_previous()
@@ -222,6 +217,31 @@ func state_prepare() error {
 	return nil
 }
 
+// The mitigation state_guard asks for, as winnt.h names it:
+// ProcessRedirectionTrustPolicy, 16 in PROCESS_MITIGATION_POLICY, and
+// EnforceRedirectionTrust, bit 0 of the flags of
+// PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY. x/sys/windows defines neither.
+const (
+	state_redirection = 16
+	state_enforce     = 0x00000001
+)
+
+// state_mitigation is kernel32's SetProcessMitigationPolicy, which x/sys/windows
+// does not wrap, loaded only when state_guard asks it.
+var state_mitigation = windows.NewLazySystemDLL("kernel32.dll").NewProc("SetProcessMitigationPolicy")
+
+// state_guard has Windows refuse, for this process, to follow a junction that
+// an account other than an administrator made. It is called first thing in
+// main, before anything is opened. Windows before 11 lacks the policy and the
+// call fails, which is ignored: the walks refuse a junction on their own.
+func state_guard() {
+	if state_mitigation.Find() != nil {
+		return
+	}
+	flags := uint32(state_enforce)
+	_, _, _ = state_mitigation.Call(state_redirection, uintptr(unsafe.Pointer(&flags)), unsafe.Sizeof(flags))
+}
+
 // state_user is the SID of the account the server runs as.
 func state_user() (string, error) {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
@@ -229,6 +249,20 @@ func state_user() (string, error) {
 		return "", fmt.Errorf("read this server's account: %w", err)
 	}
 	return user.User.Sid.String(), nil
+}
+
+// state_groups is the groups the token the server runs with holds, each with
+// its attributes, for state_granted.
+func state_groups() ([]state_group, error) {
+	token, err := windows.GetCurrentProcessToken().GetTokenGroups()
+	if err != nil {
+		return nil, fmt.Errorf("read this server's groups: %w", err)
+	}
+	groups := []state_group{}
+	for _, group := range token.AllGroups() {
+		groups = append(groups, state_group{identity: group.Sid.String(), attributes: group.Attributes})
+	}
+	return groups, nil
 }
 
 // state_service is the SID of the account the installed world service is
@@ -297,69 +331,13 @@ func state_configured() (string, error) {
 	return sid.String(), nil
 }
 
-// state_judgement is the judge for accounts: state_trusted, then, for a SID it
-// does not accept, state_member, each SID asked once; and state_named.
+// state_judgement is the judge for accounts: state_trusted, and state_named
+// for a refusal.
 func state_judgement(accounts []string) state_judge {
-	members := map[string]bool{}
 	return state_judge{
-		trusted: func(identity string) bool {
-			if state_trusted(identity, accounts) {
-				return true
-			}
-			member, asked := members[identity]
-			if !asked {
-				member = state_member(identity)
-				members[identity] = member
-			}
-			return member
-		},
-		name: state_named,
+		trusted: func(identity string) bool { return state_trusted(identity, accounts) },
+		name:    state_named,
 	}
-}
-
-// state_groups is netapi32's NetUserGetLocalGroups, loaded only when
-// state_member first asks it.
-var state_groups = windows.NewLazySystemDLL("netapi32.dll").NewProc("NetUserGetLocalGroups")
-
-// state_member reports whether identity, a SID, names a user account in the
-// Administrators group, directly or through another group, as
-// NetUserGetLocalGroups lists the local groups of the account LookupAccountSid
-// names. A SID that is not a user's, and any failure, is not.
-func state_member(identity string) bool {
-	sid, err := windows.StringToSid(identity)
-	if err != nil {
-		return false
-	}
-	account, domain, kind, err := sid.LookupAccount("")
-	if err != nil || kind != windows.SidTypeUser {
-		return false
-	}
-	if domain != "" {
-		account = domain + `\` + account
-	}
-	user, err := windows.UTF16PtrFromString(account)
-	if err != nil || state_groups.Find() != nil {
-		return false
-	}
-	var buffer *byte
-	var count, total uint32
-	// Level 0, LG_INCLUDE_INDIRECT, MAX_PREFERRED_LENGTH.
-	status, _, _ := state_groups.Call(0, uintptr(unsafe.Pointer(user)), 0, 1,
-		uintptr(unsafe.Pointer(&buffer)), 0xFFFFFFFF,
-		uintptr(unsafe.Pointer(&count)), uintptr(unsafe.Pointer(&total)))
-	if buffer != nil {
-		defer windows.NetApiBufferFree(buffer)
-	}
-	if status != 0 || buffer == nil {
-		return false
-	}
-	for _, group := range unsafe.Slice((**uint16)(unsafe.Pointer(buffer)), count) {
-		found, _, _, err := windows.LookupSID("", windows.UTF16PtrToString(group))
-		if err == nil && found.String() == "S-1-5-32-544" {
-			return true
-		}
-	}
-	return false
 }
 
 // state_named is the account identity, a SID, names, for a refusal, or ""
@@ -390,148 +368,259 @@ func state_volume(handle windows.Handle, path string) (bool, error) {
 	return state_lockable(flags), nil
 }
 
-// state_walk walks path, a state directory or the directory a configuration
-// is in, from its volume's root down, before anything opens it by name: each
-// directory is opened as itself by its \\?\ name, read through that one
-// handle and judged by state_step, the root as the parent of the first. When
-// create is true a missing directory is made, one level at a time and only in
-// one that passed, and then judged like the rest: it inherits what its parent
-// passes down, and is refused when that lets another account replace it. A
-// missing directory is otherwise fs.ErrNotExist. key is the world.conf setting
-// path comes from, for a refusal. It returns what was read of path, persistent
-// false when its volume keeps no access lists and only links were judged.
-func state_walk(path string, key string, create bool, judge state_judge) (state_object, error) {
-	if err := state_spelling(path); err != nil {
-		return state_object{}, err
-	}
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return state_object{}, fmt.Errorf("refused: %s: %w", path, err)
-	}
-	root, names, err := state_split(absolute)
-	if err != nil {
-		return state_object{}, err
-	}
-	handle, err := state_handle(root, windows.READ_CONTROL)
-	if err != nil {
-		return state_object{}, err
-	}
-	persistent, err := state_volume(handle, root)
-	above := state_object{}
-	if err == nil {
-		above, err = state_read(handle, root, persistent)
-	}
-	windows.CloseHandle(handle)
-	if err != nil {
-		return state_object{}, err
-	}
-	if err := state_step(root, key, above, "", nil, false, judge); err != nil {
-		return state_object{}, err
-	}
-	parent := root
-	for _, name := range names {
-		current := strings.TrimSuffix(parent, `\`) + `\` + name
-		object, err := state_component(current, create, persistent)
-		if err != nil {
-			return state_object{}, err
-		}
-		if err := state_step(current, key, object, parent, &above, false, judge); err != nil {
-			return state_object{}, err
-		}
-		above, parent = object, current
-	}
-	return above, nil
-}
+// state_system is state_files through Windows' own handles: a volume's root
+// opened by its \\?\ name (state_handle), every name below it opened, made and
+// created relative to its directory's handle (state_relative), renamed and
+// deleted through its own handle, and every directory listed through its
+// handle (state_names).
+type state_system struct{}
 
-// state_component reads path, a directory on state_walk's way, through a
-// handle opened as itself, first making it when create is true and it is
-// missing.
-func state_component(path string, create bool, persistent bool) (state_object, error) {
+func (state_system) root(path string) (uintptr, error) {
 	handle, err := state_handle(path, windows.READ_CONTROL)
-	if errors.Is(err, fs.ErrNotExist) && create {
-		if err := state_make(path); err != nil {
-			return state_object{}, err
-		}
-		handle, err = state_handle(path, windows.READ_CONTROL)
-	}
-	if err != nil {
-		return state_object{}, err
-	}
-	defer windows.CloseHandle(handle)
-	return state_read(handle, path, persistent)
+	return uintptr(handle), err
 }
 
-// state_make makes path, a directory, by its \\?\ name, with the entries its
-// parent passes down. One made meanwhile is left for the caller to judge.
-func state_make(path string) error {
-	long, err := state_absolute(path)
-	if err != nil {
-		return err
-	}
-	name, err := windows.UTF16PtrFromString(long)
-	if err != nil {
-		return fmt.Errorf("create %s: %w", path, err)
-	}
-	if err := windows.CreateDirectory(name, nil); err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
-		return fmt.Errorf("create %s: %w", path, err)
-	}
-	return nil
+func (state_system) final(node uintptr, path string) (string, error) {
+	return state_location(windows.Handle(node), path)
 }
 
-// state_check refuses directory, a state directory, when it or an entry at
-// its top level is one state_examine refuses, or a file there with other
-// names (state_linked); key is the world.conf setting the directory comes
-// from, for the refusal. The entries are listed through the handle the
-// directory is examined through. The lock replaces only inherited entries, so
-// once it is on no account it leaves out can add anything to the directory,
-// but what was planted before it keeps whatever entries its maker gave it,
-// below the top level too: state_tree looks there when the lock is first
-// applied.
-func state_check(directory string, key string, judge state_judge) error {
-	handle, err := state_handle(directory, windows.READ_CONTROL|windows.FILE_LIST_DIRECTORY)
-	if err != nil {
+func (state_system) volume(node uintptr, path string) (bool, error) {
+	return state_volume(windows.Handle(node), path)
+}
+
+func (state_system) open(parent uintptr, name string, access uint32) (uintptr, error) {
+	return state_relative(windows.Handle(parent), name, access, windows.FILE_OPEN, 0)
+}
+
+func (state_system) make(parent uintptr, name string, access uint32) (uintptr, error) {
+	return state_relative(windows.Handle(parent), name, access, windows.FILE_CREATE, windows.FILE_DIRECTORY_FILE)
+}
+
+// create opens the file there when reuse is true with no access beyond what
+// state_relative adds, since the marker is only ever made, and otherwise
+// creates one to write a copy to.
+func (state_system) create(parent uintptr, name string, reuse bool) (uintptr, error) {
+	if reuse {
+		return state_relative(windows.Handle(parent), name, 0, windows.FILE_OPEN_IF, windows.FILE_NON_DIRECTORY_FILE)
+	}
+	return state_relative(windows.Handle(parent), name, windows.GENERIC_WRITE, windows.FILE_CREATE, windows.FILE_NON_DIRECTORY_FILE)
+}
+
+func (state_system) read(node uintptr, path string, persistent bool) (state_object, error) {
+	return state_read(windows.Handle(node), path, persistent)
+}
+
+func (state_system) list(node uintptr, path string) ([]state_listed, error) {
+	return state_names(windows.Handle(node), path)
+}
+
+// rename renames by FileRenameInfo, RootDirectory naming parent's handle and
+// the name one component, laid out by state_renaming.
+func (state_system) rename(node uintptr, parent uintptr, name string) error {
+	if err := state_name(name); err != nil {
 		return err
 	}
-	defer windows.CloseHandle(handle)
-	if _, err := state_examine(handle, directory, key, judge); err != nil {
-		return err
-	}
-	listed, err := state_names(handle, directory)
-	if err != nil {
-		return err
-	}
-	for _, entry := range listed {
-		err := state_inspect(filepath.Join(directory, entry.name), judge)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue // removed since it was listed
-		} else if err != nil {
+	information := state_renaming(parent, name)
+	return windows.SetFileInformationByHandle(windows.Handle(node), windows.FileRenameInfo, &information[0], uint32(len(information)))
+}
+
+// remove deletes through FileDispositionInfoEx with POSIX semantics, so the
+// name goes when this handle closes even while another process holds the
+// file open, a read-only file included, then without the read-only flag,
+// which Windows 10 before 1809 lacks; where neither is supported,
+// FileDispositionInfo.
+func (state_system) remove(node uintptr) error {
+	handle := windows.Handle(node)
+	for _, flags := range []uint32{
+		windows.FILE_DISPOSITION_DELETE | windows.FILE_DISPOSITION_POSIX_SEMANTICS | windows.FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE,
+		windows.FILE_DISPOSITION_DELETE | windows.FILE_DISPOSITION_POSIX_SEMANTICS,
+	} {
+		err := windows.SetFileInformationByHandle(handle, windows.FileDispositionInfoEx, (*byte)(unsafe.Pointer(&flags)), uint32(unsafe.Sizeof(flags)))
+		if err == nil || !state_unsupported(err) {
 			return err
 		}
 	}
-	return nil
+	deleting := byte(1) // FILE_DISPOSITION_INFO's DeleteFile, a BOOLEAN
+	return windows.SetFileInformationByHandle(handle, windows.FileDispositionInfo, &deleting, 1)
+}
+
+// copy reads from and writes to through their handles, then sets from's times
+// and attributes on to (state_basic) and flushes it.
+func (state_system) copy(from uintptr, to uintptr) error {
+	source, destination := windows.Handle(from), windows.Handle(to)
+	buffer := make([]byte, 64*1024)
+	for {
+		var count uint32
+		if err := windows.ReadFile(source, buffer, &count, nil); err != nil && !errors.Is(err, windows.ERROR_HANDLE_EOF) {
+			return err
+		}
+		if count == 0 {
+			break
+		}
+		for written := uint32(0); written < count; {
+			var done uint32
+			if err := windows.WriteFile(destination, buffer[written:count], &done, nil); err != nil {
+				return err
+			}
+			if done == 0 {
+				return io.ErrShortWrite
+			}
+			written += done
+		}
+	}
+	var basic state_basic
+	if err := windows.GetFileInformationByHandleEx(source, windows.FileBasicInfo, (*byte)(unsafe.Pointer(&basic)), uint32(unsafe.Sizeof(basic))); err != nil {
+		return err
+	}
+	basic.change = 0 // left as Windows keeps it
+	basic.attributes &= state_settable
+	if err := windows.SetFileInformationByHandle(destination, windows.FileBasicInfo, (*byte)(unsafe.Pointer(&basic)), uint32(unsafe.Sizeof(basic))); err != nil {
+		return err
+	}
+	return windows.FlushFileBuffers(destination)
+}
+
+func (state_system) target(descriptor string) (state_object, error) {
+	parsed, err := windows.SecurityDescriptorFromString(descriptor)
+	if err != nil {
+		return state_object{}, fmt.Errorf("parse security descriptor: %w", err)
+	}
+	target := state_object{}
+	if err := state_list(parsed, "the lock", &target); err != nil {
+		return state_object{}, err
+	}
+	return target, nil
+}
+
+// lock sets the access list through the handle with SetSecurityInfo, which
+// passes it down to everything below, protected from inheriting.
+func (state_system) lock(node uintptr, descriptor string) error {
+	parsed, err := windows.SecurityDescriptorFromString(descriptor)
+	if err != nil {
+		return fmt.Errorf("parse security descriptor: %w", err)
+	}
+	dacl, _, err := parsed.DACL()
+	if err != nil {
+		return fmt.Errorf("read DACL: %w", err)
+	}
+	return windows.SetSecurityInfo(
+		windows.Handle(node),
+		windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		nil, nil, dacl, nil,
+	)
+}
+
+// held is a sharing violation, a locked range, a file mapped into memory,
+// refused access, or a directory still holding a name another process keeps
+// open.
+func (state_system) held(err error) bool {
+	for _, code := range []windows.Errno{windows.ERROR_SHARING_VIOLATION, windows.ERROR_LOCK_VIOLATION, windows.ERROR_USER_MAPPED_FILE, windows.ERROR_ACCESS_DENIED, windows.ERROR_DIR_NOT_EMPTY} {
+		if errors.Is(err, code) {
+			return true
+		}
+	}
+	return false
+}
+
+func (state_system) close(node uintptr) {
+	windows.CloseHandle(windows.Handle(node))
+}
+
+// state_basic is FILE_BASIC_INFO, as winbase.h lays it out: the creation,
+// last access, last write and change times, and the attributes.
+type state_basic struct {
+	creation   int64
+	access     int64
+	write      int64
+	change     int64
+	attributes uint32
+}
+
+// state_settable is the attributes a copy is given from what it copies:
+// read-only, hidden, system, archive and not content indexed. The others
+// say what the file is, which its creation decides.
+const state_settable = windows.FILE_ATTRIBUTE_READONLY | windows.FILE_ATTRIBUTE_HIDDEN | windows.FILE_ATTRIBUTE_SYSTEM | windows.FILE_ATTRIBUTE_ARCHIVE | windows.FILE_ATTRIBUTE_NOT_CONTENT_INDEXED
+
+// state_unsupported reports whether err says the system does not take an
+// information class or one of its flags.
+func state_unsupported(err error) bool {
+	return errors.Is(err, windows.ERROR_INVALID_PARAMETER) || errors.Is(err, windows.ERROR_NOT_SUPPORTED) || errors.Is(err, windows.ERROR_INVALID_FUNCTION)
+}
+
+// state_relative opens name, one component (state_name), relative to parent,
+// a directory's handle, with NtCreateFile: as itself, a link there opened
+// rather than followed, with the backup intent, for synchronous reads and
+// writes, sharing reading, writing and deleting, letting a named pipe it
+// reaches only identify this server's account, and comparing the name without
+// case, as Win32 does. disposition is FILE_OPEN, FILE_CREATE or FILE_OPEN_IF,
+// and options FILE_DIRECTORY_FILE or FILE_NON_DIRECTORY_FILE where one is
+// required. The right to read attributes and to wait on the handle are added
+// to access, as CreateFile adds them. A failure is the Win32 error its
+// NTSTATUS maps to, which errors.Is reads as fs.ErrNotExist, fs.ErrExist and
+// the rest.
+func state_relative(parent windows.Handle, name string, access uint32, disposition uint32, options uint32) (uintptr, error) {
+	if err := state_name(name); err != nil {
+		return 0, err
+	}
+	object, err := windows.NewNTUnicodeString(name)
+	if err != nil {
+		return 0, err
+	}
+	quality := windows.SECURITY_QUALITY_OF_SERVICE{ImpersonationLevel: windows.SecurityIdentification, ContextTrackingMode: windows.SECURITY_STATIC_TRACKING}
+	quality.Length = uint32(unsafe.Sizeof(quality))
+	attributes := windows.OBJECT_ATTRIBUTES{RootDirectory: parent, ObjectName: object, Attributes: windows.OBJ_CASE_INSENSITIVE, SecurityQoS: &quality}
+	attributes.Length = uint32(unsafe.Sizeof(attributes))
+	var handle windows.Handle
+	var status windows.IO_STATUS_BLOCK
+	err = windows.NtCreateFile(&handle, access|windows.SYNCHRONIZE|windows.FILE_READ_ATTRIBUTES, &attributes, &status, nil,
+		windows.FILE_ATTRIBUTE_NORMAL, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		disposition, options|windows.FILE_OPEN_REPARSE_POINT|windows.FILE_OPEN_FOR_BACKUP_INTENT|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0)
+	if err != nil {
+		var code windows.NTStatus
+		if errors.As(err, &code) {
+			return 0, code.Errno()
+		}
+		return 0, err
+	}
+	return uintptr(handle), nil
+}
+
+// state_resolve is path, refused when state_spelling refuses it, made
+// absolute: Win32 drops a dot or a space that ends a name as it makes a path
+// absolute, so the spelling is judged first.
+func state_resolve(path string) (string, error) {
+	if err := state_spelling(path); err != nil {
+		return "", err
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("refused: %s: %w", path, err)
+	}
+	return absolute, nil
 }
 
 // state_absolute is path, refused when state_spelling refuses it, made
 // absolute and in its \\?\ form (state_long).
 func state_absolute(path string) (string, error) {
-	if err := state_spelling(path); err != nil {
+	if strings.HasPrefix(path, `\\?\`) {
+		if err := state_spelling(path); err != nil {
+			return "", err
+		}
+		return path, nil
+	}
+	absolute, err := state_resolve(path)
+	if err != nil {
 		return "", err
 	}
-	if !strings.HasPrefix(path, `\\?\`) {
-		absolute, err := filepath.Abs(path)
-		if err != nil {
-			return "", fmt.Errorf("refused: %s: %w", path, err)
-		}
-		path = absolute
-	}
-	return state_long(path)
+	return state_long(absolute)
 }
 
-// state_handle opens path, a directory or a file, as itself, by its \\?\ name
-// so that Win32 does not respell it on the way: a link at path is opened
-// rather than followed, and the opens of others are not held off. A named
-// pipe that something on the way sends the open to sees this server's account
-// only to identify it, never to act as it.
+// state_handle opens path, a volume's root or what state_open examines, as
+// itself, by its \\?\ name so that Win32 does not respell it on the way: a
+// link at path is opened rather than followed, and the opens of others are
+// not held off. A named pipe that something on the way sends the open to sees
+// this server's account only to identify it, never to act as it.
 func state_handle(path string, access uint32) (windows.Handle, error) {
 	long, err := state_absolute(path)
 	if err != nil {
@@ -551,7 +640,7 @@ func state_handle(path string, access uint32) (windows.Handle, error) {
 	return handle, nil
 }
 
-// state_inspect applies state_examine and state_linked to path through a
+// state_inspect applies state_examined and state_linked to path through a
 // handle of its own.
 func state_inspect(path string, judge state_judge) error {
 	handle, err := state_handle(path, windows.READ_CONTROL)
@@ -566,19 +655,14 @@ func state_inspect(path string, judge state_judge) error {
 	return state_linked(path, object.attributes, object.links)
 }
 
-// state_examine applies state_refusal to what handle has open, path, and
+// state_examine applies state_examined to what handle has open, path, and
 // returns what state_read read of it.
 func state_examine(handle windows.Handle, path string, key string, judge state_judge) (state_object, error) {
 	object, err := state_read(handle, path, true)
 	if err != nil {
 		return state_object{}, err
 	}
-	reparse := object.attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0
-	name := ""
-	if !reparse && !judge.trusted(object.owner) {
-		name = judge.name(object.owner)
-	}
-	return object, state_refusal(path, key, reparse, object.owner, name, judge.trusted)
+	return object, state_examined(path, key, object, judge)
 }
 
 // state_read reads what handle has open, path: refused unless it is a file or
@@ -677,127 +761,6 @@ func state_names(handle windows.Handle, path string) ([]state_listed, error) {
 		listed = append(listed, entries...)
 		class = windows.FileFullDirectoryInfo
 	}
-}
-
-// state_secure applies state_descriptor, for accounts, to directory, and
-// through inheritance to what it holds. It works through a handle opened as
-// the directory itself and examined just before, so the lock lands on the
-// object checked and never on what a junction made since leads to. When the
-// directory does not carry that access list already, the lock is about to
-// change it, the first time or with other accounts, and state_tree refuses
-// what below it would outlast the lock, before the lock and again after it, for
-// anything put there between the two. The MSI cannot do this: it is
-// built with wixl, which rejects both <Permission> and <PermissionEx>.
-func state_secure(directory string, key string, accounts []string, judge state_judge) error {
-	handle, err := state_handle(directory, windows.READ_CONTROL|windows.WRITE_DAC|windows.FILE_LIST_DIRECTORY)
-	if err != nil {
-		return err
-	}
-	defer windows.CloseHandle(handle)
-	current, err := state_examine(handle, directory, key, judge)
-	if err != nil {
-		return err
-	}
-	descriptor, err := windows.SecurityDescriptorFromString(state_descriptor(accounts))
-	if err != nil {
-		return fmt.Errorf("parse security descriptor: %w", err)
-	}
-	target := state_object{}
-	if err := state_list(descriptor, "the lock", &target); err != nil {
-		return err
-	}
-	changed := !state_locked(current, target)
-	if changed {
-		if err := state_tree(handle, directory, judge); err != nil {
-			return err
-		}
-	}
-	dacl, _, err := descriptor.DACL()
-	if err != nil {
-		return fmt.Errorf("read DACL: %w", err)
-	}
-	err = windows.SetSecurityInfo(
-		handle,
-		windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
-		nil, nil, dacl, nil,
-	)
-	if err != nil {
-		return fmt.Errorf("set DACL: %w", err)
-	}
-	if changed {
-		return state_tree(handle, directory, judge)
-	}
-	return nil
-}
-
-// state_tree refuses anything below directory, open as handle, that
-// state_explicit refuses: a state directory whose access list the lock is
-// about to change, which replaces what is inherited, there and below, and
-// nothing else, so what another account planted before it, and the entries it
-// gave what it planted, would outlast it. Each entry is listed through its
-// directory's handle, opened as itself by its \\?\ name beneath the name
-// Windows gives directory, never through a link, and refused when Windows
-// names what it opened otherwise (state_final), so a junction made on the way
-// meanwhile is refused too.
-func state_tree(handle windows.Handle, directory string, judge state_judge) error {
-	base, err := state_location(handle, directory)
-	if err != nil {
-		return err
-	}
-	listed, err := state_names(handle, directory)
-	if err != nil {
-		return err
-	}
-	for _, entry := range listed {
-		if err := state_branch(base+`\`+entry.name, entry.attributes, judge); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// state_branch applies state_tree's refusals to path, a \\?\ path its
-// directory listed with attributes, and to everything below it.
-func state_branch(path string, attributes uint32, judge state_judge) error {
-	access := uint32(windows.READ_CONTROL)
-	if attributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 && attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0 {
-		access |= windows.FILE_LIST_DIRECTORY
-	}
-	shown := state_shown(path)
-	handle, err := state_handle(path, access)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil // removed since it was listed
-	} else if err != nil {
-		return err
-	}
-	defer windows.CloseHandle(handle)
-	object, err := state_read(handle, shown, true)
-	if err != nil {
-		return err
-	}
-	if err := state_explicit(shown, object, judge); err != nil {
-		return err
-	}
-	if err := state_final(handle, path); err != nil {
-		return err
-	}
-	if object.attributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
-		return nil
-	}
-	if access&windows.FILE_LIST_DIRECTORY == 0 {
-		return fmt.Errorf("refused: %s changed while it was examined", shown)
-	}
-	listed, err := state_names(handle, shown)
-	if err != nil {
-		return err
-	}
-	for _, entry := range listed {
-		if err := state_branch(path+`\`+entry.name, entry.attributes, judge); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // state_open opens path, the world.id an earlier release kept under
