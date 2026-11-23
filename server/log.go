@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 	"sync"
 	"time"
 )
@@ -53,7 +54,9 @@ func log_hold() {
 // log_release sends what is logged from now on to file, writing what
 // log_hold kept to it first, so the log is whole and in order. Assigning
 // os.Stdout is enough: log_writer writes through fmt.Print. With file nil,
-// what was kept is dropped and nothing more is kept.
+// the log file could not be opened: what was kept goes to the Windows event
+// log, where the service's operator can read it, and to standard error, where
+// one run otherwise can, and nothing more is kept.
 func log_release(file *os.File) {
 	log_lock.Lock()
 	defer log_lock.Unlock()
@@ -63,8 +66,35 @@ func log_release(file *os.File) {
 		}
 		os.Stdout = file
 		os.Stderr = file
+	} else if log_held != nil && log_held.Len() > 0 {
+		for _, part := range log_parts(log_held.String(), log_event_most) {
+			windows_service_event(part)
+		}
+		_, _ = os.Stderr.Write(log_held.Bytes())
 	}
 	log_held = nil
+}
+
+// log_event_most is the most of the log one event log entry is given: an
+// entry's text holds at most 31,839 characters.
+const log_event_most = 30000
+
+// log_parts is text cut into parts of at most most bytes, each ending at the
+// end of a line where one ends within it.
+func log_parts(text string, most int) []string {
+	parts := []string{}
+	for text != "" {
+		part := text
+		if len(part) > most {
+			part = part[:most]
+			if end := strings.LastIndexByte(part, '\n'); end >= 0 {
+				part = part[:end+1]
+			}
+		}
+		parts = append(parts, part)
+		text = text[len(part):]
+	}
+	return parts
 }
 
 var log_debug = false

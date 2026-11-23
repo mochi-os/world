@@ -8,6 +8,8 @@
 
 package main
 
+import "os"
+
 // state_directory is the default for [world] data and [acme] cache: the
 // stable listing id, the ACME account key and the certificates.
 func state_directory() string {
@@ -29,6 +31,27 @@ func ini_installer() string {
 // ini_check refuses nothing off Windows, where no configuration is the
 // installer's.
 func ini_check(_ string) error { return nil }
+
+// ini_same reports whether path and installer, both there, are one file, as
+// os.SameFile reads it.
+func ini_same(path string, installer string) bool {
+	first, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	second, err := os.Stat(installer)
+	return err == nil && os.SameFile(first, second)
+}
+
+// ini_place puts temporary, a configuration written whole, at path as a
+// second name, which fails with fs.ErrExist when anything is at path already,
+// and then removes temporary's own name.
+func ini_place(temporary string, path string) error {
+	if err := os.Link(temporary, path); err != nil {
+		return err
+	}
+	return os.Remove(temporary)
+}
 
 // state_prepare does nothing off Windows: the packages make the directory and
 // give it to the account the server runs as, and it has never moved.

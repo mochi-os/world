@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -86,14 +87,18 @@ func TestLogHeldUntilTheServiceLogOpens(t *testing.T) {
 }
 
 // A log file that cannot be opened stops the holding, so the service does not
-// keep every line it logs in memory from then on.
+// keep every line it logs in memory from then on. What was held was dropped;
+// it now goes where the operator can still read it: the Windows event log,
+// pinned at source level since it cannot be read here, and standard error.
 func TestLogReleasedWithNoFileHoldsNothingMore(t *testing.T) {
 	log_restore(t)
 	log_start()
 	console := log_file(t)
-	os.Stdout = console
+	standard := log_file(t)
+	os.Stdout, os.Stderr = console, standard
 	log_hold()
 	info("held")
+	warn("held too")
 	log_release(nil)
 	info("after")
 	if log_held != nil {
@@ -101,5 +106,40 @@ func TestLogReleasedWithNoFileHoldsNothingMore(t *testing.T) {
 	}
 	if got := log_lines(t, console); len(got) != 1 || !strings.HasSuffix(got[0], " after") {
 		t.Errorf("the console holds %q, want only what was logged after the release", got)
+	}
+	if got := log_lines(t, standard); len(got) != 2 || !strings.HasSuffix(got[0], " held") || !strings.HasSuffix(got[1], " WARN held too") {
+		t.Errorf("standard error holds %q, want what was held", got)
+	}
+	body := source_function(t, "log.go", "func log_release(")
+	source_order(t, "log_release", body,
+		"} else if log_held != nil && log_held.Len() > 0 {",
+		"for _, part := range log_parts(log_held.String(), log_event_most) {\n\t\t\twindows_service_event(part)",
+		"os.Stderr.Write(log_held.Bytes())",
+		"log_held = nil",
+	)
+}
+
+// TestLogParts: an event log entry holds a bounded text, so what was held is
+// written in parts, each ending at the end of a line where one does.
+func TestLogParts(t *testing.T) {
+	for _, c := range []struct {
+		text string
+		most int
+		want []string
+	}{
+		{"", 10, []string{}},
+		{"one\n", 10, []string{"one\n"}},
+		{"one\ntwo\nthree\n", 10, []string{"one\ntwo\n", "three\n"}},
+		{"one\ntwo\nthree\n", 8, []string{"one\ntwo\n", "three\n"}},
+		{"a line far too long\nshort\n", 8, []string{"a line f", "ar too l", "ong\n", "short\n"}},
+		{"no ending", 4, []string{"no e", "ndin", "g"}},
+	} {
+		got := log_parts(c.text, c.most)
+		if !slices.Equal(got, c.want) || strings.Join(got, "") != c.text {
+			t.Errorf("log_parts(%q, %d) = %q, want %q", c.text, c.most, got, c.want)
+		}
+	}
+	if log_event_most >= 31839 {
+		t.Errorf("an event log part may be %d bytes, past the 31,839 characters an entry holds", log_event_most)
 	}
 }

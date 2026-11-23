@@ -91,8 +91,9 @@ func windows_service_run() bool {
 // has checked and locked it, and writes what was logged before to it first
 // (log_hold). ProgramData\Mochi, where the file used to be, lets any local
 // account create a file, so one could make the log before the service did, own
-// it and read it. No-op when running interactively, where the console shows
-// everything.
+// it and read it. A log that cannot be opened is said in the event log, and
+// what was kept goes there too (log_release). No-op when running
+// interactively, where the console shows everything.
 func windows_service_redirect_logs(directory string) {
 	launched, err := svc.IsWindowsService()
 	if err != nil || !launched {

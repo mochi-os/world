@@ -41,15 +41,25 @@ cache - in */var/lib/mochi-world*.
     beside it, and when *world.conf* is missing at that default path the
     server creates it from *world.conf.default* before reading it. An upgrade
     may replace *world.conf.default* and never touches *world.conf*, however
-    it was edited, copied in or restored. Any local account may create either
-    file while it is missing, so at each start the server refuses to start if
-    *world.conf*, or *world.conf.default* when it is about to copy it, is a
-    link or a junction, is not a regular file, has other names (hard links),
-    or is owned by an account other
-    than SYSTEM, Administrators, the account it runs as and the account the
-    installed **mochi-world** service is configured to run as, naming the file
-    and its owner; delete the file or change its owner. A configuration named
-    with **-f** elsewhere is never created or checked.
+    it was edited, copied in or restored. *world.conf* is written whole as
+    *world.conf.new* and then renamed into place, never over a file already
+    there; a *world.conf.new* left by an interrupted start is removed at the
+    next. Any local account may create either file while it is missing, so at
+    each start the server refuses to start if *world.conf*, or
+    *world.conf.default* when it is about to copy it, is a link or a
+    junction, is not a regular file, has other names (hard links), is owned
+    by an account other than SYSTEM, TrustedInstaller, Administrators or one
+    of its members, the account it runs as and the account the installed
+    **mochi-world** service is configured to run as, or lets any other
+    account write to it, delete it, or change its permissions or owner. It
+    also refuses if a directory on the way to the file from the drive's root
+    is a link or a junction, is owned by any other account, or lets any other
+    account delete or rename it, delete or rename what it holds, or change its
+    permissions or owner. Each refusal names the file or directory, the
+    account and what it may do: remove the file, take that right away, or
+    make Administrators its owner. The default path is recognised however
+    **-f** spells it, an 8.3 name or a link on the way included; a
+    configuration named with **-f** elsewhere is never created or checked.
 
 # CONFIGURATION
 
@@ -88,15 +98,29 @@ variable as **MOCHI\_<SECTION>\_<KEY>** (for example
     listing rather than create a second one. Default */var/lib/mochi-world*,
     or *%ProgramData%\\Mochi\\world* on Windows (the [acme] cache shares that
     default via its own key). On Windows, at each start, however it is run,
-    the server restricts this directory, and the [acme] cache, to SYSTEM,
-    Administrators, the account it runs as and the account the installed
-    **mochi-world** service is configured to run as, leaving an owner no
-    rights beyond reading the access list. It refuses to start if either
-    directory is itself a link or a junction (set this key, or [acme] cache,
-    to the directory it leads to instead), holds one at its top level, or is
-    or holds an entry owned by any other account, naming it and its owner; it
-    checks before restricting and again after. A directory on a volume that
-    keeps no access lists, such as FAT, is left as it is, with a warning.
+    the server restricts this directory, and the [acme] cache when [acme]
+    hosts is set, to SYSTEM, Administrators, the account it runs as and the
+    account the installed **mochi-world** service is configured to run as,
+    leaving an owner no rights beyond reading the access list. Before it
+    does, it walks to each directory from the drive's root, creating a
+    missing directory one level at a time, and refuses to start if the
+    directory, or one on the way to it, is a link or a junction (set this
+    key, or [acme] cache, to the directory it leads to instead), has a name
+    ending in a dot or a space, is owned by an account other than SYSTEM,
+    TrustedInstaller, Administrators or one of its members and those two, or
+    lets any other account delete or rename it, delete or rename what it
+    holds, or change its permissions or owner; a directory it creates is
+    refused when what it inherits allows that. It also refuses to start if
+    either directory holds at its top level a link, a file with other names
+    (hard links) or an entry owned by any other account. It checks before
+    restricting and again after. The first time it restricts a directory, and
+    whenever the accounts change, it checks the whole tree below it first and
+    refuses a link or a junction, an entry owned by any other account, or one
+    granting any other account permissions of its own rather than inherited,
+    since restricting replaces only inherited permissions. Each refusal names
+    the directory or entry, the account and what it may do. A directory on a
+    volume that keeps no access lists, such as FAT, is checked only for links
+    and is left as it is, with a warning.
     With this key unset and no *world.id* in the new directory, the server
     copies in the *world.id* an earlier release kept in
     *\\var\\lib\\mochi-world* on the same drive, if it is a regular file
@@ -191,7 +215,8 @@ directory - each gets its own listing.
 
 **cache**
 :   Directory for obtained certificates. Default */var/lib/mochi-world*, or
-    *%ProgramData%\\Mochi\\world* on Windows.
+    *%ProgramData%\\Mochi\\world* on Windows. Used, and on Windows checked
+    and restricted as [world] data is, only when **hosts** is set.
 
 When neither [tls] nor [acme] is configured, an ephemeral self-signed
 certificate is generated and rotated every few days; game clients pin its
@@ -266,7 +291,8 @@ than its literal address, since a single subscriber is normally given a whole
     once that directory has been checked and restricted, and what the server
     logged before then is written to it first. A failure that stops the
     service before then also goes to the Windows Application event log,
-    source *mochi-world*.
+    source *mochi-world*; so does what was logged before, when the file
+    cannot be opened.
 
 */var/lib/mochi-world*
 :   Persistent state: ACME certificate cache and the stable listing id

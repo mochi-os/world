@@ -12,6 +12,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -201,8 +203,121 @@ func TestIniRefusal(t *testing.T) {
 	}
 	// The owner and the link are judged as for an entry in a state directory.
 	other := "S-1-5-21-1004336348-1177238915-682003330-1002"
-	if err := state_refusal(path, "", false, other, `HOST\mallory`, nil); err == nil || err.Error() != "refused: "+path+` is owned by HOST\mallory (`+other+"), not SYSTEM, Administrators or this server's account" {
+	trusted := state_judging(nil, nil).trusted
+	if err := state_refusal(path, "", false, other, `HOST\mallory`, trusted); err == nil || err.Error() != "refused: "+path+` is owned by HOST\mallory (`+other+"), not SYSTEM, TrustedInstaller, Administrators or one of its members, this server's account or the account the mochi-world service runs as; remove it or make Administrators its owner" {
 		t.Errorf("another account's configuration: %v", err)
+	}
+}
+
+// ini_recording is ini_trusting that records each path it is given, and
+// answers a path refusals names with its refusal instead.
+func ini_recording(checked *[]string, refusals map[string]error) func(string) error {
+	return func(path string) error {
+		*checked = append(*checked, path)
+		if refusal, found := refusals[path]; found {
+			return refusal
+		}
+		return ini_trusting(path)
+	}
+}
+
+// TestConfigurationInstalledHoweverSpelled: the installer's configuration is
+// checked however -f names it: in another case, as Windows names files
+// without regard to it, relative, with . or .. in it, or under another
+// spelling that names the same file, an 8.3 name on Windows or a link on the
+// way. A configuration elsewhere, or one not there, is the operator's.
+func TestConfigurationInstalledHoweverSpelled(t *testing.T) {
+	directory := t.TempDir()
+	installer := filepath.Join(directory, "world.conf")
+	if err := os.WriteFile(installer, []byte("[world]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(directory, alias); err != nil {
+		t.Skip(err)
+	}
+	working, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relative, err := filepath.Rel(working, installer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := filepath.Join(t.TempDir(), "world.conf")
+	if err := os.WriteFile(elsewhere, []byte("[world]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		path string
+		want bool
+	}{
+		{"as it is", installer, true},
+		{"in another case", filepath.Join(directory, "WORLD.CONF"), true},
+		{"relative", relative, true},
+		{"with . and ..", strings.Join([]string{directory, ".", "Mochi", "..", "world.conf"}, string(filepath.Separator)), true},
+		{"through a link to its directory", filepath.Join(alias, "world.conf"), true},
+		{"another file", elsewhere, false},
+		{"missing, through the link", filepath.Join(alias, "other.conf"), false},
+	} {
+		if got := ini_installed(c.path, installer); got != c.want {
+			t.Errorf("%s: ini_installed(%q) = %v, want %v", c.name, c.path, got, c.want)
+		}
+	}
+	// The path is compared made absolute, so a relative -f naming the
+	// installer's configuration while it is missing is still the installer's,
+	// and is made from the default.
+	missing := filepath.Join(directory, "missing.conf")
+	if relative, err := filepath.Rel(working, missing); err != nil {
+		t.Fatal(err)
+	} else if !ini_installed(relative, missing) {
+		t.Errorf("relative, and missing: ini_installed(%q, %q) = false", relative, missing)
+	}
+	if ini_installed(installer, "") {
+		t.Error("off Windows a configuration is the installer's")
+	}
+}
+
+// TestConfigurationPlacedWithoutReplacing: the configuration made from the
+// default is written whole and synced beside it, then put in place only if
+// nothing is there, so whatever is there already is kept.
+func TestConfigurationPlacedWithoutReplacing(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "world.conf")
+	temporary := ini_temporary(path)
+	if temporary == path || filepath.Dir(temporary) != directory {
+		t.Fatalf("the copy is written at %q, want a name beside %q that is not it", temporary, path)
+	}
+	if err := ini_write(temporary, []byte("made")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ini_write(temporary, []byte("again")); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("writing over a copy: %v, want fs.ErrExist", err)
+	}
+	if content, err := os.ReadFile(temporary); err != nil || string(content) != "made" {
+		t.Errorf("the copy holds %q, %v", content, err)
+	}
+	if err := os.WriteFile(path, []byte("the operator's"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ini_place(temporary, path); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("placing over a configuration: %v, want fs.ErrExist", err)
+	}
+	if content, err := os.ReadFile(path); err != nil || string(content) != "the operator's" {
+		t.Errorf("the configuration holds %q, %v, want the operator's", content, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := ini_place(temporary, path); err != nil {
+		t.Fatal(err)
+	}
+	if content, err := os.ReadFile(path); err != nil || string(content) != "made" {
+		t.Errorf("the configuration holds %q, %v", content, err)
+	}
+	if _, err := os.Lstat(temporary); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the copy is still there beside the configuration: %v", err)
 	}
 }
 
@@ -243,10 +358,13 @@ func TestConfigurationSeededFromTheDefault(t *testing.T) {
 		return string(content)
 	}
 
+	// The configuration is looked for first, through the check, which walks
+	// to it before anything opens it by name, then the default; what is made
+	// is the default whole, and no copy is left beside it.
 	t.Run("none yet", func(t *testing.T) {
 		path := lay(t, "world.conf", "")
 		checked := []string{}
-		if seeded, err := ini_seed(path, path, ini_counting(&checked, nil)); err != nil || !seeded {
+		if seeded, err := ini_seed(path, path, ini_recording(&checked, nil)); err != nil || !seeded {
 			t.Fatalf("seeded %v, %v; want world.conf made", seeded, err)
 		}
 		if got := holds(t, path); got != shipped {
@@ -255,8 +373,11 @@ func TestConfigurationSeededFromTheDefault(t *testing.T) {
 		if got := holds(t, path+".default"); got != shipped {
 			t.Errorf("the default became %q", got)
 		}
-		if len(checked) != 1 || checked[0] != path+".default" {
-			t.Errorf("checked %q, want the default once", checked)
+		if !slices.Equal(checked, []string{path, path + ".default"}) {
+			t.Errorf("checked %q, want the configuration, then the default", checked)
+		}
+		if _, err := os.Lstat(ini_temporary(path)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the copy was left beside world.conf: %v", err)
 		}
 	})
 	// A restored file's dates say it was never edited: it is kept all the
@@ -269,14 +390,83 @@ func TestConfigurationSeededFromTheDefault(t *testing.T) {
 			t.Fatal(err)
 		}
 		checked := []string{}
-		if seeded, err := ini_seed(path, path, ini_counting(&checked, errors.New("refused"))); err != nil || seeded {
+		if seeded, err := ini_seed(path, path, ini_recording(&checked, map[string]error{path + ".default": errors.New("refused")})); err != nil || seeded {
 			t.Errorf("seeded %v, %v; want the operator's world.conf kept", seeded, err)
 		}
 		if got := holds(t, path); got != operator {
 			t.Errorf("world.conf holds %q, want the operator's", got)
 		}
-		if len(checked) > 0 {
-			t.Errorf("checked %q, which is not copied", checked)
+		if !slices.Equal(checked, []string{path}) {
+			t.Errorf("checked %q, want the configuration alone: the default is not copied", checked)
+		}
+	})
+	// A configuration the check refuses is left for ini_load, which reads
+	// nothing of it and says why; nothing is made in its place.
+	t.Run("a refused configuration", func(t *testing.T) {
+		path := lay(t, "world.conf", operator)
+		checked := []string{}
+		refusal := errors.New("refused: " + path + " is owned by HOST\\mallory")
+		if seeded, err := ini_seed(path, path, ini_recording(&checked, map[string]error{path: refusal})); err != nil || seeded {
+			t.Errorf("seeded %v, %v; want it left for ini_load", seeded, err)
+		}
+		if got := holds(t, path); got != operator {
+			t.Errorf("world.conf holds %q, want it untouched", got)
+		}
+		if !slices.Equal(checked, []string{path}) {
+			t.Errorf("checked %q, want the configuration alone", checked)
+		}
+	})
+	// A copy an earlier start left behind, interrupted before it was put in
+	// place, is removed by its exact name, and the configuration made whole.
+	t.Run("a stray copy", func(t *testing.T) {
+		path := lay(t, "world.conf", "")
+		if err := os.WriteFile(ini_temporary(path), []byte("# half"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if seeded, err := ini_seed(path, path, ini_trusting); err != nil || !seeded {
+			t.Fatalf("seeded %v, %v; want world.conf made", seeded, err)
+		}
+		if got := holds(t, path); got != shipped {
+			t.Errorf("world.conf holds %q, want the default", got)
+		}
+		if _, err := os.Lstat(ini_temporary(path)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the stray copy is still there: %v", err)
+		}
+	})
+	// A stray copy that cannot be removed stops the start, and nothing is
+	// made.
+	t.Run("a stray copy that will not go", func(t *testing.T) {
+		path := lay(t, "world.conf", "")
+		if err := os.MkdirAll(filepath.Join(ini_temporary(path), "held"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if seeded, err := ini_seed(path, path, ini_trusting); err == nil || seeded {
+			t.Errorf("seeded %v, %v; want an error", seeded, err)
+		}
+		if got := holds(t, path); got != "" {
+			t.Errorf("world.conf holds %q, want nothing made", got)
+		}
+	})
+	// A configuration that appears after the check, before the copy is put in
+	// place, is kept, and the copy removed.
+	t.Run("one made meanwhile", func(t *testing.T) {
+		path := lay(t, "world.conf", "")
+		check := func(name string) error {
+			if name == path+".default" {
+				if err := os.WriteFile(path, []byte(operator), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return ini_trusting(name)
+		}
+		if seeded, err := ini_seed(path, path, check); err != nil || seeded {
+			t.Errorf("seeded %v, %v; want the one made meanwhile kept", seeded, err)
+		}
+		if got := holds(t, path); got != operator {
+			t.Errorf("world.conf holds %q, want the one made meanwhile", got)
+		}
+		if _, err := os.Lstat(ini_temporary(path)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the copy was left beside world.conf: %v", err)
 		}
 	})
 	t.Run("a path the operator chose", func(t *testing.T) {
@@ -326,18 +516,26 @@ func TestConfigurationSeededFromTheDefault(t *testing.T) {
 	t.Run("a refused default", func(t *testing.T) {
 		path := lay(t, "world.conf", "")
 		refusal := errors.New("refused: " + path + ".default is owned by HOST\\mallory")
-		if seeded, err := ini_seed(path, path, ini_counting(&[]string{}, refusal)); !errors.Is(err, refusal) || seeded {
+		if seeded, err := ini_seed(path, path, ini_recording(&[]string{}, map[string]error{path + ".default": refusal})); !errors.Is(err, refusal) || seeded {
 			t.Errorf("seeded %v, %v; want the refusal", seeded, err)
 		}
 		if got := holds(t, path); got != "" {
 			t.Errorf("a refused default left world.conf holding %q", got)
+		}
+		if _, err := os.Lstat(ini_temporary(path)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("a refused default left a copy beside world.conf: %v", err)
 		}
 	})
 	// What is copied is what was there once the check had passed.
 	t.Run("checked before it is read", func(t *testing.T) {
 		path := lay(t, "world.conf", "")
 		check := func(name string) error {
-			return os.WriteFile(name, []byte("checked"), 0o644)
+			if name == path+".default" {
+				if err := os.WriteFile(name, []byte("checked"), 0o644); err != nil {
+					return err
+				}
+			}
+			return ini_trusting(name)
 		}
 		if seeded, err := ini_seed(path, path, check); err != nil || !seeded {
 			t.Fatalf("seeded %v, %v; want world.conf made", seeded, err)
@@ -351,7 +549,13 @@ func TestConfigurationSeededFromTheDefault(t *testing.T) {
 	t.Run("a default found missing", func(t *testing.T) {
 		path := lay(t, "world.conf", "")
 		missing := fmt.Errorf("open %s.default: %w", path, fs.ErrNotExist)
-		if seeded, err := ini_seed(path, path, func(string) error { return missing }); err != nil || seeded {
+		check := func(name string) error {
+			if name == path+".default" {
+				return missing
+			}
+			return ini_trusting(name)
+		}
+		if seeded, err := ini_seed(path, path, check); err != nil || seeded {
 			t.Errorf("seeded %v, %v; want nothing made", seeded, err)
 		}
 		if got := holds(t, path); got != "" {
