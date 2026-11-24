@@ -39,6 +39,22 @@ import (
 
 const test_port = 19700
 
+// test_unstarted is why TestMain could not start the certificate or the
+// transport, nil when both run. Only wine is let off (state_test_wine), whose
+// sockets lack an option QUIC sets: the Windows tests of the state directories
+// and the configuration run there all the same, and each test that reaches
+// the transport skips (test_transport). Anywhere else the failure stops the
+// run.
+var test_unstarted error
+
+// test_transport skips t when the transport did not start.
+func test_transport(t *testing.T) {
+	t.Helper()
+	if test_unstarted != nil {
+		t.Skipf("the transport did not start: %v", test_unstarted)
+	}
+}
+
 func TestMain(m *testing.M) {
 	os.Setenv("MOCHI_TRANSPORT_LISTEN", "127.0.0.1")
 	os.Setenv("MOCHI_TRANSPORT_PORT", fmt.Sprint(test_port))
@@ -52,12 +68,16 @@ func TestMain(m *testing.M) {
 	upgrade_deadline = 2 * time.Second
 	games_register(echo_new())
 	games_register(air.New())
-	if err := certificate_start(); err != nil {
-		panic(err)
-	}
 	fatal := make(chan error, 1)
-	if err := transport_start(fatal); err != nil {
-		panic(err)
+	if err := certificate_start(); err != nil {
+		test_unstarted = fmt.Errorf("certificate: %w", err)
+	} else if err := transport_start(fatal); err != nil {
+		test_unstarted = err
+	}
+	if test_unstarted != nil && !state_test_wine() {
+		panic(test_unstarted)
+	} else if test_unstarted != nil {
+		fmt.Fprintf(os.Stderr, "transport: %v; under wine the tests that reach it skip\n", test_unstarted)
 	}
 	time.Sleep(200 * time.Millisecond)
 	os.Exit(m.Run())
@@ -71,6 +91,7 @@ type probe struct {
 
 func dial(t *testing.T) *probe {
 	t.Helper()
+	test_transport(t)
 	dialer := webtransport.Dialer{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h3"}}}
 	background, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -1014,6 +1035,7 @@ func TestCapacityStaysInsideTheWireFormat(t *testing.T) {
 // any request on the connection.
 func quiet(t *testing.T) *quic.Conn {
 	t.Helper()
+	test_transport(t)
 	background, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	connection, err := quic.DialAddr(background, fmt.Sprintf("127.0.0.1:%d", test_port), &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h3"}}, &quic.Config{EnableDatagrams: true})
@@ -1118,6 +1140,7 @@ func TestUpgradeOutlastsTheDeadline(t *testing.T) {
 // own - and returns the connection with the session's CONNECT stream.
 func raw(t *testing.T) (*quic.Conn, *http3.RequestStream) {
 	t.Helper()
+	test_transport(t)
 	background, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	connection, err := quic.DialAddr(background, fmt.Sprintf("127.0.0.1:%d", test_port), &tls.Config{InsecureSkipVerify: true, NextProtos: []string{http3.NextProtoH3}}, &quic.Config{EnableDatagrams: true, EnableStreamResetPartialDelivery: true})
@@ -1228,6 +1251,7 @@ type sessions_client struct {
 
 func sessions_dial(t *testing.T) *sessions_client {
 	t.Helper()
+	test_transport(t)
 	background, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	connection, err := quic.DialAddr(background, fmt.Sprintf("127.0.0.1:%d", test_port), &tls.Config{InsecureSkipVerify: true, NextProtos: []string{http3.NextProtoH3}}, &quic.Config{EnableDatagrams: true, EnableStreamResetPartialDelivery: true})
@@ -1487,6 +1511,7 @@ func (d deaf) ReadFrom(b []byte) (int, net.Addr, error) {
 // a source address nobody had proved - one forged datagram took a slot from
 // the address it named, and held it until the handshake gave up.
 func TestUnprovenAddressTakesNoBudget(t *testing.T) {
+	test_transport(t)
 	// An address of its own on the loopback network, so the slot read below can
 	// only be this client's: every other test dials from 127.0.0.1, and one of
 	// their connections arriving late would otherwise read as a hold.

@@ -9,6 +9,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -75,7 +76,11 @@ func ini_judged(path string, secret bool) error {
 	if err != nil {
 		return err
 	}
-	judge := state_judgement(state_accounts([]string{user, state_service()}))
+	owner, err := state_owner()
+	if err != nil {
+		return err
+	}
+	judge := state_judgement(state_accounts([]string{user, state_service()}), owner)
 	absolute, err := state_resolve(path)
 	if err != nil {
 		return err
@@ -165,11 +170,11 @@ func state_previous() string {
 // access; the running account is named only when SYSTEM's or
 // Administrators' entry does not cover it (state_granted), so an elevated
 // administrator's run leaves no entry the service's next start would refuse
-// as another account's. The judge trusts both accounts. A directory that is a
-// link, holds one, has an owner other than those, lets another account
-// replace it, or cannot be locked, is an error, and the server does not
-// start; one on a volume that keeps no access lists has nothing to lock, and
-// is warned of.
+// as another account's. The judge trusts both accounts, and as an owner the
+// one the running token gives what it creates. A directory that is a link,
+// holds one, has an owner other than those, lets another account replace it,
+// or cannot be locked, is an error, and the server does not start; one on a
+// volume that keeps no access lists has nothing to lock, and is warned of.
 func state_prepare() error {
 	user, err := state_user()
 	if err != nil {
@@ -179,9 +184,13 @@ func state_prepare() error {
 	if err != nil {
 		return fmt.Errorf("state: %w", err)
 	}
+	owner, err := state_owner()
+	if err != nil {
+		return fmt.Errorf("state: %w", err)
+	}
 	service := state_service()
 	accounts := state_granted(user, groups, service)
-	judge := state_judgement(state_accounts([]string{user, service}))
+	judge := state_judgement(state_accounts([]string{user, service}), owner)
 	current := state_directory()
 	data := ini_string("world", "data", current)
 	directories := []string{data}
@@ -249,6 +258,29 @@ func state_user() (string, error) {
 		return "", fmt.Errorf("read this server's account: %w", err)
 	}
 	return user.User.Sid.String(), nil
+}
+
+// state_owning is TOKEN_OWNER, as winnt.h lays it out: the SID a token makes
+// the owner of what it creates.
+type state_owning struct {
+	owner *windows.SID
+}
+
+// state_owner is the SID the token the server runs with makes the owner of
+// what it creates, TokenOwner: its account, or under UAC elevation
+// Administrators, unless a policy names another of its groups.
+func state_owner() (string, error) {
+	for size := uint32(64); ; {
+		buffer := make([]uint64, (size+7)/8)
+		data := unsafe.Slice((*byte)(unsafe.Pointer(&buffer[0])), len(buffer)*8)
+		err := windows.GetTokenInformation(windows.GetCurrentProcessToken(), windows.TokenOwner, &data[0], uint32(len(data)), &size)
+		if err == nil {
+			return (*state_owning)(unsafe.Pointer(&buffer[0])).owner.String(), nil
+		}
+		if !errors.Is(err, windows.ERROR_INSUFFICIENT_BUFFER) || size <= uint32(len(data)) {
+			return "", fmt.Errorf("read the owner this server gives what it creates: %w", err)
+		}
+	}
 }
 
 // state_groups is the groups the token the server runs with holds, each with
@@ -331,11 +363,13 @@ func state_configured() (string, error) {
 	return sid.String(), nil
 }
 
-// state_judgement is the judge for accounts: state_trusted, and state_named
-// for a refusal.
-func state_judgement(accounts []string) state_judge {
+// state_judgement is the judge for accounts and owner, the SID this server's
+// token makes the owner of what it creates: state_trusted, owner trusted as
+// an owner, and state_named for a refusal.
+func state_judgement(accounts []string, owner string) state_judge {
 	return state_judge{
 		trusted: func(identity string) bool { return state_trusted(identity, accounts) },
+		owner:   owner,
 		name:    state_named,
 	}
 }
@@ -414,34 +448,114 @@ func (state_system) list(node uintptr, path string) ([]state_listed, error) {
 	return state_names(windows.Handle(node), path)
 }
 
-// rename renames by FileRenameInfo, RootDirectory naming parent's handle and
-// the name one component, laid out by state_renaming.
+// state_numbered is FILE_ID_INFO, as winbase.h lays it out: the volume's
+// serial number and the 128-bit file id, which ReFS needs.
+type state_numbered struct {
+	serial    uint64
+	reference [16]byte
+}
+
+// reference reads FILE_ID_INFO, and where the file system does not give it,
+// the serial number and the 64-bit file index GetFileInformationByHandle
+// gives, laid where FILE_ID_INFO puts an NTFS file's.
+func (state_system) reference(node uintptr, path string) (state_reference, error) {
+	handle := windows.Handle(node)
+	var information state_numbered
+	err := windows.GetFileInformationByHandleEx(handle, windows.FileIdInfo, (*byte)(unsafe.Pointer(&information)), uint32(unsafe.Sizeof(information)))
+	if err == nil {
+		return state_reference{serial: information.serial, number: information.reference}, nil
+	}
+	if !state_unsupported(err) {
+		return state_reference{}, fmt.Errorf("read the file id of %s: %w", path, err)
+	}
+	var basic windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(handle, &basic); err != nil {
+		return state_reference{}, fmt.Errorf("read the file id of %s: %w", path, err)
+	}
+	reference := state_reference{serial: uint64(basic.VolumeSerialNumber)}
+	binary.LittleEndian.PutUint32(reference.number[0:], basic.FileIndexLow)
+	binary.LittleEndian.PutUint32(reference.number[4:], basic.FileIndexHigh)
+	return reference, nil
+}
+
+// rename renames by NtSetInformationFile's FileRenameInformation,
+// RootDirectory naming parent's handle and the name one component, laid out by
+// state_renaming in a buffer aligned as its handle needs. Win32's
+// SetFileInformationByHandle may take the name relative to the process's
+// current directory instead, and wine refuses it a RootDirectory.
 func (state_system) rename(node uintptr, parent uintptr, name string) error {
 	if err := state_name(name); err != nil {
 		return err
 	}
 	information := state_renaming(parent, name)
-	return windows.SetFileInformationByHandle(windows.Handle(node), windows.FileRenameInfo, &information[0], uint32(len(information)))
+	buffer := make([]uint64, (len(information)+7)/8)
+	aligned := unsafe.Slice((*byte)(unsafe.Pointer(&buffer[0])), len(buffer)*8)
+	copy(aligned, information)
+	var block windows.IO_STATUS_BLOCK
+	err := windows.NtSetInformationFile(windows.Handle(node), &block, &aligned[0], uint32(len(information)), windows.FileRenameInformation)
+	var code windows.NTStatus
+	if errors.As(err, &code) {
+		return code.Errno()
+	}
+	return err
 }
 
 // remove deletes through FileDispositionInfoEx with POSIX semantics, so the
 // name goes when this handle closes even while another process holds the
-// file open, a read-only file included, then without the read-only flag,
-// which Windows 10 before 1809 lacks; where neither is supported,
-// FileDispositionInfo.
+// file open, a read-only file included. Windows 10 before 1809, and some file
+// systems, lack the flag that ignores the read-only attribute, and before 1709
+// POSIX semantics too: there the attribute, which would refuse the delete as
+// denied access, is cleared first (state_writable), and the delete asked with
+// POSIX semantics, then where they are lacking with FileDispositionInfo.
 func (state_system) remove(node uintptr) error {
 	handle := windows.Handle(node)
-	for _, flags := range []uint32{
-		windows.FILE_DISPOSITION_DELETE | windows.FILE_DISPOSITION_POSIX_SEMANTICS | windows.FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE,
-		windows.FILE_DISPOSITION_DELETE | windows.FILE_DISPOSITION_POSIX_SEMANTICS,
-	} {
-		err := windows.SetFileInformationByHandle(handle, windows.FileDispositionInfoEx, (*byte)(unsafe.Pointer(&flags)), uint32(unsafe.Sizeof(flags)))
-		if err == nil || !state_unsupported(err) {
-			return err
-		}
+	flags := uint32(windows.FILE_DISPOSITION_DELETE | windows.FILE_DISPOSITION_POSIX_SEMANTICS | windows.FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE)
+	err := windows.SetFileInformationByHandle(handle, windows.FileDispositionInfoEx, (*byte)(unsafe.Pointer(&flags)), uint32(unsafe.Sizeof(flags)))
+	if err == nil || !state_unsupported(err) {
+		return err
+	}
+	if err := state_writable(handle); err != nil {
+		return err
+	}
+	flags = windows.FILE_DISPOSITION_DELETE | windows.FILE_DISPOSITION_POSIX_SEMANTICS
+	err = windows.SetFileInformationByHandle(handle, windows.FileDispositionInfoEx, (*byte)(unsafe.Pointer(&flags)), uint32(unsafe.Sizeof(flags)))
+	if err == nil || !state_unsupported(err) {
+		return err
 	}
 	deleting := byte(1) // FILE_DISPOSITION_INFO's DeleteFile, a BOOLEAN
 	return windows.SetFileInformationByHandle(handle, windows.FileDispositionInfo, &deleting, 1)
+}
+
+// state_reopen is kernel32's ReOpenFile, which x/sys/windows does not wrap.
+var state_reopen = windows.NewLazySystemDLL("kernel32.dll").NewProc("ReOpenFile")
+
+// state_writable clears the read-only attribute of what handle has open, when
+// it is set, through a handle reopened from it with the right to write
+// attributes alone, as itself: what it has open is not opened again by name.
+// The times are left as they are.
+func state_writable(handle windows.Handle) error {
+	var basic state_basic
+	if err := windows.GetFileInformationByHandleEx(handle, windows.FileBasicInfo, (*byte)(unsafe.Pointer(&basic)), uint32(unsafe.Sizeof(basic))); err != nil {
+		return err
+	}
+	if basic.attributes&windows.FILE_ATTRIBUTE_READONLY == 0 {
+		return nil
+	}
+	if err := state_reopen.Find(); err != nil {
+		return err
+	}
+	writer, _, err := state_reopen.Call(uintptr(handle), windows.FILE_WRITE_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT)
+	if windows.Handle(writer) == windows.InvalidHandle {
+		return err
+	}
+	defer windows.CloseHandle(windows.Handle(writer))
+	cleared := state_basic{attributes: basic.attributes &^ windows.FILE_ATTRIBUTE_READONLY}
+	if cleared.attributes == 0 {
+		cleared.attributes = windows.FILE_ATTRIBUTE_NORMAL
+	}
+	return windows.SetFileInformationByHandle(windows.Handle(writer), windows.FileBasicInfo, (*byte)(unsafe.Pointer(&cleared)), uint32(unsafe.Sizeof(cleared)))
 }
 
 // copy reads from and writes to through their handles, then sets from's times
@@ -511,11 +625,12 @@ func (state_system) lock(node uintptr, descriptor string) error {
 	)
 }
 
-// held is a sharing violation, a locked range, a file mapped into memory,
-// refused access, or a directory still holding a name another process keeps
-// open.
+// held is a sharing violation, a locked range, a file mapped into memory, a
+// file being deleted (state_relative), refused access, which a file being
+// deleted or mapped as an image gives too, or a directory still holding a name
+// another process keeps open.
 func (state_system) held(err error) bool {
-	for _, code := range []windows.Errno{windows.ERROR_SHARING_VIOLATION, windows.ERROR_LOCK_VIOLATION, windows.ERROR_USER_MAPPED_FILE, windows.ERROR_ACCESS_DENIED, windows.ERROR_DIR_NOT_EMPTY} {
+	for _, code := range []windows.Errno{windows.ERROR_SHARING_VIOLATION, windows.ERROR_LOCK_VIOLATION, windows.ERROR_USER_MAPPED_FILE, windows.ERROR_DELETE_PENDING, windows.ERROR_ACCESS_DENIED, windows.ERROR_DIR_NOT_EMPTY} {
 		if errors.Is(err, code) {
 			return true
 		}
@@ -538,9 +653,12 @@ type state_basic struct {
 }
 
 // state_settable is the attributes a copy is given from what it copies:
-// read-only, hidden, system, archive and not content indexed. The others
-// say what the file is, which its creation decides.
-const state_settable = windows.FILE_ATTRIBUTE_READONLY | windows.FILE_ATTRIBUTE_HIDDEN | windows.FILE_ATTRIBUTE_SYSTEM | windows.FILE_ATTRIBUTE_ARCHIVE | windows.FILE_ATTRIBUTE_NOT_CONTENT_INDEXED
+// hidden, system, archive and not content indexed. The others say what the
+// file is, which its creation decides. Read-only is not carried: the server
+// makes nothing read-only there, and a read-only certificate would keep the
+// ACME cache, which renews by renaming a new file over the old, from
+// replacing it.
+const state_settable = windows.FILE_ATTRIBUTE_HIDDEN | windows.FILE_ATTRIBUTE_SYSTEM | windows.FILE_ATTRIBUTE_ARCHIVE | windows.FILE_ATTRIBUTE_NOT_CONTENT_INDEXED
 
 // state_unsupported reports whether err says the system does not take an
 // information class or one of its flags.
@@ -558,7 +676,8 @@ func state_unsupported(err error) bool {
 // required. The right to read attributes and to wait on the handle are added
 // to access, as CreateFile adds them. A failure is the Win32 error its
 // NTSTATUS maps to, which errors.Is reads as fs.ErrNotExist, fs.ErrExist and
-// the rest.
+// the rest, except that an entry being deleted, whose NTSTATUS maps to denied
+// access, is said as ERROR_DELETE_PENDING.
 func state_relative(parent windows.Handle, name string, access uint32, disposition uint32, options uint32) (uintptr, error) {
 	if err := state_name(name); err != nil {
 		return 0, err
@@ -578,7 +697,9 @@ func state_relative(parent windows.Handle, name string, access uint32, dispositi
 		disposition, options|windows.FILE_OPEN_REPARSE_POINT|windows.FILE_OPEN_FOR_BACKUP_INTENT|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0)
 	if err != nil {
 		var code windows.NTStatus
-		if errors.As(err, &code) {
+		if errors.As(err, &code) && code == windows.STATUS_DELETE_PENDING {
+			return 0, windows.ERROR_DELETE_PENDING
+		} else if errors.As(err, &code) {
 			return 0, code.Errno()
 		}
 		return 0, err
@@ -667,11 +788,12 @@ func state_examine(handle windows.Handle, path string, key string, judge state_j
 
 // state_read reads what handle has open, path: refused unless it is a file or
 // a directory on disk; its attributes and its number of names, hard links
-// included; and, when security is true and it is not a reparse point, its
-// owner and its access list. Each is read through the one handle, so the path
-// cannot be pointed elsewhere between one read and the next. Go reports a
-// junction as irregular rather than as a link, and a deduplicated file as
-// regular, so the attribute itself is read.
+// included; for a reparse point its tag, and for a junction whether it mounts
+// a volume (state_mounted); and, when security is true and it is not a
+// reparse point, its owner and its access list. Each is read through the one
+// handle, so the path cannot be pointed elsewhere between one read and the
+// next. Go reports a junction as irregular rather than as a link, and a
+// deduplicated file as regular, so the attribute itself is read.
 func state_read(handle windows.Handle, path string, security bool) (state_object, error) {
 	kind, err := windows.GetFileType(handle)
 	if err != nil {
@@ -685,7 +807,18 @@ func state_read(handle windows.Handle, path string, security bool) (state_object
 		return state_object{}, fmt.Errorf("read the attributes of %s: %w", path, err)
 	}
 	object := state_object{attributes: information.FileAttributes, links: information.NumberOfLinks, persistent: security}
-	if !security || object.attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+	if object.attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		var tagged state_tagged
+		if err := windows.GetFileInformationByHandleEx(handle, windows.FileAttributeTagInfo, (*byte)(unsafe.Pointer(&tagged)), uint32(unsafe.Sizeof(tagged))); err != nil {
+			return state_object{}, fmt.Errorf("read the reparse point of %s: %w", path, err)
+		}
+		object.tag = tagged.tag
+		if object.tag == state_junction {
+			object.mounted = state_volumed(handle)
+		}
+		return object, nil
+	}
+	if !security {
 		return object, nil
 	}
 	descriptor, err := windows.GetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
@@ -703,6 +836,27 @@ func state_read(handle windows.Handle, path string, security bool) (state_object
 		return state_object{}, err
 	}
 	return object, nil
+}
+
+// state_tagged is FILE_ATTRIBUTE_TAG_INFO, as winbase.h lays it out: the
+// attributes and the reparse tag.
+type state_tagged struct {
+	attributes uint32
+	tag        uint32
+}
+
+// state_volumed reports whether handle, a junction opened as itself, mounts a
+// volume in a folder (state_mounted), from the reparse point
+// FSCTL_GET_REPARSE_POINT reads through it. It only chooses the words of the
+// refusal a junction gets, so a reparse point that does not read is taken for
+// a junction's.
+func state_volumed(handle windows.Handle) bool {
+	buffer := make([]byte, windows.MAXIMUM_REPARSE_DATA_BUFFER_SIZE)
+	var returned uint32
+	if err := windows.DeviceIoControl(handle, windows.FSCTL_GET_REPARSE_POINT, nil, 0, &buffer[0], uint32(len(buffer)), &returned, nil); err != nil {
+		return false
+	}
+	return state_mounted(buffer[:returned])
 }
 
 // state_list reads descriptor's access list into object: whether it is

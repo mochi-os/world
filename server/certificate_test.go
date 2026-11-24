@@ -7,6 +7,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -15,17 +16,26 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"log"
 	"math/big"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
 
 // certificate_write creates a self-signed pair with the given serial.
 func certificate_write(t *testing.T, certificate string, key string, serial int64) {
+	t.Helper()
+	certificate_lifetime(t, certificate, key, serial, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+}
+
+// certificate_lifetime creates a self-signed pair with the given serial, valid
+// from before until after.
+func certificate_lifetime(t *testing.T, certificate string, key string, serial int64, before time.Time, after time.Time) {
 	t.Helper()
 	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -34,8 +44,8 @@ func certificate_write(t *testing.T, certificate string, key string, serial int6
 	template := x509.Certificate{
 		SerialNumber: big.NewInt(serial),
 		Subject:      pkix.Name{CommonName: "test"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(time.Hour),
+		NotBefore:    before,
+		NotAfter:     after,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &private.PublicKey, private)
 	if err != nil {
@@ -63,6 +73,19 @@ func certificate_serial(t *testing.T, pair *tls.Certificate) int64 {
 	return leaf.SerialNumber.Int64()
 }
 
+// certificate_kept_state puts back, when t ends, the [tls] settings, the
+// pair loaded and what its reloads were told, and the checks.
+func certificate_kept_state(t *testing.T) {
+	t.Helper()
+	held_file, held_key, held_check, held_secret := certificate_file, key_file, certificate_check, certificate_secret
+	held_pair, held_time, held_refused, held_expiry := operator, operator_time, operator_refused, operator_expiry
+	t.Cleanup(func() {
+		certificate_file, key_file, certificate_check, certificate_secret = held_file, held_key, held_check, held_secret
+		operator, operator_time, operator_refused, operator_expiry = held_pair, held_time, held_refused, held_expiry
+	})
+	operator, operator_time, operator_refused, operator_expiry = nil, time.Time{}, nil, 0
+}
+
 // TestCertificateReload: file mode serves the [tls] pair and picks up an
 // in-place rotation (new mtime) without a restart — the mechanism that lets
 // an external ACME renewal apply live.
@@ -72,14 +95,12 @@ func TestCertificateReload(t *testing.T) {
 	key := filepath.Join(directory, "key.pem")
 	certificate_write(t, certificate, key, 1)
 
-	held_file, held_key := certificate_file, key_file
-	held_pair, held_time := operator, operator_time
-	defer func() {
-		certificate_file, key_file = held_file, held_key
-		operator, operator_time = held_pair, held_time
-	}()
+	// The reload, not the checks, which TestCertificateChecked runs: wine
+	// lets every account read a temporary file.
+	certificate_kept_state(t)
+	certificate_check = func(string) error { return nil }
+	certificate_secret = certificate_check
 	certificate_file, key_file = certificate, key
-	operator, operator_time = nil, time.Time{}
 
 	pair, err := certificate_get(nil)
 	if err != nil {
@@ -109,18 +130,16 @@ func TestCertificateReload(t *testing.T) {
 // put to the check world.conf at the installer's path gets before it is
 // read, and the key to the stricter one that also refuses a key another
 // account may read, at the first load and at each reload: a refused one stops
-// the start, and a reload refused keeps the pair being served. One file
-// holding both holds the key, and is judged as the key, once.
+// the start, and a reload refused keeps the pair being served, the files
+// judged again once either changes. One file holding both holds the key, and
+// is judged as the key, once.
 func TestCertificateChecked(t *testing.T) {
 	directory := t.TempDir()
 	certificate := filepath.Join(directory, "certificate.pem")
 	key := filepath.Join(directory, "key.pem")
 	certificate_write(t, certificate, key, 1)
-	held_file, held_key, held_check, held_secret := certificate_file, key_file, certificate_check, certificate_secret
-	held_pair, held_time := operator, operator_time
+	certificate_kept_state(t)
 	t.Cleanup(func() {
-		certificate_file, key_file, certificate_check, certificate_secret = held_file, held_key, held_check, held_secret
-		operator, operator_time = held_pair, held_time
 		os.Unsetenv("MOCHI_TLS_CERTIFICATE")
 		os.Unsetenv("MOCHI_TLS_KEY")
 	})
@@ -167,7 +186,15 @@ func TestCertificateChecked(t *testing.T) {
 	if serial := certificate_serial(t, pair); serial != 1 || len(checked) == 0 {
 		t.Errorf("a reload the check refused serves serial %d, checked %q; want serial 1 kept", serial, checked)
 	}
+	checked = nil
+	if pair, err = certificate_get(nil); err != nil || certificate_serial(t, pair) != 1 || len(checked) != 0 {
+		t.Errorf("a handshake with the files as they were refused: %v, checked %q; want serial 1 kept, nothing judged again", err, checked)
+	}
 	refused[certificate], refused[key], checked = false, true, nil
+	later := future.Add(time.Hour)
+	if err := os.Chtimes(key, later, later); err != nil {
+		t.Fatal(err)
+	}
 	pair, err = certificate_get(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -199,6 +226,99 @@ func TestCertificateChecked(t *testing.T) {
 	}
 	if len(checked) != 1 || checked[0] != "secret "+combined {
 		t.Errorf("checked %q, want the one file once, as a secret", checked)
+	}
+}
+
+// TestCertificateRefusedReload: a reload the check refused was judged again at
+// every handshake, the walk of each file's path from its volume's root among
+// it, before any rate limiter. It is judged again only once either file
+// changes, and warned of once for each change; the pair kept is warned of
+// again when it falls due for renewal, in the last third of its validity, and
+// when it expires, once each; and a change the check accepts is loaded.
+func TestCertificateRefusedReload(t *testing.T) {
+	directory := t.TempDir()
+	certificate := filepath.Join(directory, "certificate.pem")
+	key := filepath.Join(directory, "key.pem")
+	certificate_kept_state(t)
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	checked, refusing := 0, false
+	judging := func(string) error {
+		checked++
+		if refusing {
+			return errors.New("refused: planted")
+		}
+		return nil
+	}
+	certificate_check, certificate_secret = judging, judging
+	certificate_file, key_file = certificate, key
+	stamp := time.Now()
+	touch := func(path string) {
+		t.Helper()
+		stamp = stamp.Add(time.Hour)
+		if err := os.Chtimes(path, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	served := func(serial int64) {
+		t.Helper()
+		pair, err := certificate_get(nil)
+		if err != nil || certificate_serial(t, pair) != serial {
+			t.Fatalf("serves %v (%v), want serial %d", pair, err, serial)
+		}
+	}
+	now := time.Now()
+	for _, c := range []struct {
+		name    string
+		before  time.Duration
+		after   time.Duration
+		warning string // what the pair kept is warned of; "" for nothing
+	}{
+		{"a pair well within its validity", -time.Hour, 2 * time.Hour, ""},
+		{"a pair due for renewal", -2 * time.Hour, 30 * time.Minute, " expires on "},
+		{"an expired pair", -2 * time.Hour, -time.Minute, " expired on "},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			operator, operator_time, operator_refused, operator_expiry = nil, time.Time{}, nil, 0
+			refusing = false
+			certificate_lifetime(t, certificate, key, 1, now.Add(c.before), now.Add(c.after))
+			served(1)
+			certificate_write(t, certificate, key, 2)
+			touch(certificate)
+			refusing, checked = true, 0
+			logged.Reset()
+			for range 5 {
+				served(1)
+			}
+			if checked != 1 || strings.Count(logged.String(), "WARN certificate: reload ") != 1 {
+				t.Errorf("five handshakes after one refused change judged %d times and logged %q; want once each", checked, logged.String())
+			}
+			for _, warning := range []string{" expires on ", " expired on "} {
+				want := 0
+				if warning == c.warning {
+					want = 1
+				}
+				if strings.Count(logged.String(), warning) != want {
+					t.Errorf("logged %q; want %q %d times", logged.String(), warning, want)
+				}
+			}
+			touch(key)
+			checked = 0
+			logged.Reset()
+			for range 3 {
+				served(1)
+			}
+			if checked != 1 || strings.Count(logged.String(), "WARN ") != 1 || !strings.Contains(logged.String(), "WARN certificate: reload ") {
+				t.Errorf("after the key changed, judged %d times and logged %q; want the reload judged and warned of once, and nothing more", checked, logged.String())
+			}
+			refusing = false
+			touch(key)
+			served(2)
+			if operator_refused != nil || operator_expiry != 0 {
+				t.Errorf("a pair accepted kept the refusal: %+v, %d", operator_refused, operator_expiry)
+			}
+		})
 	}
 }
 

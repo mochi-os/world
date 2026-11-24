@@ -119,7 +119,8 @@ func TestStateMigrates(t *testing.T) {
 		if err != nil || string(content) != id+"\n" {
 			t.Errorf("the new world.id holds %q, %v; want %q", content, err, id+"\n")
 		}
-		if status, err := os.Stat(filepath.Join(current, "world.id")); err != nil || status.Mode().Perm() != 0o600 {
+		// Windows keeps no mode: the directory's lock decides who may read it.
+		if status, err := os.Stat(filepath.Join(current, "world.id")); err != nil || status.Mode().Perm() != 0o600 && runtime.GOOS != "windows" {
 			t.Errorf("the new world.id is %v, %v; want 0600", status.Mode(), err)
 		}
 		if names := holds(t, current); len(names) != 1 || names[0] != "world.id" {
@@ -356,6 +357,125 @@ func TestStateRefusal(t *testing.T) {
 	}
 }
 
+// TestStateOwns: the owner the running token gives what it creates, its
+// account or, elevated, Administrators unless a policy names another, is
+// trusted as an owner, so what the server makes is never refused by its own
+// checks; it is not trusted in an entry, and no owner is no one's.
+func TestStateOwns(t *testing.T) {
+	owner := "S-1-5-21-1004336348-1177238915-682003330-1001"
+	judge := state_judging(nil, state_names_of)
+	judge.owner = owner
+	path := `C:\ProgramData\Mochi\world\.keep`
+	if err := state_examined(path, "", state_object{attributes: 0x20, persistent: true, owner: owner}, judge); err != nil {
+		t.Errorf("what the server made is refused: %v", err)
+	}
+	if err := state_explicit(path, state_object{attributes: 0x20, persistent: true, owner: owner}, judge); err != nil {
+		t.Errorf("what the server made is refused below the directory: %v", err)
+	}
+	if err := state_step(path, "", state_object{attributes: 0x20, persistent: true, owner: owner}, `C:\ProgramData\Mochi\world`, &state_object{attributes: ini_directory, persistent: true, owner: "S-1-5-18"}, true, judge); err != nil {
+		t.Errorf("a configuration the server made is refused: %v", err)
+	}
+	if err := state_explicit(path, state_object{attributes: 0x20, persistent: true, owner: "S-1-5-18", entries: []state_entry{{identity: owner, mask: state_reading}}}, judge); err == nil || !strings.Contains(err.Error(), " gives "+owner+" rights of its own") {
+		t.Errorf("an entry for the owner: %v, want it refused as another account's", err)
+	}
+	if judge.owns("") || state_judging(nil, nil).owns("") {
+		t.Error("no owner is trusted")
+	}
+	if !judge.owns("S-1-5-32-544") || judge.owns(state_mallory) {
+		t.Error("the owner's trust changed whom else the judge trusts")
+	}
+}
+
+// TestStateReparse: a reparse point is refused for what it is. A junction or
+// a link names the directory it leads to, which the setting can name
+// instead. No path the walk takes reaches a volume mounted only in a folder,
+// as the walk starts at a drive's or a share's root and refuses \\?\Volume{}
+// paths, so the refusal says to give it a letter. A reparse point that names
+// nothing, a cloud file's, deduplication's or compression's, leads nowhere: on
+// the way to a directory its reparse point is removed, and below one, where
+// deleting it could lose the data a filter keeps, it is replaced with a copy.
+func TestStateReparse(t *testing.T) {
+	path := `C:\ProgramData\Mochi\world`
+	kept := "refused: " + path + " is a reparse point the server does not follow; replace it with a copy, which holds the same data without one: copy it out of the directory, delete it and copy it back"
+	for _, c := range []struct {
+		name   string
+		key    string
+		object state_object
+		want   string
+	}{
+		{"a junction", "[world] data", state_object{tag: state_junction}, "refused: " + path + " is a link or a junction; set [world] data in world.conf to the directory it leads to rather than linking to it"},
+		{"a link", "[acme] cache", state_object{tag: 0xA000000C}, "refused: " + path + " is a link or a junction; set [acme] cache in world.conf to the directory it leads to rather than linking to it"},
+		{"a junction below", "", state_object{tag: state_junction}, "refused: " + path + " is a link or a junction"},
+		{"a mounted volume", "[world] data", state_object{tag: state_junction, mounted: true}, "refused: " + path + " is a folder another volume is mounted in, which the server does not follow; give that volume a drive letter and set [world] data in world.conf to a directory on it"},
+		{"a mounted volume on the way to a file", "", state_object{tag: state_junction, mounted: true}, "refused: " + path + " is a folder another volume is mounted in, which the server does not follow; give that volume a drive letter and name the path through it"},
+		{"a cloud file's folder", "[world] data", state_object{tag: 0x9000601A}, "refused: " + path + ` is a reparse point the server does not follow; remove the reparse point with: fsutil reparsepoint delete "` + path + `"`},
+		{"deduplication's", "", state_object{tag: 0x80000013}, kept},
+		{"compression's", "", state_object{tag: 0x80000017}, kept},
+		{"no tag read", "", state_object{}, kept},
+	} {
+		c.object.attributes |= ini_reparse
+		if err := state_reparse(path, c.key, c.object); err == nil || err.Error() != c.want {
+			t.Errorf("%s: %v, want %q", c.name, err, c.want)
+		}
+		if err := state_examined(path, c.key, c.object, state_judging(nil, nil)); err == nil || err.Error() != c.want {
+			t.Errorf("%s, examined: %v, want %q", c.name, err, c.want)
+		}
+	}
+	for _, split := range []string{`\\?\Volume{0e7a1c5b-3f6d-4e12-9a8b-1c2d3e4f5a6b}\world`, `\\.\Volume{0e7a1c5b-3f6d-4e12-9a8b-1c2d3e4f5a6b}\world`} {
+		if _, _, err := state_split(split); err == nil {
+			t.Errorf("%s is walked", split)
+		}
+	}
+}
+
+// state_reparsing is a REPARSE_DATA_BUFFER for a mount point leading to
+// substitute, for TestStateMounted.
+func state_reparsing(tag uint32, substitute string) []byte {
+	units := utf16.Encode([]rune(substitute))
+	names := []byte{}
+	for _, unit := range append(append(units, 0), 0) {
+		names = binary.LittleEndian.AppendUint16(names, unit)
+	}
+	data := binary.LittleEndian.AppendUint32(nil, tag)
+	data = binary.LittleEndian.AppendUint16(data, uint16(8+len(names)))
+	data = binary.LittleEndian.AppendUint16(data, 0)
+	data = binary.LittleEndian.AppendUint16(data, 0)                      // where the substitute name starts
+	data = binary.LittleEndian.AppendUint16(data, uint16(2*len(units)))   // its length
+	data = binary.LittleEndian.AppendUint16(data, uint16(2*len(units)+2)) // where the name shown starts
+	data = binary.LittleEndian.AppendUint16(data, 0)                      // its length
+	return append(data, names...)
+}
+
+// TestStateMounted: a junction whose substitute name is a volume's,
+// \??\Volume{...}\, mounts that volume in a folder; one naming a directory,
+// a drive's root included, does not, and neither does anything else.
+func TestStateMounted(t *testing.T) {
+	volume := `\??\Volume{0e7a1c5b-3f6d-4e12-9a8b-1c2d3e4f5a6b}\`
+	for _, c := range []struct {
+		name string
+		data []byte
+		want bool
+	}{
+		{"a volume", state_reparsing(state_junction, volume), true},
+		{"a volume, in capitals", state_reparsing(state_junction, strings.ToUpper(volume)), true},
+		{"a directory", state_reparsing(state_junction, `\??\C:\ProgramData\Mochi\world`), false},
+		{"a drive's root", state_reparsing(state_junction, `\??\D:\`), false},
+		{"a link's tag", state_reparsing(0xA000000C, volume), false},
+		{"nothing", nil, false},
+		{"a header cut short", state_reparsing(state_junction, volume)[:12], false},
+		{"a name cut short", state_reparsing(state_junction, volume)[:20], false},
+	} {
+		if got := state_mounted(c.data); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+	odd := state_reparsing(state_junction, volume)
+	binary.LittleEndian.PutUint16(odd[10:], 3)
+	if state_mounted(odd) {
+		t.Error("a name of an odd length is read")
+	}
+}
+
 // TestStateLinked: a file at a state directory's top level with other names,
 // hard links, shares its access list with them, so the lock would change the
 // access of a file elsewhere and what the server writes would land in it; it
@@ -522,8 +642,14 @@ func TestStateStep(t *testing.T) {
 		{"a root another account owns", `D:\`, folder(other), "", nil, false, state_owned(`D:\`, mallory)},
 		{"a root letting another account delete itself", `D:\`, folder("S-1-5-32-544", state_entry{identity: "S-1-5-11", mask: 0x001301BF, flags: 0x03}), "", nil, false, ""},
 		{"a directory below the system drive's root", `C:\ProgramData`, sane, `C:\`, &root, false, ""},
-		{"a junction", path, state_object{attributes: ini_directory | ini_reparse, persistent: true}, parent, &sane, false, "refused: " + path + " is a link or a junction; set [world] data in world.conf to the directory it leads to rather than linking to it"},
-		{"a junction where nothing keeps access lists", path, state_object{attributes: ini_directory | ini_reparse}, parent, &sane, false, "refused: " + path + " is a link or a junction; set [world] data in world.conf to the directory it leads to rather than linking to it"},
+		{"a junction", path, state_object{attributes: ini_directory | ini_reparse, tag: state_junction, persistent: true}, parent, &sane, false, "refused: " + path + " is a link or a junction; set [world] data in world.conf to the directory it leads to rather than linking to it"},
+		{"a junction where nothing keeps access lists", path, state_object{attributes: ini_directory | ini_reparse, tag: state_junction}, parent, &sane, false, "refused: " + path + " is a link or a junction; set [world] data in world.conf to the directory it leads to rather than linking to it"},
+		{"a link to a directory", path, state_object{attributes: ini_directory | ini_reparse, tag: 0xA000000C, persistent: true}, parent, &sane, false, "refused: " + path + " is a link or a junction; set [world] data in world.conf to the directory it leads to rather than linking to it"},
+		// A cloud file's folder, or one a filter keeps, leads nowhere to set the
+		// key to.
+		{"a reparse point that names nothing", path, state_object{attributes: ini_directory | ini_reparse, tag: 0x9000601A, persistent: true}, parent, &sane, false, "refused: " + path + ` is a reparse point the server does not follow; remove the reparse point with: fsutil reparsepoint delete "` + path + `"`},
+		// No path the walk takes reaches a volume mounted only in a folder.
+		{"a folder a volume is mounted in", path, state_object{attributes: ini_directory | ini_reparse, tag: state_junction, mounted: true, persistent: true}, parent, &sane, false, "refused: " + path + " is a folder another volume is mounted in, which the server does not follow; give that volume a drive letter and set [world] data in world.conf to a directory on it"},
 		{"a file on the way", path, state_object{attributes: 0x00000020, persistent: true, owner: "S-1-5-18", entries: sound}, parent, &sane, false, "refused: " + path + " is not a directory"},
 		{"a directory where nothing keeps access lists", path, state_object{attributes: ini_directory}, parent, &state_object{attributes: ini_directory}, false, ""},
 		{"another account's directory", path, folder(other), parent, &sane, false, state_owned(path, mallory)},
@@ -537,7 +663,8 @@ func TestStateStep(t *testing.T) {
 		{"the configuration another account may append to", configuration, state_object{attributes: 0x00000020, persistent: true, owner: "S-1-5-18", entries: []state_entry{{identity: other, mask: state_append}}}, path, &sane, true, "refused: " + configuration + " lets " + mallory + " append to it; remove that entry from its permissions, or take that right away"},
 		{"the configuration in a directory letting another account delete what it holds", configuration, state_object{attributes: 0x00000020, persistent: true, owner: "S-1-5-18", entries: sound}, path, &state_object{attributes: ini_directory, persistent: true, owner: "S-1-5-18", entries: []state_entry{{identity: other, mask: 0x001F01FF}}}, true, "refused: " + path + " lets " + mallory + " delete or rename what it holds; remove that entry from its permissions, or take that right away"},
 		{"another account's configuration", configuration, state_object{attributes: 0x00000020, persistent: true, owner: other, entries: sound}, path, &sane, true, state_owned(configuration, mallory)},
-		{"a configuration that is a link", configuration, state_object{attributes: 0x00000020 | ini_reparse, persistent: true}, path, &sane, true, "refused: " + configuration + " is a link or a junction"},
+		{"a configuration that is a link", configuration, state_object{attributes: 0x00000020 | ini_reparse, tag: 0xA000000C, persistent: true}, path, &sane, true, "refused: " + configuration + " is a link or a junction"},
+		{"a configuration compressed by a filter", configuration, state_object{attributes: 0x00000020 | ini_reparse, tag: 0x80000017, persistent: true}, path, &sane, true, "refused: " + configuration + " is a reparse point the server does not follow; replace it with a copy, which holds the same data without one: copy it out of the directory, delete it and copy it back"},
 	} {
 		key := "[world] data"
 		if c.file {
@@ -555,11 +682,16 @@ func TestStateStep(t *testing.T) {
 }
 
 // TestStateExplicit: the lock replaces what a state directory and everything
-// below it inherit, and nothing else, so when it is first applied anything
-// below the directory that would outlast it is refused, named: a link or a
-// junction, an owner the judge does not trust, no access list, and an entry
-// the object did not inherit granting such an account anything, inherit-only
-// or not.
+// below it inherit, and nothing else, so when it changes the directory's list
+// anything below that would outlast it is refused, named: a reparse point, an
+// owner the judge does not trust, no access list, and an entry the object did
+// not inherit granting such an account anything, inherit-only or not. A file
+// is refused too when any entry, inherited ones among them, lets such an
+// account write to it, append to it, delete it, or change its permissions or
+// owner: one moved in from another tree keeps what it inherited there until
+// its list is made again. ProgramData's own entries pass down to a file only
+// Users' read, so what the server made there passes. A directory keeps the
+// rules it had, since it is made again.
 func TestStateExplicit(t *testing.T) {
 	account := "S-1-5-21-1004336348-1177238915-682003330-1001"
 	other := "S-1-5-21-1004336348-1177238915-682003330-1002"
@@ -568,6 +700,10 @@ func TestStateExplicit(t *testing.T) {
 	object := func(owner string, entries ...state_entry) state_object {
 		return state_object{attributes: 0x00000020, persistent: true, owner: owner, entries: entries}
 	}
+	directory := func(entries ...state_entry) state_object {
+		return state_object{attributes: ini_directory, persistent: true, owner: "S-1-5-18", entries: entries}
+	}
+	reset := "; replace it with a copy of itself made in the directory, or reset its permissions with: icacls \"" + path + "\" /reset"
 	for _, c := range []struct {
 		name   string
 		object state_object
@@ -575,9 +711,20 @@ func TestStateExplicit(t *testing.T) {
 	}{
 		{"what ProgramData passed down", object("S-1-5-18",
 			state_entry{identity: "S-1-5-18", mask: 0x001F01FF, flags: state_inherited},
+			state_entry{identity: "S-1-5-32-544", mask: 0x001F01FF, flags: state_inherited},
 			state_entry{identity: "S-1-5-32-545", mask: 0x001200A9, flags: state_inherited},
-			state_entry{identity: other, mask: 0x001F01FF, flags: state_inherited},
 		), ""},
+		{"full control for another account, inherited", object("S-1-5-18",
+			state_entry{identity: "S-1-5-18", mask: 0x001F01FF, flags: state_inherited},
+			state_entry{identity: other, mask: 0x001F01FF, flags: state_inherited},
+		), "refused: " + path + ` lets HOST\mallory (` + other + `) delete it, change its permissions, take ownership of it, write to it and append to it` + reset},
+		{"Modify for Authenticated Users, from the tree it was moved from", object("S-1-5-18", state_entry{identity: "S-1-5-11", mask: 0x001301BF, flags: state_inherited}), "refused: " + path + " lets S-1-5-11 delete it, write to it and append to it" + reset},
+		{"GENERIC_WRITE, inherited", object("S-1-5-18", state_entry{identity: "S-1-5-11", mask: 0x40000000, flags: state_inherited}), "refused: " + path + " lets S-1-5-11 write to it and append to it" + reset},
+		{"taking ownership alone, inherited", object("S-1-5-18", state_entry{identity: "S-1-5-11", mask: state_ownership, flags: state_inherited}), "refused: " + path + " lets S-1-5-11 take ownership of it" + reset},
+		{"reading, inherited", object("S-1-5-18", state_entry{identity: "S-1-5-11", mask: 0x001200A9, flags: state_inherited}), ""},
+		{"full control, inherited, denied", object("S-1-5-18", state_entry{identity: "S-1-5-11", mask: 0x001F01FF, flags: state_inherited, kind: 0x01}), ""},
+		{"a directory given Modify, inherited", directory(state_entry{identity: "S-1-5-11", mask: 0x001301BF, flags: state_inherited | 0x03}), ""},
+		{"a directory given full control of its own", directory(state_entry{identity: other, mask: 0x001F01FF}), "refused: " + path + ` gives HOST\mallory (` + other + `) rights of its own, which the lock would leave in place; remove that entry from its permissions`},
 		{"the trusted accounts' own entries", object(account,
 			state_entry{identity: "S-1-5-18", mask: 0x001F01FF}, state_entry{identity: "S-1-5-32-544", mask: 0x001F01FF},
 			state_entry{identity: "S-1-3-4", mask: 0x00020000}, state_entry{identity: account, mask: 0x001F01FF, flags: 0x03},
@@ -592,7 +739,8 @@ func TestStateExplicit(t *testing.T) {
 		{"an entry of its own denying", object("S-1-5-18", state_entry{identity: other, mask: 0x001F01FF, kind: 0x01}), ""},
 		{"an entry of its own granting nothing", object("S-1-5-18", state_entry{identity: other}), ""},
 		{"another account's", object(other), state_owned(path, `HOST\mallory (`+other+")")},
-		{"a link", state_object{attributes: 0x00000020 | ini_reparse, persistent: true}, "refused: " + path + " is a link or a junction"},
+		{"a link", state_object{attributes: 0x00000020 | ini_reparse, tag: 0xA000000C, persistent: true}, "refused: " + path + " is a link or a junction"},
+		{"a deduplicated file", state_object{attributes: 0x00000020 | ini_reparse, tag: 0x80000013, persistent: true}, "refused: " + path + " is a reparse point the server does not follow; replace it with a copy, which holds the same data without one: copy it out of the directory, delete it and copy it back"},
 		{"no access list", state_object{attributes: 0x00000020, persistent: true, owner: "S-1-5-18", null: true}, "refused: " + path + " has no access list, which lets every account do anything to it; give it one that grants only SYSTEM, Administrators and the accounts the server runs as"},
 	} {
 		err := state_explicit(path, c.object, judge)
@@ -1085,9 +1233,10 @@ func TestStatePrepareLocksInEveryMode(t *testing.T) {
 	source_order(t, "state_prepare", body,
 		"user, err := state_user()",
 		"groups, err := state_groups()",
+		"owner, err := state_owner()",
 		"service := state_service()",
 		"accounts := state_granted(user, groups, service)",
-		"judge := state_judgement(state_accounts([]string{user, service}))",
+		"judge := state_judgement(state_accounts([]string{user, service}), owner)",
 		"for _, directory := range directories {",
 		"absolute, err := state_resolve(directory)",
 		"persistent, err := state_ready(state_system{}, absolute, keys[directory], accounts, judge)",
@@ -1100,6 +1249,13 @@ func TestStatePrepareLocksInEveryMode(t *testing.T) {
 	}
 	body = source_function(t, "state_windows.go", "func state_resolve(")
 	source_order(t, "state_resolve", body, "state_spelling(path)", "filepath.Abs(path)")
+	// The owner the token gives what it creates, TOKEN_OWNER's one SID.
+	body = source_function(t, "state_windows.go", "func state_owner(")
+	source_order(t, "state_owner", body,
+		"windows.GetTokenInformation(windows.GetCurrentProcessToken(), windows.TokenOwner, &data[0], uint32(len(data)), &size)",
+		"(*state_owning)(unsafe.Pointer(&buffer[0])).owner.String()",
+		"errors.Is(err, windows.ERROR_INSUFFICIENT_BUFFER)",
+	)
 	// The running token's groups, each with its attributes, for state_granted.
 	body = source_function(t, "state_windows.go", "func state_groups(")
 	source_order(t, "state_groups", body,
@@ -1147,11 +1303,15 @@ func TestStatePrepareLocksInEveryMode(t *testing.T) {
 // volume's root is now opened by name; every name below it is opened, made
 // and created relative to its directory's handle with NtCreateFile, one
 // component at a time, as itself, a named pipe allowed only to identify the
-// server; renamed by FileRenameInfo naming the directory's handle; deleted
-// through its own handle with POSIX semantics, falling back to the plain
-// disposition where those are not supported; copied through the two handles
-// with the times and attributes carried and the copy flushed; and locked
-// through the handle the walk judged.
+// server, an entry being deleted said as such; renamed by
+// NtSetInformationFile's FileRenameInformation naming the directory's handle,
+// never SetFileInformationByHandle's FileRenameInfo, which may take the name
+// relative to the current directory; deleted through its own handle with
+// POSIX semantics, the read-only attribute cleared through a handle reopened
+// from it where Windows cannot ignore it, then the plain disposition where
+// POSIX semantics are not supported; copied through the two handles with the
+// times and attributes carried and the copy flushed; and locked through the
+// handle the walk judged.
 func TestStateOpensThroughHandles(t *testing.T) {
 	body := source_function(t, "state_windows.go", "func state_relative(")
 	source_order(t, "state_relative", body,
@@ -1164,7 +1324,8 @@ func TestStateOpensThroughHandles(t *testing.T) {
 		"windows.NtCreateFile(&handle, access|windows.SYNCHRONIZE|windows.FILE_READ_ATTRIBUTES, &attributes, &status, nil,",
 		"windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE",
 		"disposition, options|windows.FILE_OPEN_REPARSE_POINT|windows.FILE_OPEN_FOR_BACKUP_INTENT|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0)",
-		"errors.As(err, &code)",
+		"errors.As(err, &code) && code == windows.STATUS_DELETE_PENDING",
+		"return 0, windows.ERROR_DELETE_PENDING",
 		"code.Errno()",
 	)
 	for _, c := range []struct{ method, call string }{
@@ -1186,15 +1347,33 @@ func TestStateOpensThroughHandles(t *testing.T) {
 	source_order(t, "rename", body,
 		"state_name(name)",
 		"information := state_renaming(parent, name)",
-		"windows.SetFileInformationByHandle(windows.Handle(node), windows.FileRenameInfo, &information[0], uint32(len(information)))",
+		"buffer := make([]uint64, (len(information)+7)/8)",
+		"copy(aligned, information)",
+		"windows.NtSetInformationFile(windows.Handle(node), &block, &aligned[0], uint32(len(information)), windows.FileRenameInformation)",
+		"code.Errno()",
 	)
+	if strings.Contains(body, "SetFileInformationByHandle") || strings.Contains(body, "FileRenameInfo,") {
+		t.Errorf("rename asks Win32, which may take the name relative to the current directory:\n%s", body)
+	}
 	body = source_function(t, "state_windows.go", "func (state_system) remove(")
 	source_order(t, "remove", body,
-		"windows.FILE_DISPOSITION_DELETE | windows.FILE_DISPOSITION_POSIX_SEMANTICS | windows.FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE,",
-		"windows.FILE_DISPOSITION_DELETE | windows.FILE_DISPOSITION_POSIX_SEMANTICS,",
+		"windows.FILE_DISPOSITION_DELETE | windows.FILE_DISPOSITION_POSIX_SEMANTICS | windows.FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE",
 		"windows.SetFileInformationByHandle(handle, windows.FileDispositionInfoEx, (*byte)(unsafe.Pointer(&flags)), uint32(unsafe.Sizeof(flags)))",
-		"if err == nil || !state_unsupported(err) {\n\t\t\treturn err",
+		"if err == nil || !state_unsupported(err) {\n\t\treturn err",
+		"state_writable(handle)",
+		"flags = windows.FILE_DISPOSITION_DELETE | windows.FILE_DISPOSITION_POSIX_SEMANTICS\n",
+		"windows.SetFileInformationByHandle(handle, windows.FileDispositionInfoEx, (*byte)(unsafe.Pointer(&flags)), uint32(unsafe.Sizeof(flags)))",
+		"if err == nil || !state_unsupported(err) {\n\t\treturn err",
 		"windows.SetFileInformationByHandle(handle, windows.FileDispositionInfo, &deleting, 1)",
+	)
+	body = source_function(t, "state_windows.go", "func state_writable(")
+	source_order(t, "state_writable", body,
+		"windows.GetFileInformationByHandleEx(handle, windows.FileBasicInfo,",
+		"basic.attributes&windows.FILE_ATTRIBUTE_READONLY == 0",
+		"state_reopen.Call(uintptr(handle), windows.FILE_WRITE_ATTRIBUTES,",
+		"windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT)",
+		"basic.attributes &^ windows.FILE_ATTRIBUTE_READONLY",
+		"windows.SetFileInformationByHandle(windows.Handle(writer), windows.FileBasicInfo,",
 	)
 	body = source_function(t, "state_windows.go", "func (state_system) copy(")
 	source_order(t, "copy", body,
@@ -1213,7 +1392,7 @@ func TestStateOpensThroughHandles(t *testing.T) {
 		"windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION",
 	)
 	body = source_function(t, "state_windows.go", "func (state_system) held(")
-	for _, code := range []string{"ERROR_SHARING_VIOLATION", "ERROR_LOCK_VIOLATION", "ERROR_USER_MAPPED_FILE", "ERROR_ACCESS_DENIED", "ERROR_DIR_NOT_EMPTY"} {
+	for _, code := range []string{"ERROR_SHARING_VIOLATION", "ERROR_LOCK_VIOLATION", "ERROR_USER_MAPPED_FILE", "ERROR_DELETE_PENDING", "ERROR_ACCESS_DENIED", "ERROR_DIR_NOT_EMPTY"} {
 		if !strings.Contains(body, "windows."+code) {
 			t.Errorf("held does not read %s as held:\n%s", code, body)
 		}
@@ -1227,7 +1406,12 @@ func TestStateOpensThroughHandles(t *testing.T) {
 		"windows.GetFileType(handle)",
 		"kind != windows.FILE_TYPE_DISK",
 		"windows.GetFileInformationByHandle(handle, &information)",
-		"if !security || object.attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {\n\t\treturn object, nil",
+		"if object.attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {",
+		"windows.GetFileInformationByHandleEx(handle, windows.FileAttributeTagInfo, (*byte)(unsafe.Pointer(&tagged)), uint32(unsafe.Sizeof(tagged)))",
+		"object.tag = tagged.tag",
+		"if object.tag == state_junction {\n\t\t\tobject.mounted = state_volumed(handle)",
+		"return object, nil",
+		"if !security {\n\t\treturn object, nil",
 		"windows.GetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)",
 		"descriptor.Owner()",
 		"state_list(descriptor, path, &object)",
@@ -1465,7 +1649,8 @@ func TestConfigurationReadAsItself(t *testing.T) {
 	body := source_function(t, "state_windows.go", "func ini_judged(")
 	source_order(t, "ini_judged", body,
 		"user, err := state_user()",
-		"judge := state_judgement(state_accounts([]string{user, state_service()}))",
+		"owner, err := state_owner()",
+		"judge := state_judgement(state_accounts([]string{user, state_service()}), owner)",
 		"absolute, err := state_resolve(path)",
 		"return ini_examine(state_system{}, absolute, secret, judge)",
 	)
@@ -1548,12 +1733,17 @@ var state_names_of = map[string]string{state_mallory: `HOST\mallory`, state_user
 // state_violation is the error state_fake gives for a sharing violation.
 var state_violation = errors.New("the process cannot access the file because it is being used by another process")
 
-// state_node is a file or a directory state_fake holds.
+// state_node is a file or a directory state_fake holds, number its file id.
+// A reparse point's tag is a junction's unless tag says otherwise, and
+// mounted says the junction mounts a volume.
 type state_node struct {
+	number    uint64
 	name      string
 	parent    *state_node
 	directory bool
 	reparse   bool
+	tag       uint32
+	mounted   bool
 	links     uint32
 	object    state_object // its owner, entries, null and protected
 	children  map[string]*state_node
@@ -1574,6 +1764,7 @@ type state_fake struct {
 	letters    map[string]*state_node
 	handles    map[uintptr]*state_node
 	next       uintptr
+	numbered   uint64
 	account    string
 	hook       func(call string, path string) error
 	calls      []string
@@ -1610,7 +1801,8 @@ func state_faked(t *testing.T) *state_fake {
 
 // mount adds a volume whose root is key, named name in a \\?\ path.
 func (f *state_fake) mount(key string, name string, owner string, entries []state_entry) *state_node {
-	node := &state_node{name: name, directory: true, links: 1, children: map[string]*state_node{}, object: state_object{owner: owner, entries: entries}}
+	f.numbered++
+	node := &state_node{number: f.numbered, name: name, directory: true, links: 1, children: map[string]*state_node{}, object: state_object{owner: owner, entries: entries}}
 	f.volumes[strings.ToUpper(key)] = node
 	f.persistent[node] = true
 	return node
@@ -1619,7 +1811,8 @@ func (f *state_fake) mount(key string, name string, owner string, entries []stat
 // attach makes name in parent, owned by the fake's account, with the entries
 // parent passes down.
 func (f *state_fake) attach(parent *state_node, name string, directory bool) *state_node {
-	node := &state_node{name: name, parent: parent, directory: directory, links: 1, children: map[string]*state_node{}}
+	f.numbered++
+	node := &state_node{number: f.numbered, name: name, parent: parent, directory: directory, links: 1, children: map[string]*state_node{}}
 	node.object = state_object{owner: f.account, entries: state_passed(parent, directory)}
 	parent.children[strings.ToLower(name)] = node
 	return node
@@ -1668,19 +1861,21 @@ func state_propagate(node *state_node) {
 	}
 }
 
-// state_parsed is what the SDDL the server writes reads as.
+// state_parsed is what the SDDL the server writes reads as, as Windows parses
+// it (TestStateSystemMarker): each entry granting, or with D denying.
 func state_parsed(descriptor string) state_object {
 	object := state_object{protected: strings.HasPrefix(descriptor, "D:P"), entries: []state_entry{}}
 	identities := map[string]string{"SY": "S-1-5-18", "BA": "S-1-5-32-544", "OW": "S-1-3-4"}
 	masks := map[string]uint32{"FA": 0x001F01FF, "RC": 0x00020000}
 	flags := map[string]uint8{"": 0, "OI": 0x01, "CI": 0x02, "OICI": 0x03}
+	kinds := map[string]uint8{"A": 0x00, "D": 0x01}
 	for _, part := range strings.Split(descriptor, "(")[1:] {
 		fields := strings.Split(strings.TrimSuffix(part, ")"), ";")
 		identity := fields[5]
 		if known, found := identities[identity]; found {
 			identity = known
 		}
-		object.entries = append(object.entries, state_entry{identity: identity, mask: masks[fields[2]], flags: flags[fields[1]]})
+		object.entries = append(object.entries, state_entry{identity: identity, mask: masks[fields[2]], flags: flags[fields[1]], kind: kinds[fields[0]]})
 	}
 	return object
 }
@@ -1854,12 +2049,34 @@ func (f *state_fake) read(handle uintptr, _ string, persistent bool) (state_obje
 		return state_object{}, err
 	}
 	object := state_object{attributes: state_attributes(node), links: node.links, persistent: persistent}
-	if !persistent || node.reparse {
+	if node.reparse {
+		object.tag, object.mounted = node.tag, node.mounted
+		if object.tag == 0 {
+			object.tag = state_junction
+		}
+		return object, nil
+	}
+	if !persistent {
 		return object, nil
 	}
 	object.owner, object.null, object.protected = node.object.owner, node.object.null, node.object.protected
 	object.entries = slices.Clone(node.object.entries)
 	return object, nil
+}
+
+// reference is node's number, on the volume its root's number names.
+func (f *state_fake) reference(handle uintptr, _ string) (state_reference, error) {
+	node := f.node(handle)
+	if err := f.ask("reference", f.shown(node)); err != nil {
+		return state_reference{}, err
+	}
+	root := node
+	for root.parent != nil {
+		root = root.parent
+	}
+	reference := state_reference{serial: root.number}
+	binary.LittleEndian.PutUint64(reference.number[:], node.number)
+	return reference, nil
 }
 
 func (f *state_fake) list(handle uintptr, _ string) ([]state_listed, error) {
@@ -1875,6 +2092,11 @@ func (f *state_fake) list(handle uintptr, _ string) ([]state_listed, error) {
 	return listed, nil
 }
 
+// rename moves node into the directory parent's handle has open, as
+// state_system's does through NtSetInformationFile's RootDirectory: the name
+// is taken relative to that handle, never to the process's current directory,
+// which SetFileInformationByHandle's FileRenameInfo may take it against, and
+// which TestStateSystemPrimitives moves elsewhere to show the difference.
 func (f *state_fake) rename(handle uintptr, parent uintptr, name string) error {
 	node, directory := f.node(handle), f.node(parent)
 	if err := state_name(name); err != nil {
@@ -2088,7 +2310,7 @@ func TestStateWalks(t *testing.T) {
 	mallory := `HOST\mallory (` + state_mallory + ")"
 	t.Run("each level relative to the one above, a missing one made there", func(t *testing.T) {
 		f := state_faked(t)
-		handle, object, err := state_walk(f, world+`\deep`, "[world] data", true, access, judge)
+		handle, object, err := state_walk(f, world+`\deep`, "[world] data", true, true, access, judge)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2142,7 +2364,7 @@ func TestStateWalks(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := state_faked(t)
 			c.lay(f)
-			if _, _, err := state_walk(f, world+`\deep`, "[world] data", c.create, access, judge); err == nil || err.Error() != c.want {
+			if _, _, err := state_walk(f, world+`\deep`, "[world] data", c.create, true, access, judge); err == nil || err.Error() != c.want {
 				t.Errorf("%v, want %q", err, c.want)
 			}
 			if slices.Contains(f.calls, c.beyond) {
@@ -2152,7 +2374,7 @@ func TestStateWalks(t *testing.T) {
 	}
 	t.Run("missing, and not to be made", func(t *testing.T) {
 		f := state_faked(t)
-		if _, _, err := state_walk(f, world, "", false, state_control, judge); !errors.Is(err, fs.ErrNotExist) {
+		if _, _, err := state_walk(f, world, "", false, false, state_control, judge); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("%v, want fs.ErrNotExist", err)
 		}
 		if f.at(world) != nil || slices.Contains(f.calls, "make "+world) {
@@ -2162,7 +2384,7 @@ func TestStateWalks(t *testing.T) {
 	t.Run("a volume's root", func(t *testing.T) {
 		f := state_faked(t)
 		want := `refused: C:\ is a volume's root; set [world] data in world.conf to a directory below it`
-		if _, _, err := state_walk(f, `C:\`, "[world] data", true, access, judge); err == nil || err.Error() != want {
+		if _, _, err := state_walk(f, `C:\`, "[world] data", true, true, access, judge); err == nil || err.Error() != want {
 			t.Errorf("%v, want %q", err, want)
 		}
 	})
@@ -2181,7 +2403,7 @@ func TestStateWalksFromTheRealRoot(t *testing.T) {
 		f.letters[`X:\`] = f.at(`C:\ProgramData`)
 		f.at(`C:\ProgramData`).object.owner = state_mallory
 		want := state_owned(`C:\ProgramData`, `HOST\mallory (`+state_mallory+")")
-		if _, _, err := state_walk(f, `X:\Mochi\world`, "[world] data", true, access, judge); err == nil || err.Error() != want {
+		if _, _, err := state_walk(f, `X:\Mochi\world`, "[world] data", true, true, access, judge); err == nil || err.Error() != want {
 			t.Errorf("%v, want %q", err, want)
 		}
 		state_called(t, f, `root X:\`, `final C:\ProgramData`, `root C:\`, `open C:\ProgramData`)
@@ -2194,14 +2416,14 @@ func TestStateWalksFromTheRealRoot(t *testing.T) {
 		f.letters[`X:\`] = data
 		data.object.entries = append(data.object.entries, state_entry{identity: state_mallory, mask: state_delete})
 		want := `refused: C:\ProgramData lets HOST\mallory (` + state_mallory + `) delete it; remove that entry from its permissions, or take that right away`
-		if _, _, err := state_walk(f, `X:\Mochi\world`, "[world] data", true, access, judge); err == nil || err.Error() != want {
+		if _, _, err := state_walk(f, `X:\Mochi\world`, "[world] data", true, true, access, judge); err == nil || err.Error() != want {
 			t.Errorf("%v, want %q", err, want)
 		}
 	})
 	t.Run("a drive SUBST made, the way there sound", func(t *testing.T) {
 		f := state_faked(t)
 		f.letters[`X:\`] = f.at(`C:\ProgramData`)
-		handle, _, err := state_walk(f, `X:\Mochi\world`, "[world] data", true, access, judge)
+		handle, _, err := state_walk(f, `X:\Mochi\world`, "[world] data", true, true, access, judge)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2219,7 +2441,7 @@ func TestStateWalksFromTheRealRoot(t *testing.T) {
 	t.Run("a letter mapped to a share", func(t *testing.T) {
 		f := state_faked(t)
 		f.letters[`Z:\`] = share(f)
-		handle, _, err := state_walk(f, `Z:\world`, "[world] data", true, access, judge)
+		handle, _, err := state_walk(f, `Z:\world`, "[world] data", true, true, access, judge)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2235,21 +2457,25 @@ func TestStateWalksFromTheRealRoot(t *testing.T) {
 		folder.object.owner = state_mallory
 		f.letters[`Z:\`] = folder
 		want := state_owned(`\\server\share\folder`, `HOST\mallory (`+state_mallory+")")
-		if _, _, err := state_walk(f, `Z:\world`, "[world] data", true, access, judge); err == nil || err.Error() != want {
+		if _, _, err := state_walk(f, `Z:\world`, "[world] data", true, true, access, judge); err == nil || err.Error() != want {
 			t.Errorf("%v, want %q", err, want)
 		}
 	})
 }
 
 // TestStateFirst: a lock is a first lock, after which what the directory
-// holds is made new, when the access list just before it grants any access
-// at all to an account the rules do not trust; changing only which of the
-// server's accounts a list already granting no one else names is not.
+// holds is made new, when the directory's list still inherits from the one
+// above, as one never locked does, so any account that one lets in could hold
+// a handle below it; when it has no list at all; or when an earlier lock left
+// its marker. Any other list, protected from inheriting, was put on by a lock
+// or an administrator, which only an administrator or SYSTEM can change, so
+// whatever it grants, the lock replacing it is a re-lock, which replaces
+// nothing: an entry Explorer added for an administrator's own account is that
+// administrator's doing, and the re-lock removes it.
 func TestStateFirst(t *testing.T) {
 	account := "S-1-5-21-1004336348-1177238915-682003330-1001"
-	judge := state_judging([]string{account}, nil)
-	listed := func(entries ...state_entry) state_object {
-		return state_object{attributes: ini_directory, persistent: true, owner: "S-1-5-18", entries: entries}
+	listed := func(protected bool, entries ...state_entry) state_object {
+		return state_object{attributes: ini_directory, persistent: true, owner: "S-1-5-18", protected: protected, entries: entries}
 	}
 	for _, c := range []struct {
 		name   string
@@ -2257,35 +2483,69 @@ func TestStateFirst(t *testing.T) {
 		want   bool
 	}{
 		{"the lock's list", state_parsed(state_descriptor([]string{account})), false},
-		{"the lock's list, unfinished", state_parsed(state_unfinished([]string{account})), false},
 		{"the lock's list for fewer of the server's accounts", state_parsed(state_descriptor(nil)), false},
-		{"what ProgramData passes down", listed(state_entry{identity: "S-1-5-18", mask: 0x001F01FF, flags: state_inherited | 0x03}, state_entry{identity: state_users, mask: 0x001200A9, flags: state_inherited | 0x03}), true},
-		{"another account's, inherit-only", listed(state_entry{identity: state_mallory, mask: 0x001F01FF, flags: state_beneath | 0x03}), true},
-		{"an account the server no longer runs as", state_parsed(state_descriptor([]string{"S-1-5-21-1004336348-1177238915-682003330-1003"})), true},
-		{"CREATOR GROUP", listed(state_entry{identity: "S-1-3-1", mask: 0x001F01FF, flags: state_beneath | 0x03}), true},
-		{"an entry granting nothing", listed(state_entry{identity: state_mallory}), false},
-		{"a denying entry", listed(state_entry{identity: state_mallory, mask: 0x001F01FF, kind: 0x01}), false},
+		{"an account the server no longer runs as", state_parsed(state_descriptor([]string{"S-1-5-21-1004336348-1177238915-682003330-1003"})), false},
+		{"protected, letting another account read", state_parsed(state_descriptor(nil) + "(A;OICI;RC;;;" + state_users + ")"), false},
+		{"protected, with Explorer's entry for an administrator", listed(true, state_entry{identity: "S-1-5-18", mask: 0x001F01FF, flags: 0x03}, state_entry{identity: "S-1-5-21-1004336348-1177238915-682003330-500", mask: 0x001F01FF, flags: 0x03}), false},
+		{"protected, granting nothing", listed(true), false},
+		{"the lock's list, unfinished", state_parsed(state_unfinished([]string{account})), true},
+		{"the lock's list for other accounts, unfinished", state_parsed(state_unfinished([]string{"S-1-5-21-1004336348-1177238915-682003330-1003", account})), true},
+		{"what ProgramData passes down", listed(false, state_entry{identity: "S-1-5-18", mask: 0x001F01FF, flags: state_inherited | 0x03}, state_entry{identity: state_users, mask: 0x001200A9, flags: state_inherited | 0x03}), true},
+		{"inheriting only what the lock grants", listed(false, state_parsed(state_descriptor(nil)).entries...), true},
+		{"inheriting nothing", listed(false), true},
 		{"no access list", state_object{attributes: ini_directory, persistent: true, null: true}, true},
+		{"no access list, protected", state_object{attributes: ini_directory, persistent: true, null: true, protected: true}, true},
 	} {
-		if got := state_first(c.object, judge); got != c.want {
+		if got := state_first(c.object); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// TestStateMarked: a lock that changes the directory's list goes on first
+// with a marking entry, denying everything to the NULL SID, which no token
+// holds, before the lock's own entries, and is found by its presence,
+// whichever accounts the rest names. An entry for that SID the directory
+// inherited is not the mark.
+func TestStateMarked(t *testing.T) {
+	account := "S-1-5-21-1004336348-1177238915-682003330-1001"
+	if got, want := state_unfinished([]string{account}), "D:PAI(D;;FA;;;S-1-0-0)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;RC;;;OW)(A;OICI;FA;;;"+account+")"; got != want {
+		t.Errorf("the unfinished list is %q, want %q", got, want)
+	}
+	for _, accounts := range [][]string{nil, {account}} {
+		if !state_marked(state_parsed(state_unfinished(accounts))) {
+			t.Errorf("%v: the unfinished list is not marked", accounts)
+		}
+		if state_marked(state_parsed(state_descriptor(accounts))) {
+			t.Errorf("%v: the lock's list is marked", accounts)
+		}
+	}
+	inherited := state_object{entries: []state_entry{{identity: state_null, mask: 0x001F01FF, kind: 0x01, flags: state_inherited}}}
+	if state_marked(inherited) {
+		t.Error("an inherited entry for the NULL SID is taken for the mark")
+	}
+	alone := state_object{protected: true, entries: []state_entry{{identity: state_null, kind: 0x01}, {identity: "S-1-5-18", mask: 0x001F01FF, flags: 0x03}}}
+	if !state_marked(alone) {
+		t.Error("the mark beside an administrator's own list is not found")
 	}
 }
 
 // TestStateFirstLockReplaces: a handle another account opened to the empty
 // state directory before the lock could make it a junction once the check
 // after the lock had passed, and one it opened to a file in it kept reading
-// what the server wrote there. On a first lock everything below the top is
-// made new once the lock is on, files copied to new objects and the old
-// deleted, directories made again; the directory is given a marker before,
-// so it is never empty, and the lock's own list goes on once that is done.
-// A start that finds the lock on locks nothing and replaces nothing again.
+// what the server wrote there. On a first lock the unfinished list goes on
+// first, then the marker, so the directory is never empty; the top is read
+// again and the tree judged, everything below the top made new, files copied
+// to new objects and the old deleted, directories made again, an entry named
+// only the replacement's suffix among them; the tree is judged again, and the
+// lock's own list goes on once that is done. A start that finds the lock on
+// locks nothing and replaces nothing again.
 func TestStateFirstLockReplaces(t *testing.T) {
 	judge := state_judging(nil, state_names_of)
 	world := `C:\ProgramData\Mochi\world`
 	f := state_faked(t)
 	nodes := state_world(f)
+	nodes[state_suffix] = f.file(state_join(world, state_suffix), "named as the suffix alone")
 	if persistent, err := state_ready(f, world, "[world] data", nil, judge); err != nil || !persistent {
 		t.Fatalf("%v, %v", persistent, err)
 	}
@@ -2293,7 +2553,13 @@ func TestStateFirstLockReplaces(t *testing.T) {
 	if !slices.Equal(f.locks, []string{state_unfinished(nil), state_descriptor(nil)}) {
 		t.Errorf("locked with %q, want the unfinished list, then the lock's", f.locks)
 	}
-	state_called(t, f, "read "+world+`\acme\deep\x`, "lock "+world, "create "+world+`\`+state_marker, "rename "+world+`\acme`, "lock "+world, "read "+world+`\acme\deep\x`)
+	state_called(t, f, "lock "+world, "create "+world+`\`+state_marker, "read "+world, "read "+world+`\acme\deep\x`,
+		"rename "+world+`\acme`, "read "+world+`\acme\deep\x`, "lock "+world)
+	for _, call := range f.calls[:slices.Index(f.calls, "lock "+world)] {
+		if strings.HasPrefix(call, "read "+world+`\`) || strings.HasPrefix(call, "list ") {
+			t.Errorf("%s came before the lock", call)
+		}
+	}
 	if slices.Contains(f.calls, "rename "+world+`\`+state_marker) {
 		t.Error("the marker was replaced")
 	}
@@ -2352,11 +2618,13 @@ func TestStateReplacementInterrupted(t *testing.T) {
 	}
 }
 
-// TestStateRelock: a lock that only changes which of the server's accounts a
-// list granting no one else names judges the tree before and after, and
-// replaces nothing, since no other account could have opened anything below
-// it; one granting another account anything at all, reading only among it,
-// is a first lock.
+// TestStateRelock: a lock that changes a protected list, one a lock or an
+// administrator put on, goes on with the marker, judges the tree after it,
+// and replaces nothing, whatever the list granted: only an administrator or
+// SYSTEM can change a protected list, and what they granted is theirs to
+// answer for. The re-lock takes their entries away, full control for another
+// account among them, which the walk does not refuse on the directory about
+// to be locked. A list that still inherits is a first lock.
 func TestStateRelock(t *testing.T) {
 	world := `C:\ProgramData\Mochi\world`
 	administrator := "S-1-5-21-1004336348-1177238915-682003330-500"
@@ -2372,27 +2640,246 @@ func TestStateRelock(t *testing.T) {
 		f.calls, f.locks = nil, nil
 		return f, nodes
 	}
-	t.Run("another of the server's accounts named", func(t *testing.T) {
-		f, _ := locked(t, state_descriptor([]string{administrator}))
-		before := state_snapshot(f, world)
-		accounts := []string{administrator, service}
-		if _, err := state_ready(f, world, "[world] data", accounts, state_judging(accounts, state_names_of)); err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Equal(f.locks, []string{state_descriptor(accounts)}) {
-			t.Errorf("locked with %q, want the lock's list once", f.locks)
-		}
-		after := state_snapshot(f, world)
-		delete(after, state_marker)
-		if !maps.Equal(before, after) {
-			t.Errorf("replaced %v with %v", before, after)
-		}
-		state_called(t, f, "read "+world+`\acme\deep\x`, "lock "+world, "read "+world+`\acme\deep\x`)
-	})
-	t.Run("another account allowed to read", func(t *testing.T) {
-		f, nodes := locked(t, state_descriptor(nil)+"(A;OICI;RC;;;"+state_users+")")
+	for _, c := range []struct {
+		name       string
+		descriptor string
+		accounts   []string
+	}{
+		{"another of the server's accounts named", state_descriptor([]string{administrator}), []string{administrator, service}},
+		{"another account allowed to read", state_descriptor(nil) + "(A;OICI;RC;;;" + state_users + ")", nil},
+		{"Explorer's entry for an administrator's own account", state_descriptor(nil) + "(A;OICI;FA;;;" + administrator + ")", nil},
+		{"full control for another account", state_descriptor(nil) + "(A;OICI;FA;;;" + state_mallory + ")", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, _ := locked(t, c.descriptor)
+			before := state_snapshot(f, world)
+			if _, err := state_ready(f, world, "[world] data", c.accounts, state_judging(c.accounts, state_names_of)); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(f.locks, []string{state_unfinished(c.accounts), state_descriptor(c.accounts)}) {
+				t.Errorf("locked with %q, want the unfinished list, then the lock's", f.locks)
+			}
+			after := state_snapshot(f, world)
+			delete(after, state_marker)
+			if !maps.Equal(before, after) {
+				t.Errorf("replaced %v with %v", before, after)
+			}
+			for _, call := range f.calls {
+				if strings.HasPrefix(call, "rename ") {
+					t.Errorf("a re-lock renamed: %s", call)
+				}
+			}
+			state_called(t, f, "lock "+world, "read "+world+`\acme\deep\x`, "lock "+world)
+			if entries := f.at(world).object.entries; !slices.Equal(entries, state_parsed(state_descriptor(c.accounts)).entries) {
+				t.Errorf("the directory carries %+v, want the lock's list", entries)
+			}
+		})
+	}
+	t.Run("a list still inheriting", func(t *testing.T) {
+		f := state_faked(t)
+		nodes := state_world(f)
+		f.calls = nil
 		if _, err := state_ready(f, world, "[world] data", nil, state_judging(nil, state_names_of)); err != nil {
 			t.Fatal(err)
+		}
+		state_replaced(t, f, world, nodes, nil)
+	})
+}
+
+// TestStateRelockedTop: the walk passes over the state directory's own entries
+// letting another account delete it, change its permissions or take
+// ownership of it only when the directory is about to be locked and its list
+// is protected and not null, as a lock or an administrator left it; the lock
+// replaces them. A list that still inherits, one protected but null, another
+// account's ownership, a directory above that lets another account delete
+// what it holds, and any directory above with such entries, are refused as
+// ever, and nothing is locked.
+func TestStateRelockedTop(t *testing.T) {
+	world := `C:\ProgramData\Mochi\world`
+	mochi := `C:\ProgramData\Mochi`
+	judge := state_judging(nil, state_names_of)
+	mallory := `HOST\mallory (` + state_mallory + ")"
+	full := state_entry{identity: state_mallory, mask: 0x001F01FF}
+	for _, c := range []struct {
+		name string
+		lay  func(f *state_fake)
+		want string
+	}{
+		{"a list still inheriting, with full control for another account", func(f *state_fake) {
+			top := f.at(world)
+			top.object.entries = append(top.object.entries, full)
+		}, "refused: " + world + " lets " + mallory + " delete it, change its permissions and take ownership of it; remove that entry from its permissions, or take that right away"},
+		{"a protected list that is null", func(f *state_fake) {
+			f.at(world).object = state_object{owner: "S-1-5-18", null: true, protected: true}
+		}, "refused: " + world + " has no access list, which lets every account do anything to it; give it one that grants only SYSTEM, Administrators and the accounts the server runs as"},
+		{"a protected list, owned by another account", func(f *state_fake) {
+			top := f.at(world)
+			top.object.protected, top.object.owner = true, state_mallory
+		}, state_owned(world, mallory)},
+		{"a protected list, in a directory letting another account delete what it holds", func(f *state_fake) {
+			f.at(world).object.protected = true
+			above := f.at(mochi)
+			above.object.entries = append(above.object.entries, state_entry{identity: state_mallory, mask: state_children})
+		}, "refused: " + mochi + " lets " + mallory + " delete or rename what it holds; remove that entry from its permissions, or take that right away"},
+		{"a protected directory above, with full control for another account", func(f *state_fake) {
+			f.at(world).object.protected = true
+			above := f.at(mochi)
+			above.object.protected = true
+			above.object.entries = append(above.object.entries, full)
+		}, "refused: " + mochi + " lets " + mallory + " delete it, change its permissions and take ownership of it; remove that entry from its permissions, or take that right away"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := state_faked(t)
+			state_world(f)
+			c.lay(f)
+			if _, err := state_ready(f, world, "[world] data", nil, judge); err == nil || err.Error() != c.want {
+				t.Errorf("%v, want %q", err, c.want)
+			}
+			if len(f.locks) != 0 {
+				t.Errorf("locked with %q", f.locks)
+			}
+		})
+	}
+	// The walk to a directory not about to be locked, a configuration's,
+	// passes over nothing.
+	f := state_faked(t)
+	state_world(f)
+	top := f.at(world)
+	top.object.protected = true
+	top.object.entries = append(top.object.entries, full)
+	want := "refused: " + world + " lets " + mallory + " delete it, change its permissions and take ownership of it; remove that entry from its permissions, or take that right away"
+	if _, _, err := state_walk(f, world, "", false, false, state_control, judge); err == nil || err.Error() != want {
+		t.Errorf("a walk to a directory not to be locked: %v, want %q", err, want)
+	}
+}
+
+// TestStateConfirmed: the walk before a re-lock passes over entries letting
+// another account delete the directory, so that account could move it away
+// before the lock took the right from it, and put another in its place. Once
+// the lock is on, the server walks to the directory again from the volume's
+// root and refuses to start unless that reaches the very directory it
+// locked; nothing there is refused the same way. A start where nothing moved
+// passes.
+func TestStateConfirmed(t *testing.T) {
+	world := `C:\ProgramData\Mochi\world`
+	judge := state_judging(nil, state_names_of)
+	moved := "refused: " + world + " no longer leads to the directory the server locked, which was moved while the lock went on; put it back where it was, then start Mochi World"
+	for _, c := range []struct {
+		name    string
+		replace bool
+	}{
+		{"another directory put in its place", true},
+		{"nothing put in its place", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := state_faked(t)
+			state_world(f)
+			handle := f.handle(f.at(world))
+			if err := f.lock(handle, state_descriptor(nil)+"(A;OICI;FA;;;"+state_mallory+")"); err != nil {
+				t.Fatal(err)
+			}
+			f.close(handle)
+			f.locks = nil
+			swapped := false
+			f.hook = func(call string, _ string) error {
+				if call != "reference" || swapped {
+					return nil
+				}
+				swapped = true
+				above := f.at(`C:\ProgramData\Mochi`)
+				locked := above.children["world"]
+				delete(above.children, "world")
+				locked.name = "moved"
+				above.children["moved"] = locked
+				if c.replace {
+					f.attach(above, "world", true)
+				}
+				return nil
+			}
+			if _, err := state_ready(f, world, "[world] data", nil, judge); err == nil || err.Error() != moved {
+				t.Errorf("%v, want %q", err, moved)
+			}
+			if !slices.Equal(f.locks, []string{state_unfinished(nil), state_descriptor(nil)}) {
+				t.Errorf("locked with %q, want the re-lock", f.locks)
+			}
+		})
+	}
+	f := state_faked(t)
+	state_world(f)
+	if _, err := state_ready(f, world, "[world] data", nil, judge); err != nil {
+		t.Fatal(err)
+	}
+	f.calls = nil
+	if _, err := state_ready(f, world, "[world] data", nil, judge); err != nil {
+		t.Errorf("a start where nothing moved: %v", err)
+	}
+	state_called(t, f, `root C:\`, "read "+world, "reference "+world, `root C:\`, "open "+world, "read "+world, "reference "+world)
+}
+
+// TestStateUnfinishedRedone: a start that stops part way through a lock that
+// changes the list, a re-lock as much as a first lock, whether it is
+// interrupted as the list is passed down or refused once it is on, leaves the
+// marker, and the next start does everything again as a first lock: it
+// passes the list down again, judges the tree, makes what the directory holds
+// new, and only then puts on the lock's own list.
+func TestStateUnfinishedRedone(t *testing.T) {
+	world := `C:\ProgramData\Mochi\world`
+	judge := state_judging(nil, state_names_of)
+	t.Run("a re-lock interrupted as the list is passed down", func(t *testing.T) {
+		service := []string{"S-1-5-80-1661659987-495270483-775816929-3625283894-1544851028"}
+		f := state_faked(t)
+		nodes := state_world(f)
+		handle := f.handle(f.at(world))
+		if err := f.lock(handle, state_descriptor(nil)); err != nil {
+			t.Fatal(err)
+		}
+		f.close(handle)
+		f.hook = func(call string, _ string) error {
+			if call == "lock" {
+				return errors.New("interrupted")
+			}
+			return nil
+		}
+		if _, err := state_ready(f, world, "[world] data", service, state_judging(service, state_names_of)); err == nil || !strings.Contains(err.Error(), "interrupted") {
+			t.Fatalf("%v, want the interruption", err)
+		}
+		f.hook = nil
+		// The marker and the lock's entries reached the directory, but passing
+		// them down stopped before it reached what is below it.
+		f.at(world).object.entries = state_parsed(state_unfinished(service)).entries
+		f.calls, f.locks = nil, nil
+		if _, err := state_ready(f, world, "[world] data", service, state_judging(service, state_names_of)); err != nil {
+			t.Fatalf("the next start: %v", err)
+		}
+		if !slices.Equal(f.locks, []string{state_unfinished(service), state_descriptor(service)}) {
+			t.Errorf("locked with %q, want the unfinished list passed down again, then the lock's", f.locks)
+		}
+		state_called(t, f, "lock "+world, "read "+world+`\acme\deep\x`, "rename "+world+`\acme`, "lock "+world)
+		state_replaced(t, f, world, nodes, service)
+	})
+	t.Run("refused once the list is on", func(t *testing.T) {
+		f := state_faked(t)
+		nodes := state_world(f)
+		planted := f.file(world+`\acme\planted`, "a key of its own")
+		planted.object.owner = state_mallory
+		want := "cannot secure " + world + ": " + state_owned(world+`\acme\planted`, `HOST\mallory (`+state_mallory+")")
+		if _, err := state_ready(f, world, "[world] data", nil, judge); err == nil || err.Error() != want {
+			t.Fatalf("%v, want %q", err, want)
+		}
+		if !state_marked(f.at(world).object) || !f.at(world).object.protected {
+			t.Errorf("the refusal left %+v, want the unfinished list on", f.at(world).object)
+		}
+		// Only an administrator can put the planted file right now.
+		if _, err := state_ready(f, world, "[world] data", nil, judge); err == nil || err.Error() != want {
+			t.Fatalf("the next start: %v, want the refusal again", err)
+		}
+		delete(f.at(world+`\acme`).children, "planted")
+		f.locks = nil
+		if _, err := state_ready(f, world, "[world] data", nil, judge); err != nil {
+			t.Fatalf("the start once it is put right: %v", err)
+		}
+		if !slices.Equal(f.locks, []string{state_unfinished(nil), state_descriptor(nil)}) {
+			t.Errorf("locked with %q, want the unfinished list, then the lock's", f.locks)
 		}
 		state_replaced(t, f, world, nodes, nil)
 	})
@@ -2445,9 +2932,12 @@ func TestStateLockedAlready(t *testing.T) {
 	}
 }
 
-// TestStateTreeRefuses: on a first lock, anything below the top level that
-// would outlast the lock is refused before it, a file with other names at any
-// depth among it, and nothing is locked.
+// TestStateTreeRefuses: anything below the directory that would outlast the
+// lock is refused, at the top level or below it, a file with other names at
+// any depth among it; so is a file another account may write to or take
+// away, through an entry the lock's passing down did not reach. The lock goes
+// on first, unfinished, so the refusal leaves the directory closed to every
+// other account while it is put right, and nothing else is changed.
 func TestStateTreeRefuses(t *testing.T) {
 	judge := state_judging(nil, state_names_of)
 	world := `C:\ProgramData\Mochi\world`
@@ -2459,11 +2949,26 @@ func TestStateTreeRefuses(t *testing.T) {
 	}{
 		{"a file with other names", func(f *state_fake) { f.at(deep + `\x`).links = 2 }, "refused: " + deep + `\x has other names (hard links); remove it`},
 		{"a junction", func(f *state_fake) { f.lay(deep+`\junction`, true).reparse = true }, "refused: " + deep + `\junction is a link or a junction`},
+		{"a reparse point that names nothing", func(f *state_fake) { f.at(deep+`\x`).reparse, f.at(deep+`\x`).tag = true, 0x80000013 },
+			"refused: " + deep + `\x is a reparse point the server does not follow; replace it with a copy, which holds the same data without one: copy it out of the directory, delete it and copy it back`},
 		{"another account's file", func(f *state_fake) { f.at(deep + `\x`).object.owner = state_mallory }, state_owned(deep+`\x`, `HOST\mallory (`+state_mallory+")")},
+		{"another account's file at the top level", func(f *state_fake) { f.at(world + `\world.id`).object.owner = state_mallory }, state_owned(world+`\world.id`, `HOST\mallory (`+state_mallory+")")},
+		{"a junction at the top level", func(f *state_fake) { f.lay(world+`\junction`, true).reparse = true }, "refused: " + world + `\junction is a link or a junction`},
 		{"an entry of its own for Users", func(f *state_fake) {
 			node := f.at(deep + `\x`)
 			node.object.entries = append(node.object.entries, state_entry{identity: state_users, mask: 0x001200A9})
 		}, "refused: " + deep + `\x gives BUILTIN\Users (S-1-5-32-545) rights of its own, which the lock would leave in place; remove that entry from its permissions`},
+		// A file moved in from a tree granting Authenticated Users Modify, which
+		// the lock's passing down did not reach.
+		{"a file another account may change, its entry inherited", func(f *state_fake) {
+			f.hook = func(call string, path string) error {
+				if call == "list" && path == deep {
+					node := f.at(deep + `\x`)
+					node.object.entries = append(node.object.entries, state_entry{identity: "S-1-5-11", mask: 0x001301BF, flags: state_inherited})
+				}
+				return nil
+			}
+		}, "refused: " + deep + `\x lets S-1-5-11 delete it, write to it and append to it; replace it with a copy of itself made in the directory, or reset its permissions with: icacls "` + deep + `\x" /reset`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := state_faked(t)
@@ -2474,10 +2979,18 @@ func TestStateTreeRefuses(t *testing.T) {
 			if _, err := state_ready(f, world, "[world] data", nil, judge); err == nil || err.Error() != want {
 				t.Errorf("%v, want %q", err, want)
 			}
-			if len(f.locks) != 0 {
-				t.Errorf("locked with %q", f.locks)
+			if !slices.Equal(f.locks, []string{state_unfinished(nil)}) {
+				t.Errorf("locked with %q, want the unfinished list alone", f.locks)
 			}
-			if after := state_snapshot(f, world); !maps.Equal(before, after) {
+			if top := f.at(world).object; !top.protected || !state_marked(top) {
+				t.Errorf("the directory carries %+v, want the unfinished list", top)
+			}
+			after := state_snapshot(f, world)
+			if after[state_marker] == nil {
+				t.Error("no marker")
+			}
+			delete(after, state_marker)
+			if !maps.Equal(before, after) {
 				t.Errorf("changed %v to %v", before, after)
 			}
 		})
@@ -2485,24 +2998,32 @@ func TestStateTreeRefuses(t *testing.T) {
 }
 
 // TestStateReplacementJudgesWhatAppeared: what appears below the directory
-// between the tree's judgement and the lock is judged again as it is carried,
-// so nothing another account planted is given a new object the server
-// trusts. A link or a junction is deleted as itself, never followed, and an
-// empty directory made in place of a junction.
+// between the tree's judgement and the replacement, through a handle opened
+// before the lock, is judged again as it is carried, so nothing another
+// account planted is given a new object the server trusts. A handle to an
+// empty directory can make it a junction or a link, which is deleted as
+// itself, never followed, and an empty directory made in its place. Any other
+// reparse point, on a file, on a directory holding anything, or with a tag
+// that names nothing, holds data that deleting it could lose: it is refused,
+// with the remedy that keeps the data.
 func TestStateReplacementJudgesWhatAppeared(t *testing.T) {
 	judge := state_judging(nil, state_names_of)
 	world := `C:\ProgramData\Mochi\world`
 	acme := world + `\acme`
+	aside := acme + state_suffix
+	// planting lays what lay makes as the replacement renames acme aside,
+	// once the tree has been judged.
 	planting := func(f *state_fake, lay func()) {
 		planted := false
-		f.hook = func(call string, _ string) error {
-			if call == "lock" && !planted {
+		f.hook = func(call string, path string) error {
+			if call == "rename" && path == acme && !planted {
 				planted = true
 				lay()
 			}
 			return nil
 		}
 	}
+	kept := "is a reparse point the server does not follow; replace it with a copy, which holds the same data without one: copy it out of the directory, delete it and copy it back"
 	for _, c := range []struct {
 		name string
 		lay  func(f *state_fake)
@@ -2510,8 +3031,22 @@ func TestStateReplacementJudgesWhatAppeared(t *testing.T) {
 	}{
 		{"another account's file", func(f *state_fake) {
 			f.file(acme+`\planted`, "a key of its own").object.owner = state_mallory
-		}, state_owned(acme+state_suffix+`\planted`, `HOST\mallory (`+state_mallory+")")},
-		{"a file with other names", func(f *state_fake) { f.file(acme+`\planted`, "elsewhere").links = 2 }, "refused: " + acme + state_suffix + `\planted has other names (hard links); remove it`},
+		}, state_owned(aside+`\planted`, `HOST\mallory (`+state_mallory+")")},
+		{"a file with other names", func(f *state_fake) { f.file(acme+`\planted`, "elsewhere").links = 2 }, "refused: " + aside + `\planted has other names (hard links); remove it`},
+		{"a link to a file", func(f *state_fake) { f.file(acme+`\planted`, "").reparse = true }, "refused: " + aside + `\planted is a link or a junction`},
+		{"a junction holding something", func(f *state_fake) {
+			junction := f.lay(acme+`\planted`, true)
+			junction.reparse = true
+			f.attach(junction, "inside", false)
+		}, "refused: " + aside + `\planted is a link or a junction`},
+		{"a deduplicated file", func(f *state_fake) {
+			node := f.file(acme+`\planted`, "")
+			node.reparse, node.tag = true, 0x80000013
+		}, "refused: " + aside + `\planted ` + kept},
+		{"an empty directory whose tag names nothing", func(f *state_fake) {
+			node := f.lay(acme+`\planted`, true)
+			node.reparse, node.tag = true, 0x9000001A
+		}, "refused: " + aside + `\planted ` + kept},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := state_faked(t)
@@ -2524,38 +3059,47 @@ func TestStateReplacementJudgesWhatAppeared(t *testing.T) {
 			if f.at(acme+`\planted`) != nil {
 				t.Error("what was planted was carried")
 			}
+			if f.at(aside+`\planted`) == nil {
+				t.Error("what was planted was deleted")
+			}
+			if !state_marked(f.at(world).object) {
+				t.Error("the refusal took the unfinished list off")
+			}
 		})
 	}
-	t.Run("a junction and a link", func(t *testing.T) {
+	t.Run("a junction and a link to a directory, empty", func(t *testing.T) {
 		f := state_faked(t)
 		nodes := state_world(f)
 		planting(f, func() {
 			f.lay(acme+`\junction`, true).reparse = true
-			f.file(acme+`\link`, "").reparse = true
+			link := f.lay(acme+`\link`, true)
+			link.reparse, link.tag = true, 0xA000000C
 		})
 		if _, err := state_ready(f, world, "[world] data", nil, judge); err != nil {
 			t.Fatal(err)
 		}
-		if junction := f.at(acme + `\junction`); junction == nil || junction.reparse || !junction.directory || len(junction.children) != 0 {
-			t.Errorf("the junction became %+v, want an empty directory", junction)
+		for _, name := range []string{"junction", "link"} {
+			if made := f.at(acme + `\` + name); made == nil || made.reparse || !made.directory || len(made.children) != 0 {
+				t.Errorf("the %s became %+v, want an empty directory", name, made)
+			}
+			nodes[`acme\`+name] = &state_node{directory: true, gone: true}
 		}
-		if f.at(acme+`\link`) != nil {
-			t.Error("the link was carried")
-		}
-		nodes[`acme\junction`] = &state_node{directory: true, gone: true}
 		state_replaced(t, f, world, nodes, nil)
 	})
 }
 
-// TestStateReplacementHeld: what another process holds open cannot be
-// replaced, and passing over it would leave its old object: the start stops,
-// naming it and saying to restart the computer. Any other failure is said as
-// it is.
+// TestStateReplacementHeld: what another process keeps from the server, open,
+// locked, mapped or being deleted, cannot be replaced, and passing over it
+// would leave its old object: the start stops, naming it and saying to
+// restart the computer, whether that is met opening, renaming, creating,
+// copying or deleting, or opening an entry to judge it. Any other failure is
+// said as it is.
 func TestStateReplacementHeld(t *testing.T) {
 	judge := state_judging(nil, state_names_of)
 	world := `C:\ProgramData\Mochi\world`
+	aside := world + `\acme` + state_suffix
 	held := func(path string) string {
-		return "cannot secure " + world + ": refused: " + path + " is held open by another process, so the server cannot replace it; restart the computer, then start Mochi World"
+		return "cannot secure " + world + ": refused: " + path + " is held open by another process; restart the computer, then start Mochi World"
 	}
 	for _, c := range []struct {
 		name string
@@ -2564,10 +3108,16 @@ func TestStateReplacementHeld(t *testing.T) {
 		fail error
 		want string
 	}{
-		{"a file below the top level", "open", world + `\acme` + state_suffix + `\example.org`, state_violation, held(world + `\acme` + state_suffix + `\example.org`)},
+		{"a file below the top level", "open", aside + `\example.org`, state_violation, held(aside + `\example.org`)},
 		{"an entry at the top level", "rename", world + `\world.id`, state_violation, held(world + `\world.id`)},
-		{"a file being deleted", "remove", world + `\acme` + state_suffix + `\deep\x`, state_violation, held(world + `\acme` + state_suffix + `\deep\x`)},
-		{"another failure", "remove", world + `\world.id` + state_suffix, errors.New("the disk is full"), "cannot secure " + world + `: replace ` + world + `\world.id` + state_suffix + ": the disk is full"},
+		{"a file being deleted", "remove", aside + `\deep\x`, state_violation, held(aside + `\deep\x`)},
+		{"a file whose copy is refused", "copy", aside + `\example.org`, state_violation, held(aside + `\example.org`)},
+		{"a copy whose name is still being deleted", "create", world + `\acme\example.org`, state_violation, held(world + `\acme\example.org`)},
+		{"a directory whose name is still being deleted", "make", world + `\acme\deep`, state_violation, held(world + `\acme\deep`)},
+		{"an entry at the top level judged", "open", world + `\mochi-world.log`, state_violation, held(world + `\mochi-world.log`)},
+		{"an entry below judged", "open", world + `\acme\deep\x`, state_violation, held(world + `\acme\deep\x`)},
+		{"another failure", "remove", world + `\world.id` + state_suffix, errors.New("the disk is full"), "cannot secure " + world + `: delete ` + world + `\world.id` + state_suffix + ": the disk is full"},
+		{"another failure to copy", "copy", world + `\world.id` + state_suffix, errors.New("the disk is full"), "cannot secure " + world + `: copy ` + world + `\world.id` + state_suffix + ": the disk is full"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := state_faked(t)
@@ -2637,8 +3187,9 @@ func TestIniExamine(t *testing.T) {
 }
 
 // state_unread is the end of the refusal of a [tls] key other accounts may
-// read, naming the remedy.
-const state_unread = "; move it into the [world] data directory, or remove the other accounts' read access"
+// read, naming the remedy: a copy, since a file moved keeps the entries it
+// has, inherited ones too, until its permissions are reset.
+const state_unread = "; copy it into the [world] data directory and delete the original, or move it there and then reset its permissions with: icacls \"<its new path>\" /reset"
 
 // TestStateSecret: a [tls] private key that an account the rules do not trust
 // may read was served as it was, the template's ProgramData\Mochi among the

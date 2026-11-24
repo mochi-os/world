@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -263,7 +264,7 @@ func TestListingRefusalIsNotAnOutage(t *testing.T) {
 // path written into shared code resolved on Windows to C:\var\lib\mochi-world,
 // a folder any local account may change, holding the certificate keys.
 func TestStateDirectoryHasOnePlatformSource(t *testing.T) {
-	if state_directory() != "/var/lib/mochi-world" {
+	if runtime.GOOS != "windows" && state_directory() != "/var/lib/mochi-world" {
 		t.Fatalf("state_directory() = %q off Windows", state_directory())
 	}
 	sources, err := filepath.Glob("*.go")

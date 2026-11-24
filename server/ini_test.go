@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -71,9 +72,10 @@ func TestBrokenConfigurationIsAnError(t *testing.T) {
 	if err := ini_load(malformed, "", nil); err == nil {
 		t.Error("a malformed configuration loaded without an error")
 	}
+	// Windows reads no mode as unreadable: it only makes the file read-only.
 	unreadable := filepath.Join(directory, "unreadable.conf")
 	os.WriteFile(unreadable, []byte("[world]\nname = x\n"), 0)
-	if err := ini_load(unreadable, "", nil); err == nil && os.Geteuid() != 0 {
+	if err := ini_load(unreadable, "", nil); err == nil && os.Geteuid() != 0 && runtime.GOOS != "windows" {
 		t.Error("an unreadable configuration loaded without an error")
 	}
 }
@@ -228,6 +230,9 @@ func ini_recording(checked *[]string, refusals map[string]error) func(string) er
 // of ini_same used off Windows (TestIniSpelled runs the Windows one). A
 // configuration elsewhere, or one not there, is the operator's.
 func TestConfigurationInstalledHoweverSpelled(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the twin of ini_same used off Windows; TestIniSpelled runs the Windows one")
+	}
 	directory := t.TempDir()
 	installer := filepath.Join(directory, "world.conf")
 	if err := os.WriteFile(installer, []byte("[world]\n"), 0o644); err != nil {

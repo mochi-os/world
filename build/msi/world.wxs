@@ -83,12 +83,21 @@
                                 Account="LocalSystem"
                                 Arguments="-f &quot;[MochiDataFolder]world.conf&quot;"
                                 Vital="yes" />
+                <!-- Windows Installer waits at most 30 s on a control it waits
+                     for. A stop waits, so the new files are never laid while
+                     the old binary runs. A start does not: the first start
+                     after an upgrade locks the state directory before the
+                     server reports running, which can take longer, and a
+                     failed start is in the event log. -->
                 <ServiceControl Id="WorldServiceControl"
                                 Name="mochi-world"
-                                Start="install"
                                 Stop="both"
                                 Remove="uninstall"
                                 Wait="yes" />
+                <ServiceControl Id="WorldServiceStart"
+                                Name="mochi-world"
+                                Start="install"
+                                Wait="no" />
             </Component>
         </DirectoryRef>
 

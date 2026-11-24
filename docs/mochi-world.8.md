@@ -49,12 +49,14 @@ cache - in */var/lib/mochi-world*.
     *world.conf.default* when it is about to copy it, is a link or a
     junction, is not a regular file, has other names (hard links), is owned
     by an account other than SYSTEM, TrustedInstaller, Administrators, the
-    account it runs as and the account the installed **mochi-world** service
-    is configured to run as, or lets any other account write to it, delete
-    it, or change its permissions or owner. An administrator's own account is
-    another account: a file it owns is refused. It also refuses if a
-    directory on the way to the file from the drive's root is a link or a
-    junction, is owned by any other account, or lets any other account
+    account it runs as, the owner that account gives what it creates, and the
+    account the installed **mochi-world** service is configured to run as, or
+    lets any other account write to it, delete it, or change its permissions
+    or owner. An administrator's own account is another account: a file it
+    owns is refused. It also refuses if a directory on the way to the file
+    from the drive's root is a reparse point, such as a link, a junction or a
+    folder another volume is mounted in, is owned by any other account, or
+    lets any other account
     delete or rename it, delete or rename what it holds, or change its
     permissions or owner; on a drive **subst** made, or a letter mapped to a
     folder on a share, the way is judged from the root of the drive or share
@@ -112,31 +114,55 @@ variable as **MOCHI\_<SECTION>\_<KEY>** (for example
     does, it walks to each directory from the drive's root, creating a
     missing directory one level at a time, and refuses to start if the
     directory, or one on the way to it, is a link or a junction (set this
-    key, or [acme] cache, to the directory it leads to instead), has a name
-    ending in a dot or a space, is owned by an account other than SYSTEM,
-    TrustedInstaller, Administrators and those two, or lets any other account
-    delete or rename it, delete or rename what it holds, or change its
-    permissions or owner; a directory it creates is refused when what it
-    inherits allows that, and a drive's root is refused as either directory.
-    It also refuses to start if either directory holds at its top level a
-    link, a file with other names (hard links) or an entry owned by any other
-    account. It checks before restricting and again after. Whenever
-    restricting changes a directory's permissions, it checks the whole tree
-    below it first and refuses a link or a junction, a file with other names,
-    an entry owned by any other account, or one granting any other account
-    permissions of its own rather than inherited, since restricting replaces
-    only inherited permissions. When the permissions it replaces let any
-    other account have any access at all, as on the first start after an
-    installation, it then makes everything in the directory new: each file
-    is copied to a new file and the old one deleted, and each directory made
-    again, so that a file another account opened before cannot be read for
-    what the server writes later. If another process holds one open, the
-    server does not start, and names it: restart the computer, then start the
-    server. A start interrupted on the way finishes the work at the next.
-    The server keeps an empty file, *.keep*, in each directory, and never
-    removes it. Each refusal names the directory or entry, the account and
-    what it may do. A directory on a volume that keeps no access lists, such
-    as FAT, is checked only for links and is left as it is, with a warning.
+    key, or [acme] cache, to the directory it leads to instead), a folder
+    another volume is mounted in (give that volume a drive letter and set the
+    key to a directory on it), or another reparse point (remove it with
+    `fsutil reparsepoint delete "path"`), has a name ending in a dot or a
+    space, is owned by an account other than SYSTEM, TrustedInstaller,
+    Administrators, those two and the owner the account it runs as gives what
+    it creates, or lets any other account delete or rename it, delete or
+    rename what it holds, or change its permissions or owner; a directory it
+    creates is refused when what it inherits allows that, and a drive's root
+    is refused as either directory. On either directory itself, when its
+    permissions are protected from inheriting, as a restriction or an
+    administrator left them, entries letting another account delete it or
+    change its permissions or owner are not refused, since restricting
+    replaces them; once it is restricted the server walks to it again, and
+    refuses to start unless the path still leads to the directory it
+    restricted. A directory that already carries the
+    restriction is checked at its top level only: the server refuses to
+    start if it holds there a link, a file with other names (hard links) or
+    an entry owned by any other account. Any other directory is restricted
+    first, marked as unfinished, and then checked: its top level as above,
+    and the whole tree below it, refusing a link, a junction or another
+    reparse point, a file with other names, an entry owned by any other
+    account, one granting any other account permissions of its own rather
+    than inherited, since restricting replaces only inherited permissions,
+    and a file whose permissions, inherited ones included, let any other
+    account write to it, delete it, or change its permissions or owner, as a
+    file moved in from elsewhere keeps (copy it in again, or reset them with
+    `icacls "path" /reset`). A refusal leaves the directory restricted and
+    marked, so no other account can add anything while it is put right, and
+    the next start does the work again. When the directory's permissions
+    still inherited from the directory above, as on the first start after an
+    installation or an upgrade from a release that did not restrict it, or
+    when the last start left the work unfinished, the server then makes
+    everything in the directory new: each file is copied to a new file and
+    the old one deleted, and each directory made again, so that a file
+    another account opened before cannot be read for what the server writes
+    later. A copy does not keep the read-only attribute. An empty directory
+    that became a link or a junction meanwhile is made again as a directory;
+    any other reparse point found then is refused: replace it with a copy of
+    itself, which holds its data without one. Permissions an administrator
+    set, protected from inheriting, are replaced by the restriction without
+    making anything new. If another process holds an entry open, has it
+    locked or mapped, or is deleting it, the server does not start, and names
+    it: restart the computer, then start the server. Only once all of that
+    is done is the directory's mark taken off. The server keeps an empty
+    file, *.keep*, in each directory, and never removes it. Each refusal
+    names the directory or entry, the account and what it may do. A
+    directory on a volume that keeps no access lists, such as FAT, is checked
+    only for reparse points and is left as it is, with a warning.
     With this key unset and no *world.id* in the new directory, the server
     copies in the *world.id* an earlier release kept in
     *\\var\\lib\\mochi-world* on the same drive, if it is a regular file
@@ -224,9 +250,14 @@ directory - each gets its own listing.
     either file, or a directory on the way to it, is one it would refuse as
     *world.conf* (see **-f**), or if any other account may read the key, or
     the one file holding both; a key on a volume that keeps no access lists
-    is refused too. The refusal names the account. Keep both in the [world]
-    data directory, which only the server and Administrators may read or
-    change, or remove the other accounts' read access to the key.
+    is refused too. The refusal names the account. A refused reload is
+    warned of once, and the files are checked again only when either
+    changes; while the old pair is served it is warned of again when it is
+    due for renewal, in the last third of its validity, and when it expires.
+    Copy both into the [world] data directory, which only the server and
+    Administrators may read or change, and delete the originals: a file
+    moved there keeps the permissions it had, so after a move reset them
+    with `icacls "path" /reset`.
 
 ## [acme]
 

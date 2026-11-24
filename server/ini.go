@@ -178,7 +178,7 @@ func ini_examine(files state_files, path string, secret bool, judge state_judge)
 	if err != nil {
 		return err
 	}
-	handle, above, err := state_walk(files, directory, "", false, state_control, judge)
+	handle, above, err := state_walk(files, directory, "", false, false, state_control, judge)
 	if err != nil {
 		return err
 	}

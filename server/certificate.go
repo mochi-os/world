@@ -48,10 +48,12 @@ var (
 
 	acme_manager *autocert.Manager // non-nil in [acme] mode
 
-	operator           *tls.Certificate // file mode: the loaded pair
-	operator_time      time.Time        // certificate file's mtime at load
-	operator_complaint string           // last reload error already reported, so it is warned once not per handshake
-	operator_lock      sync.RWMutex
+	operator         *tls.Certificate   // file mode: the loaded pair
+	operator_time    time.Time          // certificate file's mtime at load
+	operator_refused *certificate_state // the files as they were when a reload was last refused, nil when none was
+	operator_expiry  int                // how far the pair kept after a refusal has been warned of: 0 not, 1 due for renewal, 2 expired
+	operator_lock    sync.RWMutex
+	operator_reload  sync.Mutex // one reload at a time, so each change is judged and warned of once
 
 	ephemeral         *tls.Certificate
 	ephemeral_hash    string
@@ -174,51 +176,143 @@ func certificate_get(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	return ephemeral, nil
 }
 
+// certificate_stamp is what stat reads of a [tls] file that a change to it
+// changes: whether it is there, its size and its modification time.
+type certificate_stamp struct {
+	found    bool
+	size     int64
+	modified time.Time
+}
+
+// certificate_stamped is path's stamp.
+func certificate_stamped(path string) certificate_stamp {
+	status, err := os.Stat(path)
+	if err != nil {
+		return certificate_stamp{}
+	}
+	return certificate_stamp{found: true, size: status.Size(), modified: status.ModTime()}
+}
+
+// certificate_state is the stamps of the [tls] certificate and key.
+type certificate_state struct {
+	certificate certificate_stamp
+	key         certificate_stamp
+}
+
+// certificate_status is the [tls] files' state now.
+func certificate_status() certificate_state {
+	return certificate_state{certificate: certificate_stamped(certificate_file), key: certificate_stamped(key_file)}
+}
+
+// equal reports whether state and other are the files unchanged.
+func (state certificate_state) equal(other certificate_state) bool {
+	same := func(first certificate_stamp, second certificate_stamp) bool {
+		return first.found == second.found && first.size == second.size && first.modified.Equal(second.modified)
+	}
+	return same(state.certificate, other.certificate) && same(state.key, other.key)
+}
+
 // certificate_operator returns the [tls] pair, reloading it when the
 // certificate file changes on disk — a stat per handshake is cheap, and an
 // in-place renewal (mochi-server's ACME cache, certbot, ...) then applies
-// without a restart. A pair that fails to parse keeps the previous one.
+// without a restart. A pair that is refused or fails to parse keeps the
+// previous one, and the files are judged again only once either changes from
+// how they were when it was refused: the judgement walks each file's path
+// from its volume's root, too much for every handshake, which runs before any
+// rate limiter, and each change is warned of once, so a peer that reconnects
+// in a loop cannot turn one refusal into a log flood that journald's own
+// throttling then hides the rest behind. The pair kept is warned of again
+// when it falls due for renewal and when it expires (certificate_expiring).
 func certificate_operator() (*tls.Certificate, error) {
-	var when time.Time
-	if status, err := os.Stat(certificate_file); err == nil {
-		when = status.ModTime()
+	state := certificate_status()
+	if current, kept := certificate_kept(state); kept {
+		return current, nil
 	}
-	operator_lock.RLock()
-	current, loaded := operator, operator_time
-	operator_lock.RUnlock()
-	if current != nil && when.Equal(loaded) {
+	operator_reload.Lock()
+	defer operator_reload.Unlock()
+	current, kept := certificate_kept(state)
+	if kept {
 		return current, nil
 	}
 	pair, err := certificate_load()
 	if err != nil {
-		if current != nil {
-			// Once per failure, not once per handshake. This runs before any
-			// rate limiter, so while a renewal has the file briefly unreadable
-			// a peer that reconnects in a loop turns one hiccup into a log
-			// flood, and journald's own throttling then hides whatever else
-			// the server had to say.
-			operator_lock.Lock()
-			said := operator_complaint == err.Error()
-			operator_complaint = err.Error()
-			operator_lock.Unlock()
-			if said {
-				debug("certificate: reload %s: %v", certificate_file, err)
-			} else {
-				warn("certificate: reload %s: %v", certificate_file, err)
-			}
-			return current, nil
+		if current == nil {
+			return nil, err
 		}
-		return nil, err
+		operator_lock.Lock()
+		operator_refused = &state
+		operator_lock.Unlock()
+		warn("certificate: reload %s: %v; the pair loaded before is served until the files change", certificate_file, err)
+		certificate_expiring(current)
+		return current, nil
 	}
 	operator_lock.Lock()
-	operator_complaint = ""
-	operator_lock.Unlock()
-	operator_lock.Lock()
 	operator = &pair
-	operator_time = when
+	operator_time = state.certificate.modified
+	operator_refused = nil
+	operator_expiry = 0
 	operator_lock.Unlock()
 	info("certificate: loaded %s", certificate_file)
 	return &pair, nil
+}
+
+// certificate_kept is the pair loaded, and true when it is to be served
+// without a reload, given state, the files' state now: the certificate is the
+// one it was loaded from, or both files are as they were when a reload was
+// refused, which is warned of again only as the pair nears its end.
+func certificate_kept(state certificate_state) (*tls.Certificate, bool) {
+	operator_lock.RLock()
+	current, loaded, refused := operator, operator_time, operator_refused
+	operator_lock.RUnlock()
+	if current == nil {
+		return nil, false
+	}
+	if state.certificate.modified.Equal(loaded) {
+		return current, true
+	}
+	if refused != nil && refused.equal(state) {
+		certificate_expiring(current)
+		return current, true
+	}
+	return current, false
+}
+
+// certificate_expiring warns, once each, when pair, the [tls] pair served
+// after a reload was refused, falls due for renewal, in the last third of its
+// validity, where ACME clients such as certbot renew, and when it expires:
+// until the refused files are put right, clients will soon refuse it.
+func certificate_expiring(pair *tls.Certificate) {
+	leaf := pair.Leaf
+	if leaf == nil {
+		parsed, err := x509.ParseCertificate(pair.Certificate[0])
+		if err != nil {
+			return
+		}
+		leaf = parsed
+	}
+	now := time.Now()
+	level := 0
+	switch {
+	case !now.Before(leaf.NotAfter):
+		level = 2
+	case now.After(leaf.NotAfter.Add(-leaf.NotAfter.Sub(leaf.NotBefore) / 3)):
+		level = 1
+	default:
+		return
+	}
+	operator_lock.Lock()
+	said := operator_expiry >= level
+	if !said {
+		operator_expiry = level
+	}
+	operator_lock.Unlock()
+	switch {
+	case said:
+	case level == 2:
+		warn("certificate: the pair served from %s expired on %s, and its replacement was refused", certificate_file, leaf.NotAfter.UTC().Format(time.RFC3339))
+	default:
+		warn("certificate: the pair served from %s expires on %s, and its replacement was refused", certificate_file, leaf.NotAfter.UTC().Format(time.RFC3339))
+	}
 }
 
 // certificate_check refuses path, a [tls] certificate, which another account
