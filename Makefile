@@ -18,6 +18,11 @@ JOBS ?= $(shell nproc)
 # be a symlink someone else planted, and the release writes through it.
 timing = local/release-timing.txt
 
+# The release key that signs versions.json, kept outside the checkout so that
+# no build script run in the build sandbox, which binds the checkout, can read
+# it. `make release key=<path>` names another.
+key = $(HOME)/.config/mochi/update-signing.key
+
 # Release staging root, as core's Makefile has it. Every package is built under
 # one private directory made for this invocation, never under a fixed name in
 # /tmp, where any local account could pre-create a package or plant files in a
@@ -354,19 +359,30 @@ docker-stage: $(bin)/mochi-world $(bin)/mochi-world-linux-arm64
 docker-local: docker-stage
 	docker build -t $(docker_image):dev .
 
+# Multi-arch build + push to GHCR under the release's own tag, X.Y. Nothing
+# follows it until the release is published, so a build pushes no other tag:
+# X, latest and production, which users pull, move in release-publish-docker
+# once the publish has finished.
 docker: docker-stage
 	@t=$$(date +%s); docker buildx build \
 	    --platform linux/amd64,linux/arm64 \
 	    --sbom=true --provenance=true \
 	    --tag $(docker_image):$(version) \
-	    --tag $(docker_image):$(major) \
-	    --tag $(docker_image):latest \
-	    --tag $(docker_image):production \
 	    --push \
 	    . && echo ">>> docker build+push: $$(($$(date +%s)-t))s" | tee -a $(timing)
 	@# The containerd image store keeps a local copy of every pushed image, one
 	@# per release, and nothing here runs it: GHCR holds the release.
-	@-docker image rm $(sort $(addprefix $(docker_image):,$(version) $(major) latest production)) > /dev/null
+	@-docker image rm $(docker_image):$(version) > /dev/null
+
+# Point X, latest and production at the image the build pushed, in the
+# registry and without rebuilding it. The last step of release-publish, so a
+# release that fails or is never published moves none of them.
+release-publish-docker:
+	@t=$$(date +%s); docker buildx imagetools create \
+	    --tag $(docker_image):$(major) \
+	    --tag $(docker_image):latest \
+	    --tag $(docker_image):production \
+	    $(docker_image):$(version) && echo ">>> docker tags $(major), latest, production -> $(version): $$(($$(date +%s)-t))s" | tee -a $(timing)
 
 # --------------------------------------------------------------------------
 # Release
@@ -448,8 +464,9 @@ release-publish: release-publish-check
 	# Signed with the release key like the server manifests, so a client that
 	# appears can verify it. The script checks the signature against the key the
 	# server pins before it replaces the old one.
-	../core/build/scripts/sign-manifest ../core/local/update-signing.key ../packages/world/versions.json
+	../core/build/scripts/sign-manifest $(key) ../packages/world/versions.json
 	$(MAKE) --no-print-directory release-publish-rsync
+	$(MAKE) --no-print-directory release-publish-docker
 
 # Publish to yuzu by name (not the packages.mochi-os.org alias) so the target is
 # deterministic regardless of where that record points. Only world's own files
