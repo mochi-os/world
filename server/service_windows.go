@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/eventlog"
 )
@@ -26,17 +27,21 @@ import (
 type service struct{}
 
 // Execute is the SCM control loop. Returns when the service is fully stopped.
+// The service reports itself running, accepting a stop and a shutdown, before
+// main_serve does anything: the state directories' lock can take long, and
+// Windows refuses to stop a service that is still starting, so a repair, an
+// upgrade or sc stop during it would fail with error 1921. Nothing serves
+// until the lock is done; a stop asked for meanwhile ends the lock between
+// two of its steps (state_halt), every one of which the next start goes on
+// from, and the process exits cleanly.
 func (s *service) Execute(args []string, requests <-chan svc.ChangeRequest, status chan<- svc.Status) (specific bool, code uint32) {
 	const accept = svc.AcceptStop | svc.AcceptShutdown
 
-	status <- svc.Status{State: svc.StartPending}
+	status <- svc.Status{State: svc.Running, Accepts: accept}
 
 	done := make(chan int, 1)
-	ready := func() {
-		status <- svc.Status{State: svc.Running, Accepts: accept}
-	}
 	go func() {
-		done <- main_serve(ready)
+		done <- main_serve()
 	}()
 
 	for {
@@ -50,6 +55,7 @@ func (s *service) Execute(args []string, requests <-chan svc.ChangeRequest, stat
 				time.Sleep(100 * time.Millisecond)
 				status <- request.CurrentStatus
 			case svc.Stop, svc.Shutdown:
+				state_halting.Store(true)
 				status <- svc.Status{State: svc.StopPending}
 				select {
 				case stopping <- struct{}{}:
@@ -117,6 +123,25 @@ func windows_service_redirect_logs(directory string) {
 // not registered, so Event Viewer puts a note that it has no description ahead
 // of the message.
 func windows_service_event(message string) {
+	windows_service_write(message, windows.EVENTLOG_ERROR_TYPE)
+}
+
+// windows_service_notice is windows_service_event for what is information,
+// not an error: lines kept when the service stops, as it was asked to, before
+// its log file opens.
+func windows_service_notice(message string) {
+	windows_service_write(message, windows.EVENTLOG_INFORMATION_TYPE)
+}
+
+// windows_service_warning is windows_service_notice for the warnings among
+// those lines.
+func windows_service_warning(message string) {
+	windows_service_write(message, windows.EVENTLOG_WARNING_TYPE)
+}
+
+// windows_service_write writes message to the Application event log as kind,
+// one of the EVENTLOG_*_TYPE values: information, a warning or an error.
+func windows_service_write(message string, kind uint16) {
 	launched, err := svc.IsWindowsService()
 	if err != nil || !launched {
 		return
@@ -126,5 +151,12 @@ func windows_service_event(message string) {
 		return
 	}
 	defer events.Close()
-	events.Error(1, message)
+	switch kind {
+	case windows.EVENTLOG_INFORMATION_TYPE:
+		events.Info(1, message)
+	case windows.EVENTLOG_WARNING_TYPE:
+		events.Warning(1, message)
+	default:
+		events.Error(1, message)
+	}
 }

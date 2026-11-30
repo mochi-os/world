@@ -17,3 +17,9 @@ func windows_service_redirect_logs(_ string) {}
 
 // windows_service_event is a no-op outside Windows.
 func windows_service_event(_ string) {}
+
+// windows_service_notice is a no-op outside Windows.
+func windows_service_notice(_ string) {}
+
+// windows_service_warning is a no-op outside Windows.
+func windows_service_warning(_ string) {}

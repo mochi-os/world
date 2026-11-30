@@ -79,11 +79,89 @@ func certificate_kept_state(t *testing.T) {
 	t.Helper()
 	held_file, held_key, held_check, held_secret := certificate_file, key_file, certificate_check, certificate_secret
 	held_pair, held_time, held_refused, held_expiry := operator, operator_time, operator_refused, operator_expiry
+	held_judged, held_clock := operator_judged, certificate_clock
 	t.Cleanup(func() {
 		certificate_file, key_file, certificate_check, certificate_secret = held_file, held_key, held_check, held_secret
 		operator, operator_time, operator_refused, operator_expiry = held_pair, held_time, held_refused, held_expiry
+		operator_judged, certificate_clock = held_judged, held_clock
 	})
 	operator, operator_time, operator_refused, operator_expiry = nil, time.Time{}, nil, 0
+	operator_judged = time.Time{}
+}
+
+// TestCertificateRefusedRejudged: a refused reload was judged again only when
+// either file's size or modification time changed, which none of the
+// remedies a refusal names does, so a pair whose owner or permissions were
+// put right was never loaded until the server restarted. The files are
+// judged again once certificate_rejudge has passed, as well as on a change,
+// and a refusal judged again unchanged is not warned of again.
+func TestCertificateRefusedRejudged(t *testing.T) {
+	directory := t.TempDir()
+	certificate := filepath.Join(directory, "certificate.pem")
+	key := filepath.Join(directory, "key.pem")
+	certificate_kept_state(t)
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	now := time.Now()
+	certificate_clock = func() time.Time { return now }
+	checked, refusing := 0, false
+	judging := func(string, bool) error {
+		checked++
+		if refusing {
+			return errors.New("refused: owned by another account")
+		}
+		return nil
+	}
+	certificate_check, certificate_secret = judging, judging
+	certificate_file, key_file = certificate, key
+	served := func(serial int64) {
+		t.Helper()
+		pair, err := certificate_get(nil)
+		if err != nil || certificate_serial(t, pair) != serial {
+			t.Fatalf("serves %v (%v), want serial %d", pair, err, serial)
+		}
+	}
+	certificate_write(t, certificate, key, 1)
+	served(1)
+	certificate_write(t, certificate, key, 2)
+	stamp := time.Now().Add(time.Hour)
+	if err := os.Chtimes(certificate, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	refusing, checked = true, 0
+	logged.Reset()
+	served(1)
+	now = now.Add(certificate_rejudge - time.Second)
+	served(1)
+	if checked != 1 {
+		t.Errorf("judged %d times before the interval passed, want once", checked)
+	}
+	now = now.Add(2 * time.Second)
+	checked = 0
+	served(1)
+	served(1)
+	if checked != 1 || strings.Count(logged.String(), "WARN certificate: reload ") != 1 {
+		t.Errorf("once the interval passed, judged %d times and logged %q; want judged once more and warned of once in all", checked, logged.String())
+	}
+	// Judged again with the files unchanged but refused for another reason,
+	// which the operator has not seen.
+	reason := "refused: another account may read it"
+	certificate_check = func(string, bool) error {
+		checked++
+		return errors.New(reason)
+	}
+	logged.Reset()
+	now = now.Add(certificate_rejudge)
+	served(1)
+	if strings.Count(logged.String(), "WARN certificate: reload ") != 1 || !strings.Contains(logged.String(), reason) {
+		t.Errorf("refused for another reason, logged %q; want it warned of once", logged.String())
+	}
+	// The owner is put right, which changes neither file's stamp.
+	certificate_check = judging
+	refusing = false
+	now = now.Add(certificate_rejudge)
+	served(2)
 }
 
 // TestCertificateReload: file mode serves the [tls] pair and picks up an
@@ -98,7 +176,7 @@ func TestCertificateReload(t *testing.T) {
 	// The reload, not the checks, which TestCertificateChecked runs: wine
 	// lets every account read a temporary file.
 	certificate_kept_state(t)
-	certificate_check = func(string) error { return nil }
+	certificate_check = func(string, bool) error { return nil }
 	certificate_secret = certificate_check
 	certificate_file, key_file = certificate, key
 
@@ -148,9 +226,13 @@ func TestCertificateChecked(t *testing.T) {
 	checked := []string{}
 	refused := map[string]bool{}
 	refusal := errors.New("refused: planted")
-	judging := func(kind string) func(string) error {
-		return func(path string) error {
+	// A reload while the server runs moves nothing another account planted,
+	// only refuses it; the start may move it out.
+	reloads := map[bool]int{}
+	judging := func(kind string) func(string, bool) error {
+		return func(path string, running bool) error {
 			checked = append(checked, kind+" "+path)
+			reloads[running]++
 			if refused[path] {
 				return refusal
 			}
@@ -167,6 +249,9 @@ func TestCertificateChecked(t *testing.T) {
 	if len(checked) != 2 || checked[0] != "check "+certificate || checked[1] != "secret "+key {
 		t.Errorf("checked %q, want the certificate, then the key as a secret", checked)
 	}
+	if reloads[true] != 0 {
+		t.Errorf("the first load was judged as a reload %d times", reloads[true])
+	}
 
 	refused[key], checked = false, nil
 	operator, operator_time = nil, time.Time{}
@@ -179,12 +264,16 @@ func TestCertificateChecked(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused[certificate], checked = true, nil
+	clear(reloads)
 	pair, err := certificate_get(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if serial := certificate_serial(t, pair); serial != 1 || len(checked) == 0 {
 		t.Errorf("a reload the check refused serves serial %d, checked %q; want serial 1 kept", serial, checked)
+	}
+	if reloads[false] != 0 || reloads[true] == 0 {
+		t.Errorf("a reload was judged as a start: %v", reloads)
 	}
 	checked = nil
 	if pair, err = certificate_get(nil); err != nil || certificate_serial(t, pair) != 1 || len(checked) != 0 {
@@ -244,7 +333,7 @@ func TestCertificateRefusedReload(t *testing.T) {
 	log.SetOutput(&logged)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	checked, refusing := 0, false
-	judging := func(string) error {
+	judging := func(string, bool) error {
 		checked++
 		if refusing {
 			return errors.New("refused: planted")

@@ -51,6 +51,8 @@ var (
 	operator         *tls.Certificate   // file mode: the loaded pair
 	operator_time    time.Time          // certificate file's mtime at load
 	operator_refused *certificate_state // the files as they were when a reload was last refused, nil when none was
+	operator_judged  time.Time          // when they were last judged and refused
+	operator_reason  string             // why they were refused then
 	operator_expiry  int                // how far the pair kept after a refusal has been warned of: 0 not, 1 due for renewal, 2 expired
 	operator_lock    sync.RWMutex
 	operator_reload  sync.Mutex // one reload at a time, so each change is judged and warned of once
@@ -212,17 +214,29 @@ func (state certificate_state) equal(other certificate_state) bool {
 	return same(state.certificate, other.certificate) && same(state.key, other.key)
 }
 
+// certificate_rejudge is how long a refused [tls] pair whose files have not
+// changed is served before they are judged again: the remedies a refusal
+// names, a new owner or permissions put right, change neither their size nor
+// their modification time.
+const certificate_rejudge = time.Minute
+
+// certificate_clock is the time now, a variable so a test can move it on.
+var certificate_clock = time.Now
+
 // certificate_operator returns the [tls] pair, reloading it when the
 // certificate file changes on disk — a stat per handshake is cheap, and an
 // in-place renewal (mochi-server's ACME cache, certbot, ...) then applies
 // without a restart. A pair that is refused or fails to parse keeps the
 // previous one, and the files are judged again only once either changes from
-// how they were when it was refused: the judgement walks each file's path
-// from its volume's root, too much for every handshake, which runs before any
-// rate limiter, and each change is warned of once, so a peer that reconnects
-// in a loop cannot turn one refusal into a log flood that journald's own
-// throttling then hides the rest behind. The pair kept is warned of again
-// when it falls due for renewal and when it expires (certificate_expiring).
+// how they were when it was refused, or certificate_rejudge after they were
+// last judged: the judgement walks each file's path from its volume's root,
+// too much for every handshake, which runs before any rate limiter. Each
+// change is warned of once, and a refusal judged again with the files and the
+// reason unchanged is not, so a
+// peer that reconnects in a loop cannot turn one refusal into a log flood
+// that journald's own throttling then hides the rest behind. The pair kept is
+// warned of again when it falls due for renewal and when it expires
+// (certificate_expiring).
 func certificate_operator() (*tls.Certificate, error) {
 	state := certificate_status()
 	if current, kept := certificate_kept(state); kept {
@@ -234,22 +248,25 @@ func certificate_operator() (*tls.Certificate, error) {
 	if kept {
 		return current, nil
 	}
-	pair, err := certificate_load()
+	pair, err := certificate_load(current != nil)
 	if err != nil {
 		if current == nil {
 			return nil, err
 		}
 		operator_lock.Lock()
-		operator_refused = &state
+		again := operator_refused != nil && operator_refused.equal(state) && operator_reason == err.Error()
+		operator_refused, operator_judged, operator_reason = &state, certificate_clock(), err.Error()
 		operator_lock.Unlock()
-		warn("certificate: reload %s: %v; the pair loaded before is served until the files change", certificate_file, err)
+		if !again {
+			warn("certificate: reload %s: %v; the pair loaded before is served until the files change or are put right", certificate_file, err)
+		}
 		certificate_expiring(current)
 		return current, nil
 	}
 	operator_lock.Lock()
 	operator = &pair
 	operator_time = state.certificate.modified
-	operator_refused = nil
+	operator_refused, operator_reason = nil, ""
 	operator_expiry = 0
 	operator_lock.Unlock()
 	info("certificate: loaded %s", certificate_file)
@@ -259,10 +276,11 @@ func certificate_operator() (*tls.Certificate, error) {
 // certificate_kept is the pair loaded, and true when it is to be served
 // without a reload, given state, the files' state now: the certificate is the
 // one it was loaded from, or both files are as they were when a reload was
-// refused, which is warned of again only as the pair nears its end.
+// refused less than certificate_rejudge ago, which is warned of again only
+// as the pair nears its end.
 func certificate_kept(state certificate_state) (*tls.Certificate, bool) {
 	operator_lock.RLock()
-	current, loaded, refused := operator, operator_time, operator_refused
+	current, loaded, refused, judged := operator, operator_time, operator_refused, operator_judged
 	operator_lock.RUnlock()
 	if current == nil {
 		return nil, false
@@ -270,7 +288,7 @@ func certificate_kept(state certificate_state) (*tls.Certificate, bool) {
 	if state.certificate.modified.Equal(loaded) {
 		return current, true
 	}
-	if refused != nil && refused.equal(state) {
+	if refused != nil && refused.equal(state) && certificate_clock().Sub(judged) < certificate_rejudge {
 		certificate_expiring(current)
 		return current, true
 	}
@@ -318,28 +336,30 @@ func certificate_expiring(pair *tls.Certificate) {
 // certificate_check refuses path, a [tls] certificate, which another account
 // may have planted or may change, and certificate_secret path, a [tls] key,
 // for that or because another account may read it: on Windows each is judged
-// as world.conf at the installer's path is (ini_check, ini_secret), so the
+// as world.conf at the installer's path is (ini_served, ini_secret), so the
 // server serves only a pair no other account could have put there or can
 // replace, with a key no other account can read; elsewhere the packages own
-// the directories they are kept in, and nothing is refused. Variables, so a
+// the directories they are kept in, and nothing is refused. running is true
+// for a reload while the server runs, which moves nothing another account
+// planted, only refuses it: the pair loaded before is kept. Variables, so a
 // test can refuse.
 var (
-	certificate_check  = ini_check
+	certificate_check  = ini_served
 	certificate_secret = ini_secret
 )
 
 // certificate_load reads the [tls] pair, each file once it is accepted, at
 // every load, the first and each reload: the certificate by
 // certificate_check, unless it is the key's file too, and the key by
-// certificate_secret.
-func certificate_load() (tls.Certificate, error) {
+// certificate_secret; running for a reload, once a pair is served.
+func certificate_load(running bool) (tls.Certificate, error) {
 	if certificate_file != "" && certificate_file != key_file {
-		if err := certificate_check(certificate_file); err != nil {
+		if err := certificate_check(certificate_file, running); err != nil {
 			return tls.Certificate{}, err
 		}
 	}
 	if key_file != "" {
-		if err := certificate_secret(key_file); err != nil {
+		if err := certificate_secret(key_file, running); err != nil {
 			return tls.Certificate{}, err
 		}
 	}

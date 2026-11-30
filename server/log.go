@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -58,6 +59,27 @@ func log_hold() {
 // log, where the service's operator can read it, and to standard error, where
 // one run otherwise can, and nothing more is kept.
 func log_release(file *os.File) {
+	log_send(file, func(part string, _ bool) { windows_service_event(part) })
+}
+
+// log_notice is log_release(nil) for a start that ends as it should, a stop
+// asked for before the log file opened: what was kept goes to the Windows
+// event log as information, not as an error, its warnings as warnings, and
+// to standard error.
+func log_notice() {
+	log_send(nil, func(part string, warning bool) {
+		if warning {
+			windows_service_warning(part)
+		} else {
+			windows_service_notice(part)
+		}
+	})
+}
+
+// log_send is log_release, writing to the event log through event, given
+// each part of what was kept, in order, and whether it holds warnings
+// (log_runs).
+func log_send(file *os.File, event func(part string, warning bool)) {
 	log_lock.Lock()
 	defer log_lock.Unlock()
 	if file != nil {
@@ -67,12 +89,45 @@ func log_release(file *os.File) {
 		os.Stdout = file
 		os.Stderr = file
 	} else if log_held != nil && log_held.Len() > 0 {
-		for _, part := range log_parts(log_held.String(), log_event_most) {
-			windows_service_event(part)
+		for _, run := range log_runs(log_held.String()) {
+			for _, part := range log_parts(run.text, log_event_most) {
+				event(part, run.warning)
+			}
 		}
 		_, _ = os.Stderr.Write(log_held.Bytes())
 	}
 	log_held = nil
+}
+
+// log_run is lines of the log, text, that are all warnings, or none of them.
+type log_run struct {
+	text    string
+	warning bool
+}
+
+// log_stamp is the start of a line log_writer wrote: the time it was logged.
+var log_stamp = regexp.MustCompile(`^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{6} `)
+
+// log_runs is text, lines log_writer wrote, cut into runs of warnings, which
+// warn writes after the time, and of the rest, in order. A line that does not
+// start with a time goes on the message before it.
+func log_runs(text string) []log_run {
+	runs := []log_run{}
+	warning := false
+	for _, line := range strings.SplitAfter(text, "\n") {
+		if line == "" {
+			continue
+		}
+		if stamp := log_stamp.FindString(line); stamp != "" {
+			warning = strings.HasPrefix(line[len(stamp):], "WARN ")
+		}
+		if last := len(runs) - 1; last >= 0 && runs[last].warning == warning {
+			runs[last].text += line
+		} else {
+			runs = append(runs, log_run{text: line, warning: warning})
+		}
+	}
+	return runs
 }
 
 // log_event_most is the most of the log one event log entry is given: an

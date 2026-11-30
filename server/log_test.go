@@ -111,12 +111,84 @@ func TestLogReleasedWithNoFileHoldsNothingMore(t *testing.T) {
 		t.Errorf("standard error holds %q, want what was held", got)
 	}
 	body := source_function(t, "log.go", "func log_release(")
-	source_order(t, "log_release", body,
+	source_order(t, "log_release", body, "log_send(file, func(part string, _ bool) { windows_service_event(part) })")
+	// A stop asked for before the log opened is information, not an error,
+	// and its warnings warnings.
+	body = source_function(t, "log.go", "func log_notice(")
+	source_order(t, "log_notice", body, "if warning {\n\t\t\twindows_service_warning(part)\n\t\t} else {\n\t\t\twindows_service_notice(part)")
+	body = source_function(t, "log.go", "func log_send(")
+	source_order(t, "log_send", body,
 		"} else if log_held != nil && log_held.Len() > 0 {",
-		"for _, part := range log_parts(log_held.String(), log_event_most) {\n\t\t\twindows_service_event(part)",
+		"for _, run := range log_runs(log_held.String()) {\n\t\t\tfor _, part := range log_parts(run.text, log_event_most) {\n\t\t\t\tevent(part, run.warning)",
 		"os.Stderr.Write(log_held.Bytes())",
 		"log_held = nil",
 	)
+}
+
+// TestLogNoticeWarns: a stop asked for before the log file opened sent every
+// line it held to the event log as information, the warnings among them, so
+// the operator filtering Event Viewer for warnings saw none. The lines go in
+// runs, in order, warnings marked as such; a line without the time goes on
+// the message before it.
+func TestLogNoticeWarns(t *testing.T) {
+	log_restore(t)
+	log_start()
+	os.Stdout, os.Stderr = log_file(t), log_file(t)
+	log_hold()
+	info("configuration world.conf created")
+	warn("state: D:\\world is on a volume that keeps no access lists\nso it is not locked")
+	warn("acme: no hosts")
+	info("startup: stopped before serving")
+	type sent struct {
+		text    string
+		warning bool
+	}
+	var got []sent
+	log_send(nil, func(part string, warning bool) { got = append(got, sent{part, warning}) })
+	if len(got) != 3 || got[0].warning || !strings.HasSuffix(got[0].text, " configuration world.conf created\n") ||
+		!got[1].warning || !strings.Contains(got[1].text, " WARN state: D:\\world is on a volume that keeps no access lists\nso it is not locked\n") || !strings.HasSuffix(got[1].text, " WARN acme: no hosts\n") ||
+		got[2].warning || !strings.HasSuffix(got[2].text, " startup: stopped before serving\n") {
+		t.Errorf("sent %+v", got)
+	}
+	body := source_function(t, "service_windows.go", "func windows_service_warning(")
+	source_order(t, "windows_service_warning", body, "windows_service_write(message, windows.EVENTLOG_WARNING_TYPE)")
+	body = source_function(t, "service_windows.go", "func windows_service_write(")
+	source_order(t, "windows_service_write", body, "case windows.EVENTLOG_INFORMATION_TYPE:\n\t\tevents.Info(1, message)", "case windows.EVENTLOG_WARNING_TYPE:\n\t\tevents.Warning(1, message)", "default:\n\t\tevents.Error(1, message)")
+}
+
+// TestLogStoppedBeforeServing: a stop the service was asked for after the
+// lock was done was seen only by the select after the listeners bound and the
+// listing went out, so a stopping server bound its ports and announced itself;
+// and the clean stop went to the event log as an error. It is asked again just
+// before each, and said as information.
+func TestLogStoppedBeforeServing(t *testing.T) {
+	log_restore(t)
+	log_start()
+	console := log_file(t)
+	os.Stdout, os.Stderr = console, log_file(t)
+	halted := state_halted
+	t.Cleanup(func() { state_halted = halted })
+	stop := false
+	state_halted = func() bool { return stop }
+	if main_stopped() {
+		t.Error("stopped with no stop asked for")
+	}
+	stop = true
+	if !main_stopped() {
+		t.Error("went on after a stop was asked for")
+	}
+	if got := log_lines(t, console); len(got) != 1 || !strings.HasSuffix(got[0], " startup: stopped before serving") || strings.Contains(got[0], "WARN") {
+		t.Errorf("logged %q, want the stop once, as information", got)
+	}
+	// What was held when the lock was stopped goes to the event log through
+	// the function it is given, as information for a stop.
+	log_hold()
+	info("stopped")
+	var sent []string
+	log_send(nil, func(part string, _ bool) { sent = append(sent, part) })
+	if len(sent) != 1 || !strings.HasSuffix(sent[0], " stopped\n") {
+		t.Errorf("sent %q to the event log", sent)
+	}
 }
 
 // TestLogReleasedOnAnEarlyFailure: when the configuration or the state

@@ -57,20 +57,34 @@ func ini_load(path string, installer string, check func(string) error) error {
 // copied in or restored, is never replaced whatever its dates say. A path the
 // operator chose is left alone. Nothing is opened by name before check,
 // ini_check, has walked to it: the configuration is checked first, and one
-// that is there, or refused, is left for ini_load; then the default, which any
-// local account may create before the installer writes it, is checked and
-// only then read. Its bytes are written whole to ini_temporary, synced, and
-// put at path only if nothing is there yet (ini_place), so a crash leaves a
-// stray copy rather than a configuration half written, and a configuration
-// that appears meanwhile is kept. A stray copy an earlier start left is
-// removed first.
+// that is there is left for ini_load. One check refuses stops the start with
+// that refusal: check may have moved it out (ini_examine), and the next
+// check would find nothing there and start on the defaults, never saying
+// what was moved or where. Then the default, which any local account may
+// create before the installer writes it, is checked and only then read. Its
+// bytes are written whole to ini_temporary, synced, and put at path only if
+// nothing is there yet (ini_place), so a crash leaves a stray copy rather
+// than a configuration half written, and a configuration that appears
+// meanwhile is kept. A stray copy an earlier start left is removed first.
 func ini_seed(path string, installer string, check func(string) error) (bool, error) {
 	if !ini_installed(path, installer) {
 		return false, nil
 	}
-	if err := check(path); !errors.Is(err, fs.ErrNotExist) {
-		return false, nil // the operator's, or refused, which ini_load reports
+	if err := check(path); err == nil {
+		return false, nil // the operator's, which ini_load reads
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return false, err
 	}
+	seeded, err := ini_made(path, check)
+	if err != nil {
+		return false, fmt.Errorf("cannot create %s from %s.default: %w", path, path, err)
+	}
+	return seeded, nil
+}
+
+// ini_made is ini_seed's copy of the default at path + ".default" to path,
+// checked first by check; it reports whether it made one.
+func ini_made(path string, check func(string) error) (bool, error) {
 	err := check(path + ".default")
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil // no default to make it from, or no directory to hold one
@@ -169,16 +183,30 @@ func ini_spelled(path string, installer string, final func(string) (string, erro
 // send the opens elsewhere, and the file is then opened relative to that
 // directory's handle, as itself, and judged through its own handle as the walk
 // judges what is on the way, as a file no other account may write to or
-// replace (state_step), and by ini_refusal; when secret is true, a [tls] key,
-// also as one no other account may read (state_secret). A missing file, or
-// directory, is fs.ErrNotExist rather than nothing to refuse, so nothing is
-// read from a path another account may fill between this check and the read.
-func ini_examine(files state_files, path string, secret bool, judge state_judge) error {
+// replace (state_step), and by ini_refusal; when use.secret is true, a [tls]
+// key, also as one no other account may read (state_secret). A missing file,
+// or directory, is fs.ErrNotExist rather than nothing to refuse, so nothing
+// is read from a path another account may fill between this check and the
+// read. One another account owns is moved by the server, as itself, through
+// the directory's handle, into a directory of its own beside it, made with
+// use.accounts' list (state_evicted), where its maker can no longer change
+// it before the operator, having checked it, copies it back, world.conf to
+// its path and a [tls] file into use.restore under a name free there
+// (ini_destination), and the start is refused (state_announced); a start
+// whose account may not move it is told to start as one that may, unless
+// use.privileged says it is one. It is moved only where it could have been
+// planted, its directory letting an account judge does not trust make files
+// there (state_plantable): elsewhere it may be that account's own, a
+// setting naming it by mistake, and it is refused with no command, naming
+// its owner, and left as it is. A reload while the server runs, use.running,
+// moves nothing: the refusal names the owner alone, and the pair loaded
+// before is kept.
+func ini_examine(files state_files, path string, use ini_examination, judge state_judge) error {
 	directory, name, err := state_parent(path)
 	if err != nil {
 		return err
 	}
-	handle, above, err := state_walk(files, directory, "", false, false, state_control, judge)
+	handle, above, err := state_walk(files, directory, "", false, state_control, judge)
 	if err != nil {
 		return err
 	}
@@ -193,15 +221,238 @@ func ini_examine(files state_files, path string, secret bool, judge state_judge)
 		return err
 	}
 	if err := state_step(path, "", object, directory, &above, true, judge); err != nil {
-		return err
+		var refused *state_refused
+		switch {
+		case !errors.As(err, &refused) || !refused.removed:
+			// Its own permissions another account may use are refused
+			// with a new object as the remedy (ini_replacing).
+			if reason := ini_exposed(path, object, judge); reason != "" {
+				return ini_kept(files, state_way{handle: handle, path: directory}, path, reason, use, judge)
+			}
+			return err
+		case use.running:
+			return state_refuse(path, refused.reason, "")
+		case !state_plantable(above, judge):
+			return state_refuse(path, refused.reason, "Mochi World moves no file another account may keep as its own: "+ini_elsewhere(path, use)+", then start Mochi World")
+		}
+		refused.served = use.served
+		if use.served && use.restore != "" {
+			refused.restore = ini_destination(files, use.restore, name, judge)
+		}
+		judge.moves = &state_movements{files: files, way: state_way{handle: handle, path: directory}, accounts: use.accounts, trusted: judge.trusted, privileged: use.privileged}
+		defer state_closed(judge.moves)
+		if err := state_evicted(judge, err, handle, name, path); err != nil {
+			return err
+		}
+		return state_announced(judge.moves.refused)
+	}
+	// Other names are judged once the owner is: a hard link has the owner
+	// of the file it names, so another account's linked to world.conf is
+	// the operator's, refused where it is, never moved out.
+	if object.links > 1 && object.attributes&(ini_directory|ini_reparse) == 0 {
+		return ini_kept(files, state_way{handle: handle, path: directory}, path, fmt.Sprintf("refused: %s has other names (hard links)", path), use, judge)
 	}
 	if err := ini_refusal(path, object.attributes, object.links); err != nil {
 		return err
 	}
-	if secret {
-		return state_secret(path, object, judge)
+	if use.secret {
+		var refused *state_refused
+		if err := state_secret(path, object, judge); errors.As(err, &refused) {
+			return state_refuse(path, refused.reason, ini_replacing(files, path, use, judge)+", then start Mochi World")
+		} else if err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// ini_exposed is the reason path, a configured file judge's accounts own,
+// given object, what was read of it, is refused for its own permissions:
+// none at all, or an entry letting another account write to it, append to
+// it, delete it, or change its permissions or owner, as state_step judges
+// it; "" when they are not why. A reparse point is refused as one.
+func ini_exposed(path string, object state_object, judge state_judge) string {
+	if object.attributes&ini_reparse != 0 || !object.persistent {
+		return ""
+	}
+	return state_exposure(path, object, state_delete|state_permissions|state_ownership|state_write|state_append, judge)
+}
+
+// ini_kept is the refusal of path, a configured file the server's accounts
+// own, in the directory way names, for reason, its permissions or other
+// names, with a new file as the remedy, never the same one with its
+// permissions reset, which keeps every handle another account opened to it
+// while it could, one to write to it among them, and every other name. A
+// [tls] file is copied into the [world] data directory (ini_replacing).
+// world.conf and its default are moved by the server, as itself, through
+// the directory's handle, into a directory of its own in the holding
+// directory beside it, as what another account planted is (state_evicted):
+// the account the refusal names may delete it already, and put a junction
+// at its name, so the remedy never deletes or renames anything at that
+// path, only copies the operator's file back to it from where no other
+// account can change it (state_announced).
+func ini_kept(files state_files, way state_way, path string, reason string, use ini_examination, judge state_judge) error {
+	if use.served {
+		return state_refuse(path, reason, ini_replacing(files, path, use, judge)+", then start Mochi World")
+	}
+	_, name, err := state_parent(path)
+	if err != nil {
+		return err
+	}
+	judge.moves = &state_movements{files: files, way: way, accounts: use.accounts, trusted: judge.trusted, privileged: use.privileged}
+	defer state_closed(judge.moves)
+	refused := &state_refused{path: path, reason: reason, removed: true, configured: true, operator: true}
+	if err := state_evicted(judge, refused, way.handle, name, path); err != nil {
+		return err
+	}
+	refused.frozen = ini_frozen(files, judge.moves, refused.place, name)
+	return state_announced(judge.moves.refused)
+}
+
+// ini_frozen copies what the operator's file moved into place, in the
+// holding directory moves has open, holds, read through a handle to what
+// was moved, opened as itself in place, to a new file beside it, name with
+// -checked added, which takes place's list, so no other account can change
+// it, and answers its path: the original keeps its own list and every
+// handle open to it, through which the account the refusal names could
+// change it after the operator checked it. "" when what was moved is not a
+// regular file, as a junction put at its name before the move, whose copy
+// would read what it leads to, or when the copy cannot be made.
+func ini_frozen(files state_files, moves *state_movements, place string, name string) string {
+	_, called, err := state_parent(place)
+	if err != nil {
+		return ""
+	}
+	within, err := files.open(moves.shelter, called, state_control|state_reading)
+	if err != nil {
+		return ""
+	}
+	defer files.close(within)
+	source, err := files.open(within, name, state_control|state_reading)
+	if err != nil {
+		return ""
+	}
+	defer files.close(source)
+	if object, err := files.read(source, state_join(place, name), false); err != nil || object.attributes&(ini_directory|ini_reparse) != 0 {
+		return ""
+	}
+	frozen := name + "-checked"
+	made, err := files.create(within, frozen)
+	if err != nil {
+		return ""
+	}
+	defer files.close(made)
+	if err := files.copy(source, made); err != nil {
+		return ""
+	}
+	return state_join(place, frozen)
+}
+
+// ini_replacing is the remedy for path, a [tls] file the server's accounts
+// own that ini_examine refuses where it is (ini_kept): copied into the
+// [world] data directory locked at this start, use.restore, under a name
+// free there (ini_destination), or a directory only the server's accounts
+// can read, and the setting pointed at the copy.
+func ini_replacing(files state_files, path string, use ini_examination, judge state_judge) string {
+	_, name, _ := state_parent(path)
+	if use.restore != "" {
+		if destination := ini_destination(files, use.restore, name, judge); destination != "" {
+			return fmt.Sprintf("copy it into the [world] data directory from an elevated command prompt with: copy \"%s\" \"%s\", check what the copy holds, and point the [tls] setting that named it at the copy", path, destination)
+		}
+	}
+	return "copy it from an elevated command prompt into a directory only SYSTEM, Administrators and the server's accounts can read, check what the copy holds, and point the [tls] setting that named it at the copy"
+}
+
+// ini_renewal is how path, world.conf or its default, is replaced by a new
+// file where it is: renamed aside, to a name the server chooses, and copied
+// back from an elevated command prompt, which makes Administrators the
+// copy's owner, and the copy checked, since what it held could be changed
+// through a handle opened before until it was copied.
+func ini_renewal(path string) string {
+	directory, name, _ := state_parent(path)
+	aside := name + "-replaced-" + state_unique()
+	return fmt.Sprintf("rename it aside and write a new one from an elevated command prompt, which makes Administrators its owner, never over this one, with: ren \"%s\" \"%s\", then: copy \"%s\" \"%s\", and check what the copy holds", path, aside, state_join(directory, aside), path)
+}
+
+// ini_examination is what ini_examine judges a file as, and how what it
+// moves out is restored: served for a [tls] file, and secret for its key,
+// which no other account may read either; restore, the [world] data
+// directory a moved [tls] file is copied into, as state_ready locked it at
+// this start (state_secured), "" when it was not, as on a volume that keeps
+// no access lists, when the operator is told to choose a directory only the
+// server's accounts can read; world.conf goes back to its own path. The
+// server's accounts, which the directory a move makes grants; privileged,
+// for a start that is SYSTEM or an elevated administrator
+// (state_privileged); and running, for a reload while the server runs,
+// which moves nothing.
+type ini_examination struct {
+	served     bool
+	secret     bool
+	restore    string
+	accounts   []string
+	privileged bool
+	running    bool
+}
+
+// ini_elsewhere is what the operator does instead of using path, a
+// configured file another account owns that ini_examine leaves as it is, as
+// use says what it is: put a file of the operator's own somewhere only the
+// server's accounts can read or change, and name it, never copying over
+// path, which keeps the other account's object, its owner, list and every
+// handle open to it, and empties that account's file into it. A [tls] file
+// goes into the [world] data directory locked at this start, use.restore,
+// or one the operator restricts. world.conf is judged only at the
+// installer's path, and the installer names that path to the service again
+// at every upgrade or repair, so it stays there: renamed aside, to a name
+// the server chooses, and written anew from what it held as a new file,
+// whose content the operator checks, since its maker could still change
+// what it held until it was copied. With world.conf.default refused,
+// world.conf is written beside it, a new file.
+func ini_elsewhere(path string, use ini_examination) string {
+	switch {
+	case use.served && use.restore != "":
+		return fmt.Sprintf("copy a file of your own from an elevated command prompt into the [world] data directory, %s, never over this one, and point the [tls] setting that named it at that copy", use.restore)
+	case use.served:
+		return "copy a file of your own from an elevated command prompt into a directory only SYSTEM, Administrators and the server's accounts can read, never over this one, and point the [tls] setting that named it at that copy"
+	case strings.HasSuffix(strings.ToLower(path), ".default"):
+		return fmt.Sprintf("write %s yourself from an elevated command prompt, which makes Administrators its owner, and Mochi World reads it and leaves this one as it is", strings.TrimSuffix(path, path[len(path)-len(".default"):]))
+	}
+	return ini_renewal(path)
+}
+
+// ini_destination is the path in directory, the locked [world] data
+// directory, a [tls] file called name is copied back to: name, or name with
+// a number added before its extension, the first free there and not a name
+// the server writes (state_written), so the copy never meets an entry the
+// ACME cache keeps there, which copy would offer to overwrite; "" when the
+// directory cannot be walked to, or no such name is free.
+func ini_destination(files state_files, directory string, name string, judge state_judge) string {
+	handle, _, err := state_walk(files, directory, "", false, state_control, judge)
+	if err != nil {
+		return ""
+	}
+	defer files.close(handle)
+	extension := filepath.Ext(name)
+	stem := strings.TrimSuffix(name, extension)
+	for attempt := range 8 {
+		candidate := name
+		if attempt > 0 {
+			candidate = stem + "-" + strconv.Itoa(attempt) + extension
+		}
+		if state_written(candidate, nil) {
+			continue
+		}
+		node, err := files.open(handle, candidate, 0)
+		if err == nil {
+			files.close(node)
+			continue
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			return state_join(directory, candidate)
+		}
+		return ""
+	}
+	return ""
 }
 
 // ini_absolute is path absolute and clean, or only clean when it cannot be
@@ -229,7 +480,7 @@ const (
 // with more than one name is refused.
 func ini_refusal(path string, attributes uint32, links uint32) error {
 	if attributes&ini_reparse != 0 {
-		return state_refusal(path, "", true, "", "", nil)
+		return state_refusal(path, "", true, "", "", nil, state_below)
 	}
 	if attributes&ini_directory != 0 {
 		return fmt.Errorf("refused: %s is a directory", path)

@@ -178,6 +178,7 @@ func TestConfigurationCheckedBeforeItIsRead(t *testing.T) {
 // account may own and the account that made the link may write to. Any other
 // file is read.
 func TestIniRefusal(t *testing.T) {
+	state_known(t)
 	path := `C:\ProgramData\Mochi\world.conf`
 	for _, c := range []struct {
 		name       string
@@ -206,7 +207,10 @@ func TestIniRefusal(t *testing.T) {
 	// The owner and the link are judged as for an entry in a state directory.
 	other := "S-1-5-21-1004336348-1177238915-682003330-1002"
 	trusted := state_judging(nil, nil).trusted
-	if err := state_refusal(path, "", false, other, `HOST\mallory`, trusted); err == nil || err.Error() != "refused: "+path+` is owned by HOST\mallory (`+other+"), not SYSTEM, TrustedInstaller, Administrators, this server's account or the account the mochi-world service runs as; remove it, or make Administrators its owner with: icacls \""+path+"\" /setowner *S-1-5-32-544" {
+	// Another account's is replaced by a copy made from an elevated command
+	// prompt, never given another owner: the file would stay the one its
+	// maker may hold a handle to.
+	if err := state_refusal(path, "", false, other, `HOST\mallory`, trusted, state_below); err == nil || err.Error() != state_owned(path, `HOST\mallory (`+other+")", state_below) {
 		t.Errorf("another account's configuration: %v", err)
 	}
 }
@@ -458,14 +462,16 @@ func TestConfigurationSeededFromTheDefault(t *testing.T) {
 			t.Errorf("checked %q, want the configuration alone: the default is not copied", checked)
 		}
 	})
-	// A configuration the check refuses is left for ini_load, which reads
-	// nothing of it and says why; nothing is made in its place.
+	// A configuration the check refuses stops the start with that refusal,
+	// which may say the check moved it out: left for ini_load, its check
+	// found nothing there and the server ran on the defaults. Nothing is
+	// made in its place.
 	t.Run("a refused configuration", func(t *testing.T) {
 		path := lay(t, "world.conf", operator)
 		checked := []string{}
 		refusal := errors.New("refused: " + path + " is owned by HOST\\mallory")
-		if seeded, err := ini_seed(path, path, ini_recording(&checked, map[string]error{path: refusal})); err != nil || seeded {
-			t.Errorf("seeded %v, %v; want it left for ini_load", seeded, err)
+		if seeded, err := ini_seed(path, path, ini_recording(&checked, map[string]error{path: refusal})); err != refusal || seeded {
+			t.Errorf("seeded %v, %v; want the refusal itself", seeded, err)
 		}
 		if got := holds(t, path); got != operator {
 			t.Errorf("world.conf holds %q, want it untouched", got)

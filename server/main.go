@@ -12,6 +12,7 @@ package main
 
 import (
 	"crypto/rand"
+	"errors"
 	"flag"
 	"io"
 	"os"
@@ -55,13 +56,14 @@ func guard(name string, after func(), f func()) {
 }
 
 func main() {
-	// Before anything is opened.
+	// Before anything is opened or made.
 	state_guard()
+	_ = state_appoint() // what it could not change is refused later, naming the owner
 	log_start()
 	if windows_service_run() {
 		return
 	}
-	os.Exit(main_serve(nil))
+	os.Exit(main_serve())
 }
 
 // main_failure logs a failure that stops the server before
@@ -74,16 +76,26 @@ func main_failure(format string, values ...any) {
 	log_release(nil)
 }
 
+// main_stopped reports whether the Windows service has been asked to stop
+// before the server serves, saying so as information.
+func main_stopped() bool {
+	if !state_halted() {
+		return false
+	}
+	info("startup: stopped before serving")
+	return true
+}
+
 // main_serve runs the server until an OS signal or a service stop request
-// arrives. ready, when non-nil, is called once serving begins (the Windows
-// SCM watches it); the return value is the process exit code.
-func main_serve(ready func()) int {
+// arrives; the return value is the process exit code. The Windows service
+// reports itself running before this starts (Execute).
+func main_serve() int {
 	path := flag.String("f", ini_default(), "configuration file")
 	flag.Parse()
 	// At the installer's path the default is checked before it is copied, and
 	// the configuration before it is read, made just now or there already.
 	if seeded, err := ini_seed(*path, ini_installer(), ini_check); err != nil {
-		main_failure("startup: cannot create %s from %s.default: %v", *path, *path, err)
+		main_failure("startup: %v", err)
 		return 1
 	} else if seeded {
 		info("configuration %s created from %s.default", *path, *path)
@@ -94,8 +106,14 @@ func main_serve(ready func()) int {
 	}
 	log_debug = ini_bool("log", "debug", false)
 	info("mochi-world %s starting", build_version)
-	// Before the certificate and the listing read what it holds.
-	if err := state_prepare(); err != nil {
+	// Before the certificate and the listing read what it holds. A stop the
+	// service was asked for during the lock ends it between two of its steps,
+	// and the next start finishes it; nothing has served yet, nor does.
+	if err := state_prepare(); errors.Is(err, state_stopped) || err == nil && state_halted() {
+		info("startup: stopped before serving; what the state directories' lock left unfinished, the next start finishes")
+		log_notice()
+		return 0
+	} else if err != nil {
 		main_failure("startup: %v", err)
 		return 1
 	}
@@ -110,6 +128,12 @@ func main_serve(ready func()) int {
 	go sessions_stale_manager()
 	go lobby_prune_manager()
 	go presence_manager()
+	// A stop asked for once the lock was done is kept for the select below,
+	// which only comes after the listeners bind and the listing goes out:
+	// asked again just before each, so a stopping server never serves.
+	if main_stopped() {
+		return 0
+	}
 	if err := certificate_start(); err != nil {
 		warn("startup: %v", err)
 		return 1
@@ -126,10 +150,10 @@ func main_serve(ready func()) int {
 		warn("startup: %v", err)
 		return 1
 	}
-	listing_start()
-	if ready != nil {
-		ready()
+	if main_stopped() {
+		return 0
 	}
+	listing_start()
 
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)

@@ -15,9 +15,11 @@ package main
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -45,15 +47,15 @@ func state_test_judge(t *testing.T) state_judge {
 	if err != nil {
 		t.Fatal(err)
 	}
-	owner, err := state_owner()
+	owner, err := state_owner(windows.GetCurrentProcessToken())
 	if err != nil {
 		t.Fatal(err)
 	}
-	accounts := []string{user}
+	accounts := []string{user, owner}
 	if state_test_wine() {
 		accounts = append(accounts, "S-1-1-0")
 	}
-	return state_judgement(state_accounts(accounts), owner)
+	return state_judgement(state_accounts(accounts))
 }
 
 // state_test_open opens path, a directory, as itself, to list, and to open,
@@ -196,12 +198,41 @@ func TestStateSystemPrimitives(t *testing.T) {
 	files := state_system{}
 	dir := t.TempDir()
 	top := state_test_open(t, dir)
-	sub, err := files.make(top, "sub", state_control|state_reading)
+	made, err := files.make(top, "sub", state_control|state_reading|state_delete, "")
 	if err != nil {
 		t.Fatalf("make sub: %v", err)
 	}
+	// Made, or opened with hold, it is held: no other open may ask to delete
+	// or rename it, and it cannot be held while another handle may.
+	if other, err := files.open(top, "sub", state_control|state_delete); !files.held(err) {
+		if err == nil {
+			files.close(other)
+		}
+		t.Errorf("opening what make holds to delete it: %v, want a sharing violation", err)
+	}
+	files.close(made)
+	held, err := files.hold(top, "sub", state_control|state_delete)
+	if err != nil {
+		t.Fatalf("hold sub: %v", err)
+	}
+	if other, err := files.hold(top, "sub", state_control|state_delete); !files.held(err) {
+		if err == nil {
+			files.close(other)
+		}
+		t.Errorf("holding sub twice: %v, want a sharing violation", err)
+	}
+	if other, err := files.open(top, "sub", state_control); err != nil {
+		t.Errorf("opening what is held to read it: %v", err)
+	} else {
+		files.close(other)
+	}
+	files.close(held)
+	sub, err := files.open(top, "sub", state_control|state_reading)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer files.close(sub)
-	if again, err := files.make(top, "sub", state_control); !errors.Is(err, fs.ErrExist) {
+	if again, err := files.make(top, "sub", state_control, ""); !errors.Is(err, fs.ErrExist) {
 		if err == nil {
 			files.close(again)
 		}
@@ -216,7 +247,7 @@ func TestStateSystemPrimitives(t *testing.T) {
 	if _, err := files.open(top, "missing", state_control); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a missing entry: %v, want fs.ErrNotExist", err)
 	}
-	file, err := files.create(top, "file", false)
+	file, err := files.create(top, "file")
 	if err != nil {
 		t.Fatalf("create file: %v", err)
 	}
@@ -226,16 +257,11 @@ func TestStateSystemPrimitives(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if node, err := files.create(top, "file", false); !errors.Is(err, fs.ErrExist) {
+	if node, err := files.create(top, "file"); !errors.Is(err, fs.ErrExist) {
 		if err == nil {
 			files.close(node)
 		}
 		t.Errorf("creating file again: %v, want fs.ErrExist", err)
-	}
-	if node, err := files.create(top, "file", true); err != nil {
-		t.Errorf("opening the file there: %v", err)
-	} else {
-		files.close(node)
 	}
 	state_test_holds(t, filepath.Join(dir, "file"), "content")
 	listed, err := files.list(top, dir)
@@ -290,7 +316,7 @@ func TestStateSystemPrimitives(t *testing.T) {
 			t.Errorf("after the rename %s is there: %v", stray, err)
 		}
 	}
-	blocker, err := files.create(top, "blocker", false)
+	blocker, err := files.create(top, "blocker")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +345,7 @@ func TestStateSystemPrimitives(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	to, err := files.create(top, "copy", false)
+	to, err := files.create(top, "copy")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -346,7 +372,7 @@ func TestStateSystemPrimitives(t *testing.T) {
 	if _, err := os.Lstat(moved); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the deleted file is still there: %v", err)
 	}
-	empty, err := files.make(top, "empty", state_control|state_delete)
+	empty, err := files.make(top, "empty", state_control|state_delete, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,17 +384,155 @@ func TestStateSystemPrimitives(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(dir, "empty")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the deleted directory is still there: %v", err)
 	}
-	// The marker is made, and one there kept.
-	if err := state_keep(files, top, dir); err != nil {
+	// A directory made with the lock's list, marked, and that list put on
+	// alone, passing nothing down.
+	locked, err := files.make(top, "locked", state_locking, state_unfinished(nil, state_beginning))
+	if err != nil {
+		t.Fatalf("make a directory with the lock's list: %v", err)
+	}
+	defer files.close(locked)
+	if err := files.seal(locked, state_descriptor(nil)); err != nil {
+		t.Errorf("seal: %v", err)
+	}
+	if !state_test_wine() {
+		object, err := files.read(locked, filepath.Join(dir, "locked"), true)
+		if err != nil || !state_locked(object, state_parsed(state_descriptor(nil))) {
+			t.Errorf("the sealed directory carries %+v (%v), want the lock's list", object, err)
+		}
+	}
+	// The marker is made, and one there kept, whatever case its name is in.
+	judge := state_test_judge(t)
+	if err := state_keep(files, top, dir, judge); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, state_marker), []byte("kept"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := state_keep(files, top, dir); err != nil {
+	if err := state_keep(files, top, dir, judge); err != nil {
 		t.Errorf("the marker made again: %v", err)
 	}
 	state_test_holds(t, filepath.Join(dir, state_marker), "kept")
+	planted := t.TempDir()
+	if err := os.Mkdir(filepath.Join(planted, ".KEEP"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	keep := filepath.Join(planted, state_marker)
+	want := "refused: " + keep + " is a directory, where the server keeps an empty file of that name"
+	if err := state_keep(files, state_test_open(t, planted), planted, judge); err == nil || err.Error() != want {
+		t.Errorf("a directory named .KEEP: %v, want %q", err, want)
+	}
+}
+
+// TestStateSystemClaimSquatted: the claim's mutex was named in the global
+// namespace after what any account can read of the directory, its volume
+// serial and file id, and any account can make a mutex there: one made
+// first and held kept every start refused as another start's, and one with a
+// list denying SYSTEM let a start go on with no claim. The claim is made in
+// a private namespace bounded by Administrators, which no such mutex
+// reaches; a second claim of the same directory is still refused. Wine does
+// not make private namespaces, so there the second half is skipped.
+func TestStateSystemClaimSquatted(t *testing.T) {
+	dir := t.TempDir()
+	handle, err := state_handle(dir, windows.READ_CONTROL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(handle)
+	reference, err := state_system{}.reference(uintptr(handle), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, done, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(finished)
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		security, _ := windows.SecurityDescriptorFromString("D:(A;;GA;;;WD)")
+		attributes := windows.SecurityAttributes{SecurityDescriptor: security}
+		attributes.Length = uint32(unsafe.Sizeof(attributes))
+		name, _ := windows.UTF16PtrFromString(fmt.Sprintf(`Global\mochi-world-%016x-%x`, reference.serial, reference.number))
+		mutex, err := windows.CreateMutex(&attributes, true, name)
+		if mutex == 0 {
+			t.Errorf("the squatter's mutex: %v", err)
+			close(held)
+			return
+		}
+		close(held)
+		<-done
+		windows.ReleaseMutex(mutex)
+		windows.CloseHandle(mutex)
+	}()
+	<-held
+	release, err := state_system{}.claim(uintptr(handle), dir, state_claiming(nil))
+	namespace, unsupported := state_namespace()
+	if unsupported == nil {
+		state_namespaces.close.Call(namespace, 0)
+	}
+	switch {
+	case errors.Is(err, state_claimed):
+		t.Errorf("a claim while another program holds a mutex of the name a claim once had: %v", err)
+	case unsupported != nil:
+		if release != nil {
+			release()
+		}
+		close(done)
+		<-finished
+		t.Skipf("no private namespace here: %v", unsupported)
+	case err != nil:
+		t.Errorf("a claim: %v", err)
+	default:
+		// A second claim of the same directory, as another start's, is
+		// refused while the first holds it.
+		second := make(chan error)
+		go func() {
+			again, err := state_system{}.claim(uintptr(handle), dir, state_claiming(nil))
+			if again != nil {
+				again()
+			}
+			second <- err
+		}()
+		if err := <-second; !errors.Is(err, state_claimed) {
+			t.Errorf("a second claim: %v, want it refused as claimed", err)
+		}
+		release()
+	}
+	close(done)
+	<-finished
+}
+
+// TestStateSystemReopened: a directory opened only to read its list, as the
+// walks open each one, is opened again from its handle to list it, never by
+// name; and a path to a reserved directory is walked to through handles, its
+// name read from the handle the walk ends on.
+func TestStateSystemReopened(t *testing.T) {
+	files := state_system{}
+	dir := t.TempDir()
+	state_test_lay(t, dir, map[string]string{"listed": ""})
+	handle, err := state_handle(dir, windows.READ_CONTROL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(handle)
+	lister, err := files.reopen(uintptr(handle), dir, state_control|state_reading)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	listed, err := files.list(lister, dir)
+	files.close(lister)
+	if err != nil || len(listed) != 1 || listed[0].name != "listed" {
+		t.Errorf("listed %+v (%v) through the handle opened again", listed, err)
+	}
+	final, followed := state_traced(dir, state_test_judge(t))
+	want, err := state_location(handle, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !followed || !strings.EqualFold(final, want) {
+		t.Errorf("the walk to %s gave %q (%v), want %q", dir, final, followed, want)
+	}
+	if _, followed := state_traced(filepath.Join(dir, "missing"), state_test_judge(t)); followed {
+		t.Error("a walk to a missing directory was followed")
+	}
 }
 
 // TestStateSystemWritable: where Windows cannot ignore the read-only
@@ -407,23 +571,61 @@ func TestStateSystemWritable(t *testing.T) {
 	}
 }
 
-// TestStateSystemReplaces: a first lock's replacement renames each entry at
-// the top level aside and carries it back under its own name as new objects,
-// through handles alone, so what a handle opened before reads and writes is
-// the old object's, never what the server reads or writes later. Contents and
-// times are kept, an entry named only the replacement's suffix is replaced as
-// any other, the marker is left as it is, nothing is left aside, and the tree
-// it leaves is one the tree's judgement passes.
+// state_test_swap replaces dir\world, as a first lock does, with a new
+// directory made beside it as world~new-<unique>, through handles alone
+// (state_swap), or goes on with that one when it is there already.
+func state_test_swap(t *testing.T, dir string, unique string) error {
+	t.Helper()
+	files := state_system{}
+	user, err := state_user()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The lock names this process's account, so a test run without
+	// elevation keeps its own access.
+	accounts := []string{user}
+	parent := state_test_open(t, dir)
+	old, err := files.open(parent, "world", state_locking)
+	if err != nil {
+		t.Fatal(err)
+	}
+	called := "world" + state_successor + unique
+	successor, err := files.open(parent, called, state_locking)
+	if errors.Is(err, fs.ErrNotExist) {
+		if successor, err = files.make(parent, called, state_locking, state_unfinished(accounts, state_beginning)); err == nil {
+			err = state_keep(files, successor, filepath.Join(dir, called), state_test_judge(t))
+		}
+	}
+	if err != nil {
+		files.close(old)
+		t.Fatal(err)
+	}
+	way := state_way{handle: parent, path: dir, name: "world"}
+	top, err := state_swap(files, way, old, successor, called, filepath.Join(dir, "world"), "[world] data", accounts, state_test_judge(t))
+	if err == nil {
+		files.close(top)
+	}
+	return err
+}
+
+// TestStateSystemReplaces: a first lock makes a new directory beside the
+// state directory, carries everything the old one holds into it as new
+// objects, puts it in the old one's place and deletes the old one, through
+// handles alone, so what a handle opened before reads and writes is the old
+// objects', never what the server reads or writes later: the directory's
+// own as much as its files'. Contents and times are kept, the marker is the
+// new directory's own, nothing is left beside it, and the tree it leaves is
+// one the tree's judgement passes.
 func TestStateSystemReplaces(t *testing.T) {
-	dir := t.TempDir()
+	root := t.TempDir()
+	dir := filepath.Join(root, "world")
 	contents := map[string]string{
 		"world.id":                  "id",
 		"mochi-world.log":           "log",
 		`acme\acme_account+key`:     "key",
 		`acme\deep\x`:               "x",
-		state_suffix:                "unrelated",
+		"~replaced":                 "unrelated",
 		"readonly":                  "readonly",
-		state_marker:                "kept",
 		`acme\deep\Größe ü.txt`:     "named",
 		`acme\example.org+rsa.pem`:  "certificate",
 		`acme\deep\deeper\deepest`:  "deepest",
@@ -457,14 +659,20 @@ func TestStateSystemReplaces(t *testing.T) {
 	for path := range contents {
 		identities[path] = state_test_identity(t, filepath.Join(dir, path))
 	}
-	for _, path := range []string{"acme", `acme\deep`, `acme\empty`} {
+	for _, path := range []string{"", "acme", `acme\deep`, `acme\empty`} {
 		identities[path] = state_test_identity(t, filepath.Join(dir, path))
 	}
-	judge := state_test_judge(t)
-	if err := state_replace(state_system{}, state_test_open(t, dir), dir, judge); err != nil {
+	// The old directory's own marker, spelled otherwise, is not carried.
+	if err := os.WriteFile(filepath.Join(dir, ".KEEP"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := state_test_swap(t, root, "replaces"); err != nil {
 		t.Fatalf("replace: %v", err)
 	}
-	if names := state_test_names(t, dir); !slices.Equal(names, []string{state_marker, "acme", "mochi-world.log", "readonly", "world.id", state_suffix}) {
+	if names := state_test_names(t, root); !slices.Equal(names, []string{"world"}) {
+		t.Errorf("after the replacement %s holds %q", root, names)
+	}
+	if names := state_test_names(t, dir); !slices.Equal(names, []string{state_marker, "acme", "mochi-world.log", "readonly", "world.id", "~replaced"}) {
 		t.Errorf("after the replacement %s holds %q", dir, names)
 	}
 	if names := state_test_names(t, filepath.Join(dir, "acme")); !slices.Equal(names, []string{"acme_account+key", "deep", "empty", "example.org+rsa.pem"}) {
@@ -473,12 +681,10 @@ func TestStateSystemReplaces(t *testing.T) {
 	for path, content := range contents {
 		state_test_holds(t, filepath.Join(dir, path), content)
 	}
+	state_test_holds(t, filepath.Join(dir, state_marker), "")
 	for path, before := range identities {
-		now := state_test_identity(t, filepath.Join(dir, path))
-		if path == state_marker && now != before {
-			t.Errorf("the marker was replaced")
-		} else if path != state_marker && now == before {
-			t.Errorf("%s is the object it was before the lock", path)
+		if now := state_test_identity(t, filepath.Join(dir, path)); now == before {
+			t.Errorf("%q is the object it was before the lock", path)
 		}
 	}
 	if status, err := os.Stat(identity); err != nil || !status.ModTime().Equal(old) {
@@ -493,50 +699,74 @@ func TestStateSystemReplaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	state_test_holds(t, identity, "id")
-	if err := state_tree(state_system{}, state_test_open(t, dir), dir, judge); err != nil {
+	if err := state_tree(state_system{}, state_test_open(t, dir), dir, state_test_judge(t)); err != nil {
 		t.Errorf("the replaced tree is refused: %v", err)
-	}
-	// Run again at the next start, it finds nothing left aside.
-	before := state_test_identity(t, identity)
-	if err := state_finish(state_system{}, state_test_open(t, dir), dir, judge); err != nil || state_test_identity(t, identity) != before {
-		t.Errorf("a start with nothing left aside replaced something (%v)", err)
 	}
 }
 
-// TestStateSystemRecovers: a start interrupted part way through the
-// replacement leaves entries aside, under the suffix; the next carries each
-// back under its own name, made where it is missing, copying again a file
-// whose copy was not known to be whole, keeping what was carried already, and
-// leaving an entry named only the suffix where it is.
+// TestStateSystemRecovers: a start interrupted part way through a first lock
+// leaves some entries in the old directory and some in the new one, a file
+// perhaps in both; the next carries the rest, copying again a file whose copy
+// was not known to be whole and keeping what was carried already, then puts
+// the new directory in place and deletes the old one. A start interrupted
+// between the two renames leaves the old one aside, which is cleared and
+// deleted, whatever it holds, as itself.
 func TestStateSystemRecovers(t *testing.T) {
-	dir := t.TempDir()
-	state_test_lay(t, dir, map[string]string{
-		`db` + state_suffix + `\a.txt`:     "a",
-		`db` + state_suffix + `\b.txt`:     "b, whole",
-		`db\b.txt`:                         "b, p",
-		`db\c.txt`:                         "c",
-		"top.txt" + state_suffix:           "top, whole",
-		"top.txt":                          "to",
-		`logs` + state_suffix + `\x.log`:   "log",
-		state_suffix + `\unrelated.txt`:    "unrelated",
-		`deep` + state_suffix + `\a\b\c.d`: "deep",
+	root := t.TempDir()
+	called := "world" + state_successor + "recovers"
+	state_test_lay(t, root, map[string]string{
+		`world\db\a.txt`:              "a",
+		`world\db\b.txt`:              "b, whole",
+		called + `\db\b.txt`:          "b, p",
+		called + `\db\c.txt`:          "c",
+		`world\top.txt`:               "top, whole",
+		called + `\top.txt`:           "to",
+		`world\logs\x.log`:            "log",
+		`world\deep\a\b\c.d`:          "deep",
+		called + `\` + state_marker:   "",
+		called + `\carried\whole.txt`: "whole",
 	})
-	if err := state_finish(state_system{}, state_test_open(t, dir), dir, state_test_judge(t)); err != nil {
+	if err := state_test_swap(t, root, "recovers"); err != nil {
 		t.Fatalf("recover: %v", err)
 	}
+	dir := filepath.Join(root, "world")
 	for path, content := range map[string]string{
-		`db\a.txt`:                      "a",
-		`db\b.txt`:                      "b, whole",
-		`db\c.txt`:                      "c",
-		"top.txt":                       "top, whole",
-		`logs\x.log`:                    "log",
-		state_suffix + `\unrelated.txt`: "unrelated",
-		`deep\a\b\c.d`:                  "deep",
+		`db\a.txt`:          "a",
+		`db\b.txt`:          "b, whole",
+		`db\c.txt`:          "c",
+		"top.txt":           "top, whole",
+		`logs\x.log`:        "log",
+		`deep\a\b\c.d`:      "deep",
+		`carried\whole.txt`: "whole",
 	} {
 		state_test_holds(t, filepath.Join(dir, path), content)
 	}
-	if names := state_test_names(t, dir); !slices.Equal(names, []string{"db", "deep", "logs", "top.txt", state_suffix}) {
+	if names := state_test_names(t, dir); !slices.Equal(names, []string{state_marker, "carried", "db", "deep", "logs", "top.txt"}) {
 		t.Errorf("after recovering %s holds %q", dir, names)
+	}
+	// Interrupted between the renames: the old one aside, holding what
+	// another account put there, and the new one beside it.
+	aside := filepath.Join(root, "world"+state_aside+"earlier")
+	if err := os.Rename(dir, aside); err != nil {
+		t.Fatal(err)
+	}
+	state_test_lay(t, aside, map[string]string{`planted\deep\file`: "planted", "file": "planted"})
+	files := state_system{}
+	parent := state_test_open(t, root)
+	node, err := files.open(parent, filepath.Base(aside), state_locking)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = state_clear(files, node, aside, state_test_judge(t))
+	if err == nil {
+		err = files.remove(node)
+	}
+	files.close(node)
+	if err != nil {
+		t.Errorf("clear the old directory: %v", err)
+	}
+	if names := state_test_names(t, root); len(names) != 0 {
+		t.Errorf("after clearing %s holds %q", root, names)
 	}
 }
 
@@ -544,12 +774,13 @@ func TestStateSystemRecovers(t *testing.T) {
 // as the in-memory tree's state_parsed reads them, so the tests on that tree
 // judge the entries Windows lays down. The unfinished list's marking entry, a
 // denying entry of its own for the NULL SID, comes first, and is found
-// whichever accounts the list names; the lock's own list carries none, and a
-// list carrying it is a first lock.
+// whichever accounts the list names, its mask saying whose it is: a first
+// lock's new directory, a re-lock's, never read as a first lock, or the old
+// directory a first lock replaces; the lock's own list carries none.
 func TestStateSystemMarker(t *testing.T) {
 	account := "S-1-5-21-1004336348-1177238915-682003330-1001"
 	for _, accounts := range [][]string{nil, {account}, {account, "S-1-5-80-1661659987-495270483-775816929-3625283894-1544851028"}} {
-		for _, descriptor := range []string{state_descriptor(accounts), state_unfinished(accounts)} {
+		for _, descriptor := range []string{state_descriptor(accounts), state_unfinished(accounts, state_beginning), state_unfinished(accounts, state_redoing), state_unfinished(accounts, state_discarding)} {
 			got, err := state_system{}.target(descriptor)
 			if err != nil {
 				t.Fatalf("%s: %v", descriptor, err)
@@ -558,12 +789,17 @@ func TestStateSystemMarker(t *testing.T) {
 				t.Errorf("%s reads as %+v, protected %v, want %+v", descriptor, got.entries, got.protected, want.entries)
 			}
 		}
-		unfinished, err := state_system{}.target(state_unfinished(accounts))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !state_marked(unfinished) || len(unfinished.entries) == 0 || unfinished.entries[0] != (state_entry{identity: state_null, mask: 0x001F01FF, kind: 0x01}) || !state_first(unfinished) {
-			t.Errorf("%v: the unfinished list %+v is not marked first, or not a first lock", accounts, unfinished.entries)
+		for mark, c := range map[string]struct {
+			mask  uint32
+			first bool
+		}{state_beginning: {0x001F01FF, true}, state_redoing: {0x00010000, false}, state_discarding: {0x00120116, true}} {
+			unfinished, err := state_system{}.target(state_unfinished(accounts, mark))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(unfinished.entries) == 0 || unfinished.entries[0] != (state_entry{identity: state_null, mask: c.mask, kind: 0x01}) || state_mark(unfinished) != c.mask || state_first(unfinished) != c.first {
+				t.Errorf("%v: the list marked %s, %+v, is not marked first with %#x, or reads as a first lock %v", accounts, mark, unfinished.entries, c.mask, !c.first)
+			}
 		}
 		locked, err := state_system{}.target(state_descriptor(accounts))
 		if err != nil {
@@ -597,7 +833,7 @@ func TestStateSystemJunction(t *testing.T) {
 	if err != nil || object.attributes&ini_reparse == 0 || object.tag != state_junction || object.mounted {
 		t.Errorf("the junction reads as %+v (%v), want a junction that mounts no volume", object, err)
 	}
-	_, _, err = state_walk(state_system{}, filepath.Join(link, "below"), "[world] data", true, true, state_control, state_test_judge(t))
+	_, _, err = state_walk(state_system{}, filepath.Join(link, "below"), "[world] data", true, state_control, state_test_judge(t))
 	want := "refused: " + link + " is a link or a junction; set [world] data in world.conf to the directory it leads to rather than linking to it"
 	if err == nil || err.Error() != want {
 		if state_test_wine() || err == nil || !strings.Contains(err.Error(), " lets ") && !strings.Contains(err.Error(), " is owned by ") {
@@ -608,6 +844,90 @@ func TestStateSystemJunction(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(target, "below")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the walk followed the junction: %v", err)
+	}
+}
+
+// TestStateSystemRelocates: what the server moves out of a state directory
+// is renamed as itself into the place made for it, through the handle of the
+// directory holding it, a junction never followed: what it leads to stays
+// where it was, holding what it held.
+func TestStateSystemRelocates(t *testing.T) {
+	files := state_system{}
+	dir := t.TempDir()
+	target, link := filepath.Join(dir, "target"), filepath.Join(dir, "link")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "kept"), []byte("kept"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "file"), []byte("planted"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// One whose own list grants nothing, as a planted one may: the
+	// directory's rights to delete what it holds and to list it are all a
+	// move asks of it.
+	closed := filepath.Join(dir, "closed")
+	if err := os.WriteFile(closed, []byte("closed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nothing, err := windows.SecurityDescriptorFromString("D:P")
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, _, err := nothing.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetNamedSecurityInfo(closed, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, empty, nil); err != nil {
+		t.Fatal(err)
+	}
+	moved := []string{"file", "closed", "target"}
+	junction := state_test_route(target, link)
+	if junction == nil {
+		moved = []string{"file", "closed", "link"}
+	} else {
+		t.Logf("cannot make a junction here, so a directory is moved instead: %v", junction)
+	}
+	top := state_test_open(t, dir)
+	place, err := files.make(top, "place", state_control|state_reading|state_delete, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each answers what it moved: a file, or a directory, a junction too.
+	for _, name := range moved {
+		attributes, err := files.relocate(top, name, place)
+		if err != nil {
+			t.Errorf("relocate %s: %v", name, err)
+		}
+		if directory := attributes&ini_directory != 0; err == nil && directory != (name != "file" && name != "closed") {
+			t.Errorf("relocate %s answered attributes %#x", name, attributes)
+		}
+	}
+	files.close(place)
+	if data, err := os.ReadFile(filepath.Join(dir, "place", "file")); err != nil || string(data) != "planted" {
+		t.Errorf("the file moved holds %q (%v)", data, err)
+	}
+	for _, name := range moved {
+		if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s is still where it was: %v", name, err)
+		}
+	}
+	if names, err := os.ReadDir(filepath.Join(dir, "place")); err != nil || len(names) != 3 {
+		t.Errorf("the place holds %v (%v), want the three moved and nothing from behind the junction", names, err)
+	}
+	if junction != nil {
+		// A directory moves with all it holds.
+		if data, err := os.ReadFile(filepath.Join(dir, "place", "target", "kept")); err != nil || string(data) != "kept" {
+			t.Errorf("the directory moved holds %q (%v)", data, err)
+		}
+		return
+	}
+	if info, err := os.Lstat(filepath.Join(dir, "place", "link")); err != nil || info.Mode()&fs.ModeIrregular == 0 && info.Mode()&fs.ModeSymlink == 0 {
+		t.Errorf("the junction moved became %v (%v), want the junction itself", info, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(target, "kept")); err != nil || string(data) != "kept" {
+		t.Errorf("what the junction leads to holds %q (%v), want it as it was", data, err)
 	}
 }
 
@@ -644,7 +964,7 @@ func TestStateSystemConfirms(t *testing.T) {
 		t.Errorf("the references are %v, %v and another directory's %v; want the first two the same and the third another", first, again, another)
 	}
 	judge := state_test_judge(t)
-	locked, _, err := state_walk(files, world, "[world] data", false, true, state_control|state_reading, judge)
+	locked, _, err := state_walk(files, world, "[world] data", false, state_control|state_reading, judge)
 	if err != nil {
 		if state_test_wine() || !strings.Contains(err.Error(), " lets ") && !strings.Contains(err.Error(), " is owned by ") {
 			t.Fatalf("walk to %s: %v", world, err)
@@ -675,14 +995,36 @@ func TestStateSystemConfirms(t *testing.T) {
 
 // TestStateSystemOwner: the owner the running token gives what it creates is
 // read from the token as a SID, and is what owns a file this process makes.
+// Once state_appoint has run, a token that state_appointed would give
+// Administrators gives it them: its owner is one the rules trust.
 func TestStateSystemOwner(t *testing.T) {
-	owner, err := state_owner()
+	token := windows.GetCurrentProcessToken()
+	before, err := state_owner(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups, err := state_groups(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state_appoint(); err != nil && state_test_wine() {
+		t.Skipf("wine does not change a token's owner: %v", err)
+	} else if err != nil {
+		t.Errorf("appoint: %v", err)
+	}
+	owner, err := state_owner(token)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := windows.StringToSid(owner); err != nil {
 		t.Fatalf("the owner %q is not a SID: %v", owner, err)
 	}
+	if state_appointed(before, groups) && owner != "S-1-5-32-544" {
+		t.Errorf("the token gave what it creates to %s, and still does: %s", before, owner)
+	} else if !state_appointed(before, groups) && owner != before {
+		t.Errorf("a token that gives what it creates to %s now gives it to %s", before, owner)
+	}
+	t.Logf("the token's owner was %s, and is %s", before, owner)
 	if state_test_wine() {
 		return // wine gives every file its user as owner, whatever the token says
 	}
