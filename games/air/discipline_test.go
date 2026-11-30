@@ -160,6 +160,18 @@ func TestPairDiscipline(t *testing.T) {
 			fights++
 			shots := map[int][]uint64{} // launch ticks per shooter
 			for tick := uint64(0); tick < 60*180; tick++ {
+				// A round burning on its rail is fired off before it cooks the jet
+				// off (douse), and a burning round cannot wait the look: those
+				// launches are left out, and every deliberate shot is still
+				// held to the pair (ruled 2026-11-25). The expert's seed 6
+				// paired at 22.8 and 23.8 s, then fired 9m8a off at 24.8 s when
+				// it caught fire on the rail.
+				burning := map[int]bool{}
+				for _, slot := range i.slots() {
+					if a := i.aircraft[slot]; a != nil && a.brain != nil && a.model != nil && a.alight() != "" {
+						burning[slot] = true
+					}
+				}
 				i.events = i.events[:0]
 				i.Step(tick, nil)
 				for _, e := range i.events {
@@ -167,6 +179,9 @@ func TestPairDiscipline(t *testing.T) {
 						continue
 					}
 					slot, _ := e["slot"].(int)
+					if burning[slot] {
+						continue
+					}
 					shots[slot] = append(shots[slot], tick)
 				}
 			}

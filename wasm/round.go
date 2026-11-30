@@ -22,7 +22,8 @@
 // 0 alive, 1 phase, 2-4 position, 5-7 velocity, 8 estimate range,
 // 9 stale seconds, 10 time, 11 life, 12 fused (against the truth),
 // 13 Mach, 14 closest approach so far, 15-17 where the target stood as the
-// warhead fired (the burst is read against him there; zero unless fused).
+// warhead fired (the burst is read against him there; zero unless fused),
+// 18 burning (1 = the motor still burns: the flame a client draws).
 //
 // round_ladder input words: 0-2 shooter position, 3-5 shooter velocity,
 // 6-8 target position, 9-11 target velocity, 12 still (1 judges the
@@ -53,7 +54,7 @@ var flying [32]*round.Model
 var quiver []float64 // round buffer scratch
 
 func rounds() map[string]any {
-	quiver = make([]float64, 18)
+	quiver = make([]float64, 19)
 	return map[string]any{
 		"round_launch":   guard(round_launch),
 		"round_step":     guard(round_step),
@@ -125,7 +126,7 @@ func round_step(this js.Value, arguments []js.Value) any {
 	}
 	m.Beacon = quiver[16] > 0.5 && truth != nil
 	alive, fired, burst := m.Advance(quiver[1], support, truth)
-	out := quiver[:18]
+	out := quiver[:19]
 	out[0] = 0
 	if alive {
 		out[0] = 1
@@ -150,6 +151,10 @@ func round_step(this js.Value, arguments []js.Value) any {
 	}
 	out[13] = m.Mach()
 	out[14] = m.Least
+	out[18] = 0
+	if m.Fuel > 0 {
+		out[18] = 1
+	}
 	send(out, arguments[1])
 	return nil
 }

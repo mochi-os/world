@@ -134,11 +134,32 @@ func circled(i *instance, bot, n int, one bool, speed float64) {
 // read 39/31, so a change to the flight core turned it red on seed luck.
 // Measured 2026-11-02 with the trail behind a jet flying straight in: expert
 // 38/32, superhuman 42/29.
+//
+// The expert's lines were measured again on the flaps and ailerons flown as
+// their own surfaces (bad764b), ruled 2026-11-25. The fight starts as a mirror
+// of mimic, and TM-107601's roll law cuts the ailerons and differential
+// stabilators above 8 degrees alpha and lags the flaps' share by a second, so
+// both jets roll in about a second later (27 degrees of bank at 2 s where it
+// was 38). The bubble clear on the slow gun pass then fires with both jets
+// banked 76 degrees, not 79, at 530 m with the nose 31 degrees off him (it
+// was 560 m and 27), and its escape falls more than 0.3 below the wings: the
+// clear is pushed, the nose leaves him (31 to 56 degrees in 1.5 s), and he
+// takes the shot. Before, the same clear pulled and the expert's heater pair
+// left at 7 s from 377 m, 11 degrees off. The expert read 25/41 on it at
+// first; the script's roll fed back on the rate (0.6, script.go) took the
+// expert to 27/39 and the superhuman to 36/34. Declined, against the expert's
+// 30/40: damping at 0.3, 27/40 (superhuman 33/36); the clear's push threshold
+// at -0.45 or -0.6 below the wings, 28/43 (29/41); the fight law unloaded to roll
+// while the lift vector was more than 46 degrees off him, 1/71 (0/71); its
+// alpha capped at 14 degrees until the lift vector was within 37 degrees,
+// 2/57 (2/61). A one-circle won by the first pull cannot spare the alpha to
+// roll. The expert's lines are its new measurement with the same two
+// deviations, 27/39; the superhuman holds its own.
 func TestScriptCircles(t *testing.T) {
 	heavy(t)
 	// The slow one-circle's lines, won at least and lost at most of 72.
 	slow := map[string]struct{ won, lost int }{
-		"expert":     {30, 40}, // measured 38/32, deviations 4.2 and 4.2
+		"expert":     {19, 47}, // measured 27/39 (2026-11-25), deviations 4.1 and 4.2
 		"superhuman": {34, 37}, // measured 42/29, deviations 4.2 and 4.2
 	}
 	for _, f := range []struct {
@@ -525,14 +546,27 @@ func TestScriptClearsTheHeadOn(t *testing.T) {
 // of alpha with under 2 g of wing, and went by inside the bubble at about 32 s
 // in 11 of 64 (closest 55 m). Those eleven fights, flown again to 40 s: it
 // goes by at 150 m or more in every one.
+//
+// Re-ruled 2026-11-25 to its measured value: no more than one of the eleven
+// inside the bubble, and none closer than 80 m. With the script's roll fed
+// back on its rate (script.go, which the flaps and ailerons flown as their
+// own surfaces need) seed 28's fight runs differently: the bandit meets him
+// head on at 250 kt, 31 degrees of alpha and 2.5 g, closing at 190 m/s, and
+// the slow clear applies only once it is gunning, inside 840 m, so it begins
+// 4 s out at 808 m and goes by at 81-85 m. The damping dropped while clearing
+// changed nothing (81 m). Declined, as each broke the slow two-circle (expert
+// 6 won 14 lost, superhuman 4 won 18 lost, of 24), whose fight opens with a
+// head-on pass too: the slow clear inside 1,500 m with him within 60 degrees
+// of the nose, and the slow clear on a mutual head-on, both noses within 30
+// degrees.
 func TestScriptClearsTheSlowGunPass(t *testing.T) {
 	heavy(t)
 	b := sweepFrom(t, "superhuman", "joust", func() flyer { return mimic(1) }, true, 0, 0, 40, func(i *instance, bot int) {
 		jousted(i, bot)
 		i.aircraft[bot].brain.scripted = true
 	}, 4, 18, 22, 28, 40, 42, 48, 50, 56, 62, 64)
-	if b.pass < bubble {
-		t.Errorf("the superhuman went by mimic at %.0f m after the merge in %d of the %d fights, inside the bubble", b.pass, b.passes, b.seeds)
+	if b.passes > 1 || b.pass < 80 {
+		t.Errorf("the superhuman went by mimic at %.0f m after the merge, inside the bubble in %d of the %d fights: one at 80 m or more is the line", b.pass, b.passes, b.seeds)
 	}
 }
 

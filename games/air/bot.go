@@ -678,6 +678,8 @@ type brain struct {
 	flanked   float64    // his bearing against my flight path last tick (#251): the sign flip through my 3/9 line IS the overshoot
 	alarmed   bool       // it has seen a store burning on its own rail and is firing it off
 	launched  uint64     // tick of the last missile away (#253): shoot-shoot-look — the quick pair is doctrine, the volley is not
+	volley    int        // AMRAAMs away in the current volley, before the look: reset once all of them have gone pitbull or died
+	reach     float64    // m: the longest maximum rung seen against the present target, its head-on reach
 	paired    int        // rounds already away in the CURRENT pair; the look resets it. Without a count, `paired` below re-armed off every launch and the pair became the whole rack
 	dodge     uint64     // tick the commanded evasion ends; steer overrides the aim out-of-plane until then
 	magazine  int        // rounds remaining, mirrored from the craft each tick: a pilot reads the counter
@@ -709,6 +711,7 @@ type brain struct {
 	cranked   uint64      // tick the BVR overlay last overrode the aim (observability: the seam test asserts it never fires inside the merge)
 	alerted   uint64      // tick an inbound radar round first crossed the Active call; 0 = clear sky
 	guarding  uint64      // number of the round being defended: a new round re-rolls the engagement character
+	fled      uint64      // tick the novice's panic from the round being defended began: it drags only for flinch (hunt.go); 0 none
 	squared   uint64      // tick the beam was last re-squared (the re-square cadence dial)
 	beam      flight.Vec3 // the held beam heading between re-squares: it DRIFTS as the LOS rotates, which is the characterised pilot failure
 	askew     float64     // this engagement's beam error sample, radians (the geometry-tolerance dial)
@@ -3415,7 +3418,28 @@ func (b *brain) compose(m *flight.Model, aim flight.Vec3, want, throttle, reheat
 	}
 	// Pull persists off-plane (the vector still bends toward the aim);
 	// starving it entirely just flies the jet into the sea stick-centred.
-	plane := clamp(0.35+0.65*math.Cos(roll), 0, 1)
+	//
+	// But not above the alpha where the roll law gives the roll away
+	// (2026-11-24): TM-107601's functions 35 and 41 cut the ailerons and the
+	// differential stabilators from 8 degrees alpha to a tenth or a quarter of
+	// their travel by 17-22, so the third of the pull kept off-plane held the
+	// jet where it could not roll - at 150 m/s and 27 degrees alpha a full-stick
+	// roll moved the lift vector 3 degrees in half a second where it had moved
+	// 12, and it moves 35 at 5 degrees. The kept pull fades from 8 degrees alpha to none
+	// at 16, so the jet unloads to where it rolls, rolls, and pulls in the new
+	// plane. Against the drone the expert's pipper sat inside a degree for 19%
+	// of its tracking time where it had for 51%, and it killed 10 of 12 (mean
+	// 81 s) where it had killed 11 (64 s); unloading, 33%, and 12 (66 s).
+	//
+	// Only above corner, where the jet is g-limited and has the speed to spare
+	// a pull (2026-11-25). Below it the alpha is all the turn there is, and
+	// unloading to roll gave the fight away: over 48 flounder fights the
+	// superhuman's kills fell from 43 to 37, and the intermediate overran the
+	// floater at 100 m and took his rounds. The unload comes in across the same
+	// 0.9-1.15 of corner as the rolling-reduction compensation below.
+	fast := clamp((equivalent(m)-0.9*corner(m))/math.Max(0.25*corner(m), 1), 0, 1)
+	keep := 0.35 * (1 - fast*(1-clamp((16-m.Alpha()*180/math.Pi)/8, 0, 1)))
+	plane := clamp(keep+(1-keep)*math.Cos(roll), 0, 1)
 	if math.Abs(roll) > 2.2 {
 		plane = math.Min(plane, 0.1) // roll first when nearly inverted to the solution
 	}

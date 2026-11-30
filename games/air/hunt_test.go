@@ -57,6 +57,100 @@ func TestHuntSilence(t *testing.T) {
 	}
 }
 
+// TestNoviceFiresPairs: the novice fires its AMRAAMs a pair at a time and
+// looks before the next - two rounds, then nothing until both have gone
+// pitbull or died - so the opening exchange leaves it rounds for the rest of
+// the fight. A launch never leaves it with three rounds short of pitbull, and
+// it does not support the pair: once both are away its lock goes, and the
+// rounds fly on to their last estimate. It knows only the long shot: every
+// launch comes from at least three quarters of its head-on reach.
+func TestNoviceFiresPairs(t *testing.T) {
+	made, err := (&Air{}).Create(game.Session{Identifier: "novicepairs", Game: "air", Mode: "joust",
+		Seed: 5,
+		Parameters: map[string]any{"missiles": true, "start": "bvr",
+			"bots": map[string]any{"novice": 2.0}}}) // two novices: each lives long enough to want a second pair
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := made.(*instance)
+	defer i.Close()
+	slot := -1
+	for _, s := range i.slots() {
+		if a := i.aircraft[s]; a != nil && a.bot && a.brain.skill.library <= 1 {
+			slot = s
+		}
+	}
+	if slot < 0 {
+		t.Fatal("no novice in the joust")
+	}
+	novice := i.aircraft[slot]
+	pending := func() int {
+		n := 0
+		for _, m := range i.flying {
+			if m.radar != nil && m.shooter == slot && m.radar.Phase < round.Pitbull {
+				n++
+			}
+		}
+		return n
+	}
+	first, opened := 0, false    // rounds in the opening volley; whether one of them has gone pitbull
+	var paired uint64            // tick the opening pair's second round left
+	supported, midcourse := 0, 0 // ticks after the pair, with a round of it in midcourse, that the novice held its lock / all of them
+	for tick := uint64(0); tick < 60*240 && novice.alive; tick++ {
+		i.events = i.events[:0]
+		i.Step(tick, nil)
+		for _, e := range i.events {
+			if e["kind"] != "fox3" || e["slot"] != slot {
+				continue
+			}
+			if target, ok := e["target"].(int); ok && i.aircraft[target] != nil && i.aircraft[target].model != nil {
+				span, reach := i.span(novice.model, i.aircraft[target].model), novice.brain.reach
+				if span < 0.75*reach-50 {
+					t.Errorf("a launch at %.1f s from %.0f m, %.0f%% of the %.0f m maximum: the novice takes only the long shot", float64(tick)/60, span, 100*span/reach, reach)
+				}
+			}
+			if n := pending(); n > 2 {
+				t.Fatalf("a launch at %.1f s left %d of the novice's rounds short of pitbull: a volley is a pair", float64(tick)/60, n)
+			}
+			if !opened {
+				first++
+				if first == 2 {
+					paired = tick
+				}
+			}
+		}
+		if paired > 0 && tick > paired+30 && !opened {
+			for _, m := range i.flying {
+				if m.radar != nil && m.shooter == slot && m.radar.Phase < round.Active {
+					midcourse++
+					if novice.emitter == 2 && novice.lock == m.target {
+						supported++
+					}
+					break
+				}
+			}
+		}
+		if first > 0 && !opened && pending() < first {
+			opened = true
+			if first != 2 {
+				t.Errorf("the opening volley was %d rounds, want a pair", first)
+			}
+			if novice.amraams < 4 {
+				t.Errorf("the novice holds %d AMRAAMs as its pair goes active, want the four the pair left", novice.amraams)
+			}
+		}
+	}
+	if !opened {
+		t.Fatalf("the novice's opening volley (%d rounds) never went active", first)
+	}
+	if midcourse == 0 {
+		t.Fatal("the novice's pair was never seen in midcourse after its launch")
+	}
+	if supported > 0 {
+		t.Errorf("the novice held its lock %d of %d ticks with its pair in midcourse: it does not support its shots", supported, midcourse)
+	}
+}
+
 // TestHuntBvrJoust flies the BVR joust bot-versus-bot and asserts the chain:
 // acquisition beyond canopy range, emission discipline per tier, a DLZ-judged
 // shot through fox3(), and the round flying with datalink attached.
@@ -634,20 +728,92 @@ func TestRadarJammer(t *testing.T) {
 	}
 }
 
+// TestJammerHolds: a jammer at XMIT radiates while a lock holds its jet and for
+// jam_hold after, then falls quiet; unarmed it never radiates, and a fresh
+// life forgets the last one's paint.
+func TestJammerHolds(t *testing.T) {
+	i, a, c, slot := radar_pair(t)
+	c.latest.Jammer = true
+	a.emitter, a.lock = 2, slot
+	i.radiating(100)
+	if !c.loud {
+		t.Fatal("an armed jammer under a lock is quiet")
+	}
+	a.emitter, a.lock = 1, -1
+	for tick := uint64(101); tick <= 100+jam_hold; tick++ {
+		if i.radiating(tick); !c.loud {
+			t.Fatalf("the jammer fell quiet %.2f s after the lock dropped, inside its %d s hold", float64(tick-100)/60, jam_hold/60)
+		}
+	}
+	if i.radiating(101 + jam_hold); c.loud {
+		t.Fatalf("the jammer radiated past its %d s hold", jam_hold/60)
+	}
+	c.latest.Jammer = false
+	a.emitter, a.lock = 2, slot
+	if i.radiating(200); c.loud {
+		t.Fatal("a jammer at REC radiated")
+	}
+	c.arm()
+	c.latest.Jammer = true
+	a.emitter, a.lock = 1, -1
+	if i.radiating(201); c.loud {
+		t.Fatal("a fresh life radiated on the last life's paint")
+	}
+}
+
+// TestJammerKeepsTheLockDown: a radar starved by a jammer outside burnthrough
+// cannot take its lock straight back once the memory drops it. The jammer
+// holds on past the drop, so the lock comes back only once it falls quiet,
+// and is starved again within the memory: the bot holds it for about a third
+// of the time, where it once dropped it for a single tick in every four
+// seconds.
+func TestJammerKeepsTheLockDown(t *testing.T) {
+	i, a, c, slot := radar_pair(t)
+	b := a.brain
+	b.target = slot
+	c.latest.Jammer = true
+	span := 30000.0
+	park(c, flight.Vec3{X: span, Y: 3000}, flight.Vec3{X: -250})
+	b.known[slot] = &track{when: 0, position: c.model.State.Position, velocity: c.model.State.Velocity}
+	held, drops, total := 0, 0, 0
+	for tick := uint64(1); tick <= 36*60; tick++ {
+		park(c, flight.Vec3{X: span, Y: 3000}, flight.Vec3{X: -250}) // held at the range under test
+		was := a.emitter == 2 && a.lock == slot
+		i.radiating(tick)
+		i.hunt(0, a, tick)
+		now := a.emitter == 2 && a.lock == slot
+		if now {
+			held++
+		}
+		if was && !now {
+			drops++
+		}
+		total++
+	}
+	share := float64(held) / float64(total)
+	cycle := float64(radar_memory) / float64(radar_memory+jam_hold)
+	if share > cycle+0.05 {
+		t.Errorf("the jammed bot held its lock %.0f%% of 36 s, want about %.0f%%: the jammer is not keeping it down", 100*share, 100*cycle)
+	}
+	if drops < 2 {
+		t.Errorf("the lock dropped %d times in 36 s: want the cycle of memory and hold, at least twice", drops)
+	}
+}
+
 // TestRadarHold: a lock acquires inside the detection range and, once held,
 // holds out to radar_hold of it; the cone and the notch gate both.
 func TestRadarHold(t *testing.T) {
 	i, a, c, _ := radar_pair(t)
-	park(c, flight.Vec3{X: 48 * 1852, Y: 3000}, flight.Vec3{X: -250}) // past the 44 nm nose-on detection, inside 1.15 of it
+	park(c, flight.Vec3{X: 58 * 1852, Y: 3000}, flight.Vec3{X: -250}) // past the 54.5 nm nose-on detection edge, inside 1.15 of it
 	if i.trackable(a, c, false, 1) {
-		t.Error("a lock acquired at 48 nm, past the 44 nm detection range")
+		t.Error("a lock acquired at 58 nm, past the 54.5 nm detection edge")
 	}
 	if !i.trackable(a, c, true, 1) {
-		t.Error("a held lock dropped at 48 nm, inside 1.15 of the detection range")
+		t.Error("a held lock dropped at 58 nm, inside 1.15 of the detection edge")
 	}
-	park(c, flight.Vec3{X: 52 * 1852, Y: 3000}, flight.Vec3{X: -250})
+	park(c, flight.Vec3{X: 64 * 1852, Y: 3000}, flight.Vec3{X: -250})
 	if i.trackable(a, c, true, 1) {
-		t.Error("a held lock survived at 52 nm, past 1.15 of the detection range")
+		t.Error("a held lock survived at 64 nm, past 1.15 of the detection edge")
 	}
 	park(c, flight.Vec3{X: -20000, Y: 3000}, flight.Vec3{X: 250}) // behind the radar
 	if i.trackable(a, c, false, 1) {
@@ -748,6 +914,65 @@ func TestDefendPassed(t *testing.T) {
 	}
 	if defends(flight.Vec3{X: 3000, Y: 3000}, flight.Vec3{X: 900}) {
 		t.Error("defending against an active round that has gone by and is flying away")
+	}
+}
+
+// TestDefendFlinch: the novice turns tail from a radar round only for its
+// panic, then gives the flight path back for the rest of that round's flight;
+// a fresh round starts a fresh panic. A higher tier whose engagement lapses
+// into the drag holds it while the round closes.
+func TestDefendFlinch(t *testing.T) {
+	i, novice, machine, _ := radar_pair(t)
+	seat := func(c *craft) int {
+		for _, s := range i.slots() {
+			if i.aircraft[s] == c {
+				return s
+			}
+		}
+		t.Fatal("no slot")
+		return -1
+	}
+	self, other := seat(novice), seat(machine)
+	inbound := func(number uint64, target int) {
+		r := round.New(flight.Vec3{X: -12000, Y: 3000}, flight.Vec3{X: 900}, nil, flight.Environment{Frame: scene, Chart: scene}, 0)
+		r.Phase = round.Active
+		i.flying = []*missile{{radar: r, shooter: other, target: target, position: r.Position, velocity: r.Velocity, life: 60, number: number}}
+	}
+	novice.model.State.Position, novice.model.State.Velocity, novice.model.State.Attitude = flight.Vec3{Y: 3000}, flight.Vec3{X: 250}, flight.Quat{W: 1}
+	park(machine, flight.Vec3{X: -60000, Y: 3000}, flight.Vec3{X: 250})
+	novice.brain.alerted = 1
+	inbound(1, self)
+	if !i.defend(self, novice, 600) || novice.brain.mode != "drag" {
+		t.Fatalf("the novice did not turn tail on the warning (mode %q)", novice.brain.mode)
+	}
+	if !i.defend(self, novice, 600+flinch-1) {
+		t.Fatalf("the novice gave up the drag inside its %d s panic", flinch/60)
+	}
+	if i.defend(self, novice, 600+flinch) {
+		t.Fatalf("the novice still ran from the round after its %d s panic", flinch/60)
+	}
+	if i.defend(self, novice, 600+3*flinch) {
+		t.Fatal("the same round took the flight path back after the panic")
+	}
+	inbound(2, self)
+	if !i.defend(self, novice, 600+3*flinch+1) {
+		t.Fatal("a fresh round raised no fresh panic")
+	}
+
+	// The machine, on an engagement its seeded lapse reverts to the drag.
+	number := uint64(1)
+	for chance(i.environment.Seed, other, number, 1) >= poising(machine.brain.skill.library).lapse {
+		number++
+	}
+	machine.model.State.Position, machine.model.State.Velocity, machine.model.State.Attitude = flight.Vec3{Y: 3000}, flight.Vec3{X: 250}, flight.Quat{W: 1}
+	park(novice, flight.Vec3{X: -60000, Y: 3000}, flight.Vec3{X: 250})
+	machine.brain.alerted = 1
+	inbound(number, other)
+	if !i.defend(other, machine, 600) || machine.brain.mode != "drag" {
+		t.Fatalf("the lapsed engagement flew %q, want the drag", machine.brain.mode)
+	}
+	if !i.defend(other, machine, 600+2*flinch) {
+		t.Error("a lapsed drag above the novice gave up while the round still closed: only the novice flinches")
 	}
 }
 

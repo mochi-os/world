@@ -21,20 +21,31 @@ import (
 
 // press is the per-level BVR employment character. Depth positions the shot
 // between the no-escape rung (0) and the maximum rung (1). Look is the
-// shoot-look-shoot spacing in ticks. Withhold holds SEARCH and denies the STT
-// until commit range; it never means radiating nothing.
+// shoot-look-shoot spacing in ticks. Salvo is how many rounds go before the
+// look: the novice's pair, a single round for the disciplined tiers. Support
+// keeps the STT on the target while a volley is in midcourse; the novice lets
+// it go once its pair is away, and its rounds fly on to their last estimate.
+// Outer is the fraction of the longest maximum rung it has seen against this
+// target (its head-on reach) inside which the tier no longer shoots: the
+// novice knows only the long shot, and once the fight closes past it keeps its
+// AMRAAMs. The present rung is no yardstick, as it shrinks with the target's
+// aspect and a drag would make every close shot a long one. Withhold holds SEARCH and denies the STT until commit
+// range; it never means radiating nothing.
 type press struct {
 	depth    float64
 	look     uint64
+	salvo    int
+	support  bool
+	outer    float64
 	withhold bool
 }
 
 func pressing(library int) press {
 	switch {
 	case library <= 1:
-		return press{depth: 1.0, look: 120, withhold: false}
+		return press{depth: 1.0, look: 120, salvo: 2, support: false, outer: 0.75, withhold: false}
 	case library == 2:
-		return press{depth: 0.7, look: 180, withhold: false}
+		return press{depth: 0.7, look: 180, salvo: 1, support: true, withhold: false}
 	default:
 		// The expert and the machine share this rung, and the sharing is the
 		// point. The machine used to withhold to 0.15 on its own branch, on
@@ -51,7 +62,7 @@ func pressing(library int) press {
 		// exactly this struct and has now been deleted along with the flag it
 		// switched on: the top two tiers differ by their human dials, not by
 		// their doctrine.
-		return press{depth: 0.35, look: 180, withhold: true}
+		return press{depth: 0.35, look: 180, salvo: 1, support: true, withhold: true}
 	}
 }
 
@@ -413,13 +424,23 @@ func (i *instance) hunt(slot int, a *craft, tick uint64) {
 
 	d := pressing(b.skill.library)
 	committed := span <= b.zone.Max*radar_commit
-	if trackable && (committed || !d.withhold) {
+	unsupported := false // a tier that does not support its shots, its volley away and still in midcourse
+	if !d.support && b.volley >= d.salvo {
+		for _, m := range i.flying {
+			if m.radar != nil && m.shooter == slot && m.target == target && m.radar.Phase < round.Active {
+				unsupported = true
+				break
+			}
+		}
+	}
+	if trackable && (committed || !d.withhold) && !unsupported {
 		a.emitter, a.lock = 2, target
 	} else {
-		// Search: the target is in the notch, outside the cone, or the
+		// Search: the target is in the notch, outside the cone, the
 		// disciplined tiers are denying the hard-lock warning until
-		// commit. Losing a track mid-support is fly_radar's business —
-		// the round coasts on memory and goes active on schedule.
+		// commit, or the novice has let its volley go unsupported. Losing a
+		// track mid-support is fly_radar's business - the round coasts on
+		// memory and goes active on schedule.
 		a.emitter, a.lock = 1, -1
 	}
 
@@ -428,8 +449,9 @@ func (i *instance) hunt(slot int, a *craft, tick uint64) {
 	// Everything else — fratricide, capacity, the lock's validity — is
 	// fox3()'s to judge, the same as a human squeeze.
 	if b.futiled != target {
-		b.futiled, b.futile = target, 0
+		b.futiled, b.futile, b.reach = target, 0, 0
 	}
+	b.reach = math.Max(b.reach, b.zone.Max)
 	spaced := a.release > float64(d.look)/60 && (b.launched == 0 || tick-b.launched > 60)
 	if b.skill.library >= 3 && b.futile >= 2 && span > radar_seam {
 		// The LEARN half of the look: two rounds have already died against this
@@ -437,16 +459,23 @@ func (i *instance) hunt(slot int, a *craft, tick uint64) {
 		// rack for the merge instead of feeding the same defence.
 		spaced = false
 	}
-	if b.skill.library >= 2 {
-		// Shoot-LOOK-shoot: the disciplined tiers watch a round to its pitbull before
-		// committing the next, or every tier ripples its rack in the opening
-		// exchange. The novice keeps the ripple.
-		for _, m := range i.flying {
-			if m.radar != nil && m.shooter == slot && m.radar.Phase < round.Pitbull {
-				spaced = false
-				break
-			}
+	// The LOOK of shoot-look-shoot: a volley of the tier's salvo, then nothing
+	// more until every round of it has gone pitbull or died. The disciplined
+	// tiers watch one round home before committing the next; the novice fires
+	// a pair, the pilot's habit that wastes rounds without emptying the rack in
+	// the opening exchange.
+	pending := false
+	for _, m := range i.flying {
+		if m.radar != nil && m.shooter == slot && m.radar.Phase < round.Pitbull {
+			pending = true
+			break
 		}
+	}
+	if !pending {
+		b.volley = 0
+	}
+	if b.volley >= d.salvo {
+		spaced = false
 	}
 	if a.amraams > 0 && a.emitter == 2 && a.lock == target && i.free() && spaced {
 		want := b.zone.Escape + d.depth*math.Max(b.zone.Max-b.zone.Escape, 0)
@@ -483,13 +512,14 @@ func (i *instance) hunt(slot int, a *craft, tick uint64) {
 				want = 0 // behind the wing there is no shot at all
 			}
 		}
-		if span <= want && span >= b.zone.Minimum && i.fox3(slot, a, false) {
+		if span <= want && span >= b.zone.Minimum && span >= d.outer*b.reach && i.fox3(slot, a, false) {
 			if !i.cheat.ammunition {
 				a.amraams--
 				a.model.Stores(a.attach())
 			}
 			a.release = 0
 			b.supported = tick
+			b.volley++
 		}
 	}
 
@@ -537,7 +567,8 @@ func (i *instance) hunt(slot int, a *craft, tick uint64) {
 
 // poise is the per-level defensive execution character. The syllabus is
 // knowledge-uniform from the intermediate up - beam, dispense, re-square - and only
-// execution separates the levels. The novice never beams.
+// execution separates the levels. The novice never beams, and drags only in a
+// short panic (flinch).
 type poise struct {
 	tolerance float64 // beam error bound, radians: sampled once per engagement
 	cadence   uint64  // ticks between re-squares; the beam drifts in between
@@ -558,6 +589,10 @@ func poising(library int) poise {
 		return poise{} // the novice never beams; the zero value is unused
 	}
 }
+
+// flinch is how long the novice turns tail from a radar round once it has
+// noticed the warning, ticks: its panic.
+const flinch = 6 * 60
 
 // chance is a deterministic per-engagement roll, seeded like the flare
 // rolls: same instance, slot, round and salt — same outcome, every replay.
@@ -590,7 +625,7 @@ func (i *instance) defend(slot int, a *craft, tick uint64) bool {
 		}
 	}
 	if threat == nil {
-		b.alerted, b.guarding = 0, 0
+		b.alerted, b.guarding, b.fled = 0, 0, 0
 		return false
 	}
 	if b.alerted == 0 {
@@ -624,14 +659,26 @@ func (i *instance) defend(slot int, a *craft, tick uint64) bool {
 		p := poising(b.skill.library)
 		b.lapse = chance(i.environment.Seed, slot, threat.number, 1) < p.lapse
 		b.askew = (chance(i.environment.Seed, slot, threat.number, 2)*2 - 1) * p.tolerance
-		b.squared = 0
+		b.squared, b.fled = 0, 0
 	}
 
 	line, _ := i.bearing(a.model.State.Position, threat.position)
 	if b.skill.library <= 1 || b.lapse {
-		// The drag: turn tail and run, dispensing in panic. Against a
-		// radar round this is the losing defence — the stern chase stays
-		// marginal only by the round's own physics.
+		// The drag: turn tail and run, dispensing in panic. Against a long
+		// shot it is the strongest defence there is: held while the round
+		// closed at all, it ran the novice 25-40 s from every long shot
+		// the pilot took, a third of each fight a tail chase. The novice
+		// holds it only for its panic, then turns back to the fight for
+		// the rest of this round's flight, whether or not the round still
+		// comes.
+		if b.skill.library <= 1 {
+			if b.fled == 0 {
+				b.fled = tick
+			}
+			if tick-b.fled >= flinch {
+				return false
+			}
+		}
 		b.aim = level(line.Scale(-1))
 		b.g = clamp(b.skill.pull*0.9, 2, 7.5)
 		b.throttle, b.reheat = 1, 1
@@ -682,7 +729,9 @@ func (i *instance) defend(slot int, a *craft, tick uint64) bool {
 	// steers a round whose seeker is on. Arming it only while a hostile STT
 	// held the jet and no seeker was up measured 19-26, no better than never:
 	// the shooter's lock starves and drops, the jammer falls quiet with
-	// nothing painting it, and a bot locks again on the next tick. Given to the
+	// nothing painting it, and a bot locks again on the next tick - measured
+	// before the jammer held on for jam_hold after the last paint, which now
+	// keeps a starved lock down. Given to the
 	// expert (2026-09-08), it took the symmetric BVR seam from 3 of 4 seeds
 	// merging or resolving to 1 of 4, while a bot's radar ignored jamming.
 	return true

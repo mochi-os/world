@@ -356,6 +356,7 @@ type fray struct {
 	launches, outside  int      // the bandit's AMRAAMs, and those beyond its zone or inside its minimum
 	support, midcourse int      // ticks a bandit round in midcourse at the stand-in had the bandit's STT, of all such ticks
 	hot                int      // ticks the bandit flew at the stand-in with the stand-in's round in the air and no defence
+	dragged            int      // ticks the bandit flew its drag, tail to a round
 	weapon             string   // what decided it: the last hit inside the minute before, "amraam", "heater" or "gun", or "other" with none
 	ends               [2][]end // how each side's AMRAAMs ended: the stand-in's, the bandit's
 }
@@ -433,6 +434,7 @@ func joust(t *testing.T, level string, seed uint64, pilot *lancer, seconds int, 
 		data, mode, lock := pilot.fly(i, 0, bandit, tick)
 		i.Radar(0, mode, lock) // the report a client sends
 		before := append([]*missile{}, i.flying...)
+		standing := map[*craft]bool{me: !felled(me), him: !felled(him)} // a fallen jet's damage clock stops: it reads as hit on every later step
 		i.Step(tick, map[int][]game.Input{0: {{Data: data}}})
 		if !felled(me) && !felled(him) {
 			f.seconds = float64(tick+1) / 60 // to the first kill: the fight, not the wait on what the fallen jet left flying
@@ -448,7 +450,7 @@ func joust(t *testing.T, level string, seed uint64, pilot *lancer, seconds int, 
 			f.ends[side] = append(f.ends[side], end{m.radar.Phase, m.radar.Least})
 		}
 		for _, c := range []*craft{me, him} {
-			if c.condition.Damager >= 0 && c.condition.Damaged < 1.5/60 { // hit this step: the clock restarts at a hit
+			if standing[c] && c.condition.Damager >= 0 && c.condition.Damaged < 1.5/60 { // hit this step: the clock restarts at a hit
 				hit[c] = struck{weapon(before, i.flying, c.player.Slot), tick}
 			}
 		}
@@ -507,6 +509,9 @@ func joust(t *testing.T, level string, seed uint64, pilot *lancer, seconds int, 
 			him.brain.mode != "notch" && him.brain.mode != "drag"
 		if hot {
 			f.hot++
+		}
+		if him.brain.mode == "drag" {
+			f.dragged++
 		}
 		if trace && tick%120 == 0 {
 			flags := ""
@@ -660,7 +665,7 @@ func TestLancerProbe(t *testing.T) {
 	}
 	arms := lances(t, chosen(tiers, os.Getenv("AIR_LANCE_TIERS")), chosen(names, os.Getenv("AIR_LANCE_VARIANTS")), seeds, seconds, traced)
 	for _, r := range arms {
-		won, lost, traded, none, merged, full, fullHis, launches, outside, support, midcourse, hot, close := 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+		won, lost, traded, none, merged, full, fullHis, launches, outside, support, midcourse, hot, close, dragged := 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 		by := map[string]map[string]int{"won": {}, "lost": {}}
 		spent, spentHis, carried, carriedHis, length, closest := 0, 0, 0, 0, 0.0, math.Inf(1)
 		for _, f := range r.frays {
@@ -698,6 +703,7 @@ func TestLancerProbe(t *testing.T) {
 			support += f.support
 			midcourse += f.midcourse
 			hot += f.hot
+			dragged += f.dragged
 			length += f.seconds
 			closest = math.Min(closest, f.closest)
 		}
@@ -712,10 +718,10 @@ func TestLancerProbe(t *testing.T) {
 		if midcourse > 0 {
 			share = 100 * float64(support) / float64(midcourse)
 		}
-		fmt.Printf("lance %-12s v %-9s won %2d lost %2d traded %d none %d | %3.0f s | AMRAAMs %.1f of %.0f v %.1f of %.0f | merged %2d, full %d v %d | bandit outside %d of %d, support %3.0f%%, hot %4.0f s | closest %4.0f m, inside 150 m %d\n",
+		fmt.Printf("lance %-12s v %-9s won %2d lost %2d traded %d none %d | %3.0f s | AMRAAMs %.1f of %.0f v %.1f of %.0f | merged %2d, full %d v %d | bandit outside %d of %d, support %3.0f%%, hot %4.0f s, drag %3.0f s a fight | closest %4.0f m, inside 150 m %d\n",
 			r.tier, r.variant, won, lost, traded, none, length/n,
 			float64(spent)/n, float64(carried)/n, float64(spentHis)/n, float64(carriedHis)/n,
-			merged, full, fullHis, outside, launches, share, float64(hot)/60, closest, close)
+			merged, full, fullHis, outside, launches, share, float64(hot)/60, float64(dragged)/60/n, closest, close)
 		fmt.Printf("         won by AMRAAM %d, heater %d, gun %d, other %d | lost to AMRAAM %d, heater %d, gun %d, other %d\n",
 			by["won"]["amraam"], by["won"]["heater"], by["won"]["gun"], by["won"]["other"],
 			by["lost"]["amraam"], by["lost"]["heater"], by["lost"]["gun"], by["lost"]["other"])

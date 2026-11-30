@@ -445,9 +445,23 @@ func (i *instance) drive(slot int, a *craft, tick uint64) flight.Inputs {
 			lift = lift.Add(sky.Normalize().Scale(1 - w))
 		}
 	}
+	// The roll rate the jet carries is fed back (2026-11-24): proportional on
+	// the angle alone, the roll overran the lift vector it was asked for once
+	// the roll law shared the command with flaps that lag it by a second and cut
+	// the ailerons and differential stabilators above 8 degrees alpha
+	// (TM-107601 functions 35 and 41). A bank step at 350 kt and 14-17 degrees
+	// alpha overshot by 23-25% where it had overshot by 7%, and on the gun
+	// behind a jet flying straight the pull sized by the angle then went into
+	// the wrong plane: the bandit barrel-rolled round the solution for 80 s
+	// where it had settled in 12, and TestScriptKillsTheDuck's duck at 220 m/s,
+	// seed 5, lived the four minutes. Fed back at 0.6 of the rate the step
+	// overshoots by 9%, the duck dies at 104.7 s and every one of the 24 is
+	// killed; the slow one-circle reads 27/39 for the expert and 36/34 for the
+	// superhuman, against 27/40 and 33/36 at 0.3, and the expert's 25/41
+	// without it.
 	if lift.Length() > 1e-6 {
 		lift = lift.Normalize()
-		roll = clamp(math.Atan2(lift.Dot(right), lift.Dot(up))*2.5, -1, 1)
+		roll = clamp(math.Atan2(lift.Dot(right), lift.Dot(up))*2.5-0.6*me.Omega.X, -1, 1)
 	}
 	limit := clamp((equivalent-tuned(60))/tuned(90), 0.15, 1)
 	goal := clamp(angle/180*math.Pi*3, 0, 1) * b.skill.alpha

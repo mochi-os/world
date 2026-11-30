@@ -449,7 +449,8 @@ type craft struct {
 	cloud      flight.Vec3 // where the last chaff bloomed (#29): the mixed program drops chaff with every flare
 	clouded    float64     // sim seconds since that bloom (large when none)
 	chaff      int         // chaff cartridges left this life (#43): its own magazine, so a flare programme no longer rations the radar defence and vice versa
-	loud       bool        // the jammer is RADIATING this tick (#31): armed (latest.Jammer) and painted by a threat
+	loud       bool        // the jammer is RADIATING this tick (#31): armed (latest.Jammer) and painted by a threat, or within jam_hold of the last paint
+	painted    uint64      // the tick after a threat last painted this craft - a lock on it, or an active radar round hunting it; 0 never
 	team       string      // "red"/"blue" in the teams mode, "" otherwise
 	kills      int
 	deaths     int
@@ -555,6 +556,7 @@ func (a *craft) arm() {
 	}
 	a.ammunition = rounds
 	a.spent = 0 // a fresh life, a fresh expenditure record
+	a.painted = 0
 	a.charge = 0
 	// The magazine is the granted loadout's round count in the SMS firing
 	// order (#17). A fighting bot's brain counts its own heaters, b.missiles,
@@ -593,6 +595,15 @@ type missile struct {
 	rejected int          // flares this round has already seen through: a seeker holding a target it has resolved four times is not a fresh coin flip
 	called   bool         // a teammate has called this launch to its victim (#146): one call per round, ever
 	radar    *round.Model // AIM-120 (#27 phase 2c): the shared core flies it; nil for the 9M, which keeps the model above
+}
+
+// burning reports whether a round's motor still burns: the AIM-120's
+// propellant, the 9M's boost.
+func (m *missile) burning() bool {
+	if m.radar != nil {
+		return m.radar.Fuel > 0
+	}
+	return m.burn > 0
 }
 
 // wreck is a pilot-dead or ejected airframe that keeps flying until it hits
@@ -1330,36 +1341,7 @@ func (i *instance) Step(tick uint64, inputs map[int][]game.Input) {
 		return // waiting room: no physics until the opponent arrives (the lone jet hangs frozen at the ring; Join starts the match and merges both fresh)
 	}
 	i.minds(tick)
-	// Jammer radiation truth (#31): armed AND painted — a hostile STT
-	// holding this craft, or an active radar round hunting it. The armed
-	// state is the pilot's standing decision; whether it radiates right now
-	// follows the threat picture, so forgetting it armed is a carried risk
-	// rather than a constant beacon.
-	for slot, a := range i.aircraft {
-		a.loud = false
-		if !a.alive || !a.latest.Jammer {
-			// Bots pass through the same truth (settled 2026-08-13: same
-			// equipment, same trade-offs) — their latest.Jammer stays false
-			// until the brain arms it, so today this line changes nothing,
-			// and when the top tier learns the emission trade its radiation
-			// will cost it exactly what a human's costs.
-			continue
-		}
-		for other, b := range i.aircraft {
-			if other != slot && b.alive && b.emitter == 2 && b.lock == slot {
-				a.loud = true
-				break
-			}
-		}
-		if !a.loud {
-			for _, m := range i.flying {
-				if m.radar != nil && m.target == slot && m.radar.Phase >= round.Active {
-					a.loud = true
-					break
-				}
-			}
-		}
-	}
+	i.radiating(tick)
 	// Every flying jet lays its wake on the session's clock before any of them
 	// steps, so each meets the others' as they stood at the start of the tick.
 	clock := float64(tick) / 60
@@ -2870,6 +2852,46 @@ func reported(data map[string]any) (status, bool) {
 	return next, true
 }
 
+// jam_hold is how long a jammer at XMIT keeps radiating after the last threat
+// painted its jet, ticks: as long as the RWR keeps a contact it has stopped
+// hearing (rwr.ts AGE), and the browser's countermeasures.ts HOLD. Without it
+// the jammer fell quiet the tick the lock it starved dropped, and the radar
+// that had held it locked again on the next.
+const jam_hold = 8 * 60
+
+// radiating settles each jet's jammer for this tick (#31): armed, and painted
+// by a threat within jam_hold - a hostile STT holding it, or an active radar
+// round hunting it. The armed state is the pilot's standing decision; whether
+// it radiates right now follows the threat picture, so forgetting it armed is
+// a carried risk rather than a constant beacon. Bots pass through the same
+// truth (settled 2026-08-13: same equipment, same trade-offs): their
+// latest.Jammer stays false until a brain arms it, and their radiation will
+// then cost them exactly what a human's costs.
+func (i *instance) radiating(tick uint64) {
+	for slot, a := range i.aircraft {
+		if !a.alive {
+			a.loud = false
+			continue
+		}
+		painted := false
+		for other, b := range i.aircraft {
+			if other != slot && b.alive && b.emitter == 2 && b.lock == slot {
+				painted = true
+				break
+			}
+		}
+		for _, m := range i.flying {
+			if !painted && m.radar != nil && m.target == slot && m.radar.Phase >= round.Active {
+				painted = true
+			}
+		}
+		if painted {
+			a.painted = tick + 1 // the tick after, so zero stays "never"
+		}
+		a.loud = a.latest.Jammer && a.painted > 0 && tick+1-a.painted <= jam_hold
+	}
+}
+
 // statuses sends each craft's status to the session when it changes, and all
 // of them every two seconds for a client that joined since. A bot's is its own
 // radar's: everything on, and the aircraft it has locked.
@@ -3000,7 +3022,7 @@ func (i *instance) Snapshot(tick uint64) map[string]any {
 		for _, slot := range picked {
 			blob = append(blob, pose(slot, i.aircraft[slot], origin)...)
 		}
-		// The recipient's nearest missiles, 24 bytes each, capped at 6.
+		// The recipient's nearest missiles, 26 bytes each, capped at 6.
 		type shot struct {
 			m *missile
 			d float64
@@ -3018,9 +3040,9 @@ func (i *instance) Snapshot(tick uint64) map[string]any {
 		if len(shots) > 6 {
 			shots = shots[:6]
 		}
-		darts := make([]byte, 0, len(shots)*25)
+		darts := make([]byte, 0, len(shots)*26)
 		for _, sh := range shots {
-			var d [25]byte
+			var d [26]byte
 			offset := sh.m.position.Subtract(origin)
 			binary.LittleEndian.PutUint32(d[0:], math.Float32bits(float32(offset.X)))
 			binary.LittleEndian.PutUint32(d[4:], math.Float32bits(float32(offset.Y)))
@@ -3030,7 +3052,10 @@ func (i *instance) Snapshot(tick uint64) map[string]any {
 			binary.LittleEndian.PutUint32(d[20:], math.Float32bits(float32(sh.m.velocity.Z)))
 			d[24] = byte(sh.m.shooter) // the client hides its OWN darts (it already flies the launch visual) and shows everyone else's
 			if sh.m.radar != nil {
-				d[24] |= 0x80 // the round's KIND rides the shooter byte's high bit (#27): slot_most keeps every slot inside seven bits, so the bit is free, the record stays 25 bytes and an older client simply draws the AIM-120 as a heater
+				d[24] |= 0x80 // the round's KIND rides the shooter byte's high bit (#27): slot_most keeps every slot inside seven bits, so the bit is free
+			}
+			if sh.m.burning() {
+				d[25] |= 1 // the motor still burns: the flame a client draws at its nozzle
 			}
 			darts = append(darts, d[:]...)
 		}

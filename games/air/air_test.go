@@ -19,6 +19,7 @@ import (
 	"world/games/air/aircraft"
 	"world/games/air/battle"
 	"world/games/air/flight"
+	"world/games/air/round"
 )
 
 // doctrine gates the multi-minute bot-behaviour sweeps: opt-in via AIR_DOCTRINE
@@ -2884,6 +2885,42 @@ func TestSelfPoseDamage(t *testing.T) {
 	if theirs[26]&32 != 0 || theirs[29] != 0 || theirs[31] != 0 {
 		t.Errorf("undamaged jet's own pose reports damage: flags %08b fire %08b leak %d",
 			theirs[26], theirs[29], theirs[31])
+	}
+}
+
+// TestDartsCarryTheMotor: each missile record says whether its motor still
+// burns, the flame a client draws at its nozzle - the 9M's boost, the
+// AIM-120's propellant - so another player's round is lit as long as it
+// burns and dark after.
+func TestDartsCarryTheMotor(t *testing.T) {
+	i := build(t, "furball", map[string]any{"missiles": true}, 2)
+	me := i.aircraft[0].model.State.Position
+	heater := &missile{shooter: 1, target: 0, position: me.Add(flight.Vec3{X: 900}), velocity: flight.Vec3{X: -600}, life: 10, burn: 1.5}
+	radar := &missile{shooter: 1, target: 0, position: me.Add(flight.Vec3{X: 1200}), velocity: flight.Vec3{X: -700}, life: 10, radar: &round.Model{Fuel: 20}}
+	i.flying = []*missile{heater, radar}
+	read := func() [][]byte {
+		snapshot := i.Snapshot(1)
+		poses, _ := snapshot["poses"].(map[int]any)
+		mine, _ := poses[0].(map[string]any)
+		darts, _ := mine["missiles"].([]byte)
+		if len(darts) != 2*26 {
+			t.Fatalf("missile block %d bytes, want two 26-byte records", len(darts))
+		}
+		return [][]byte{darts[:26], darts[26:]} // nearest first: the heater
+	}
+	for k, d := range read() {
+		if d[25]&1 == 0 {
+			t.Errorf("record %d: a burning motor reads dark", k)
+		}
+	}
+	if d := read(); d[0][24]&0x80 != 0 || d[1][24]&0x80 == 0 {
+		t.Errorf("kind bits %08b %08b, want the heater clear and the AIM-120 set", d[0][24], d[1][24])
+	}
+	heater.burn, radar.radar.Fuel = 0, 0
+	for k, d := range read() {
+		if d[25]&1 != 0 {
+			t.Errorf("record %d: a burnt-out motor still reads lit", k)
+		}
 	}
 }
 

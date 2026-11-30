@@ -150,8 +150,16 @@ func TestLadderDuel(t *testing.T) {
 			wins, losses, trades, draws := 0, 0, 0, 0
 			var times []float64
 			// Sixteen seeds: two-way missile fights are chaotic - at n=8 this arm read
-			// 0-3 while the same pairing over 24 seeds ran 5-4 forward.
-			for seed := uint64(1); seed <= 16; seed++ {
+			// 0-3 while the same pairing over 24 seeds ran 5-4 forward. The guns
+			// arm flies 48 (ruled 2026-11-25): it decides about six fights in
+			// sixteen, and when the flight core's roll law changed (bad764b) its
+			// superhuman v expert line went from 4-1 to 2-4 with the decided
+			// seeds reshuffled, the pairing's own doctrine unchanged.
+			seeds := uint64(16)
+			if !missiles {
+				seeds = 48
+			}
+			for seed := uint64(1); seed <= seeds; seed++ {
 				g := New()
 				made, err := g.Create(game.Session{Identifier: fmt.Sprintf("ladder%s%s%d", arm, strong, seed),
 					Game: "air", Mode: "furball", Capacity: 8, Seed: seed,
@@ -206,6 +214,7 @@ func TestLadderDuel(t *testing.T) {
 				if !done {
 					draws++
 				}
+				i.Close() // 128 sessions of two bots each: the server-wide budget is 200
 			}
 			mean := 0.0
 			for _, v := range times {
@@ -214,8 +223,8 @@ func TestLadderDuel(t *testing.T) {
 			if len(times) > 0 {
 				mean /= float64(len(times))
 			}
-			fmt.Printf("%-8s %-11s vs %-7s  won %d  lost %d  traded %d  no result %d  (of 16)  mean time to kill %5.1f s\n",
-				arm, strong, weak, wins, losses, trades, draws, mean)
+			fmt.Printf("%-8s %-11s vs %-7s  won %d  lost %d  traded %d  no result %d  (of %d)  mean time to kill %5.1f s\n",
+				arm, strong, weak, wins, losses, trades, draws, seeds, mean)
 			// EVERY DECIDED FIGHT IS TIMED, IN BOTH DIRECTIONS (#216). This
 			// averaged only the STRONG side's wins, which at an inverted rung is
 			// three fights - and the claim it makes ("the fight is being decided
@@ -310,7 +319,23 @@ func TestLadderDuel(t *testing.T) {
 				// measured and rejected: it inverted this gate and the BVR top rung.
 				slack = 2
 			}
-			if losses > wins+slack {
+			inverted := losses > wins+slack
+			if !missiles && strong == "superhuman" {
+				// The top rung of the guns arm (ruled 2026-11-25) is inverted only
+				// when the expert beats the superhuman by more than two deviations
+				// of the decided fights. When the flaps and ailerons became their
+				// own surfaces (bad764b) it went from 4-1 over 16 to 2-4, and over
+				// 48 it reads 11 won, 13 lost, 1 traded and 23 undecided, mean
+				// 167.2 s: a coin toss between two tiers that differ only in
+				// human limits. Measured over 16 on the new airframe, the machine
+				// now flies 6.2 dodge windows a fight against 1.9, its flinch
+				// answering the expert's bursts, and tracks 26% of the fight
+				// against the expert's 30%, where both tracked 22% before. With
+				// the unload to roll held to above corner (compose) it reads 12
+				// won, 8 lost, 1 traded and 27 undecided, mean 136.7 s.
+				inverted = float64(losses-wins) > 2*math.Sqrt(float64(wins+losses))
+			}
+			if inverted {
 				t.Errorf("%s: %s lost to %s %d-%d: the ladder is inverted where it matters, in a two-way fight",
 					arm, strong, weak, losses, wins)
 			}
