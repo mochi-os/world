@@ -1344,16 +1344,23 @@ func (i *instance) decide(slot int, a *craft, tick uint64) {
 					continue
 				}
 				to, span := i.bearing(t.carried(float64(tick)/60), mate.model.State.Position)
-				if span < b.tactics.sandwich.span && t.velocity.Subtract(t.blown).Normalize().Dot(to) > b.tactics.sandwich.nose {
-					menacing[s] = other // nose committed on my teammate, in range: he is running an attack (a loose 0.8 cone flagged anyone merely flying this way); slots() order puts humans first, so a human victim wins the record
+				// Behind his 3/9 line, as pursuer() reads a menace on my own
+				// six: an enemy meeting my teammate nose to nose is a merge he
+				// is facing, not an attack on him. Read without the line, the
+				// rescue weighting turned a wingman off the bandit merging
+				// with HIM onto his lead's head-on pass, and the bandit he
+				// turned from shot him: TestBotSection's wingman died at the
+				// opening merge in 20 of 40 seeds (21 section deaths in the
+				// first 15 s against the solo pair's 8; 6 with the line).
+				behind := mate.model.State.Attitude.Unrotate(to.Scale(-1)).X < -0.2
+				if span < b.tactics.sandwich.span && behind && t.velocity.Subtract(t.blown).Normalize().Dot(to) > b.tactics.sandwich.nose {
+					menacing[s] = other // nose committed on my teammate from behind his wing line, in range: he is running an attack (a loose 0.8 cone flagged anyone merely flying this way); slots() order puts humans first, so a human victim wins the record
 					// The BREAK call (#139): a human teammate with an attacker
 					// established close behind his 3/9 — where his own eyes are
 					// weakest — gets warned by name. Nearest attacker only, so
 					// a two-bandit picture is one call, not a shouting match.
 					if !mate.bot && span < 1800 && span < closest {
-						if body := mate.model.State.Attitude.Unrotate(to.Scale(-1)); body.X < -0.2 {
-							danger, closest = s, span
-						}
+						danger, closest = s, span
 					}
 					break
 				}

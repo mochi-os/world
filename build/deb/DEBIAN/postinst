@@ -1,7 +1,256 @@
 #!/bin/bash
 
-chown -R mochi:mochi /var/lib/mochi-world
+# The state directory - world.id, the stable listing id, and the ACME cache -
+# belongs to the server's own account. It is handed over once, on an upgrade
+# from a package that ran the server as mochi, whose directory it is. The
+# directory's own owner alone decides, never a file in it: the account the
+# server runs as cannot change that owner, and can put a file of mochi's there.
+# Only directories and files with one name are given: a file with other names
+# is left, since chown would give every name it has, and a symbolic link is left
+# as it is, since nothing reads a link's owner. The directory goes last, so an
+# interrupted hand-over is done again. On a first install dpkg made the
+# directory root's, with the package's group and mode, and only the directory
+# itself is given. One the operator gave another owner, group or mode is left
+# as it is, and so is a symbolic link, whose target is the operator's (checked
+# below).
+state=/var/lib/mochi-world
+if [ ! -L "$state" ]; then
+	if [ -n "$(find "$state" -maxdepth 0 -user mochi 2>/dev/null)" ]; then
+		chmod 0700 "$state"
+		find "$state" -depth -xdev \( -type d -o -type f -links 1 \) -execdir chown -h mochi-world:mochi-world {} \;
+	elif [ -n "$(find "$state" -maxdepth 0 -user root -group root \( -perm 0775 -o -perm 0755 -o -perm 0700 \) 2>/dev/null)" ]; then
+		chmod 0700 "$state"
+		chown mochi-world:mochi-world "$state"
+	fi
+fi
+
 systemctl daemon-reload
+
+# What the server reads and writes is tried as the unit runs it, and each path
+# it cannot use is named: the mochi account of earlier packages could read what
+# this one cannot, and the server would only fail and be restarted. The account,
+# its groups, the configuration and the environment are the unit's, with the
+# operator's drop-ins. No command that would change such a path is named: the
+# account, or another, may have put a link to any file where it is. What to do
+# is in mochi-world(8).
+show() {
+	systemctl show mochi-world -p "$1" --value 2>/dev/null
+}
+account=$(show User)
+account=${account:-mochi-world}
+configuration=$(show ExecStart | sed -n 's/.* -\{1,2\}f[ =]\([^ ;]*\).*/\1/p')
+configuration=${configuration:-/etc/mochi/world.conf}
+environment=$(
+	show Environment | tr ' ' '\n'
+	for file in $(show EnvironmentFiles | sed 's/ (ignore_errors=[a-z]*)//g'); do
+		cat "$file" 2>/dev/null
+	done
+)
+
+# value FILE SECTION KEY: a configuration file's setting.
+value() {
+	awk -v section="$2" -v key="$3" '
+		/^[ \t]*[#;]/ { next }
+		/^[ \t]*\[/ { current = $0; sub(/^[ \t]*\[[ \t]*/, "", current); sub(/[ \t]*\].*/, "", current); next }
+		current == section {
+			name = $0; sub(/[ \t]*[=:].*/, "", name); sub(/^[ \t]*/, "", name)
+			if (name != key) next
+			value = $0; sub(/^[^=:]*[=:][ \t]*/, "", value); sub(/[ \t]*[#;].*/, "", value); sub(/[ \t]+$/, "", value)
+			gsub(/^["`]|["`]$/, "", value)
+		}
+		END { print value }' "$1" 2>/dev/null
+}
+
+# setting SECTION KEY [DEFAULT]: what the server reads, the environment first.
+setting() {
+	name=$(echo "MOCHI_$1_$2" | tr a-z A-Z)
+	line=$(echo "$environment" | grep "^$name=" | tail -n 1)
+	if [ -n "$line" ]; then
+		found=$(echo "${line#*=}" | tr -d "\"'")
+	else
+		found=$(value "$configuration" "$1" "$2")
+	fi
+	echo "${found:-$3}"
+}
+
+# present PATH ...: whether any of them is there.
+present() {
+	for path in "$@"; do
+		if [ -n "$path" ] && { [ -e "$path" ] || [ -L "$path" ]; }; then
+			return 0
+		fi
+	done
+	return 1
+}
+
+# The unit grants no capability. [acme] answers HTTP-01 challenges on port 80,
+# which an unprivileged account binds only with the bind capability, given in a
+# drop-in of the package's own where the server answers on port 80 itself,
+# [acme] hosts set and no [tls] certificate, and no Mochi server is on the
+# machine: its program, its data directory, the directory it shares with this
+# server, or the socket [mochi] names. Beside one, a world server that may bind
+# ports below 1024 could take its ports while it restarts, obtain a certificate
+# for its domain, and collect its users' sign-in cookies; one installed later
+# is the server's own to see, and it drops the capability as it starts. The
+# package's drop-in is known by its first line, and removed at a later
+# configure where it is no longer wanted. One without that line, or a link, is
+# the operator's, and is never changed or removed.
+overrides=/etc/systemd/system/mochi-world.service.d
+override=$overrides/acme.conf
+mark="# Made by the mochi-world package"
+# granted: the package's drop-in.
+granted() {
+	echo "$mark for [acme] on port 80, and removed by it once [acme] is unused or a Mochi server is installed. Delete this line to keep the file as your own."
+	echo "[Service]"
+	echo "AmbientCapabilities=CAP_NET_BIND_SERVICE"
+	echo "CapabilityBoundingSet=CAP_NET_BIND_SERVICE"
+}
+# ours: whether the drop-in there is the package's.
+ours() {
+	[ -f "$override" ] && [ ! -L "$override" ] && case "$(head -n 1 "$override")" in "$mark "*) true ;; *) false ;; esac
+}
+if [ -z "$(setting tls certificate)" ] && [ -n "$(setting acme hosts)" ] && ! present /usr/sbin/mochi-server /var/lib/mochi /run/mochi "$(setting mochi socket)"; then
+	if ! present "$override" || { ours && [ "$(cat "$override")" != "$(granted)" ]; }; then
+		mkdir -p "$overrides" && granted > "$override"
+		systemctl daemon-reload
+	fi
+elif ours; then
+	rm -f "$override"
+	rmdir "$overrides" 2>/dev/null
+	systemctl daemon-reload
+fi
+
+# The groups the unit runs with: Group=, or the account's own, those the account
+# is listed in, and SupplementaryGroups=. With another Group= the account's own
+# is one of them only where the account is listed in it too.
+own=$(id -gn "$account" 2>/dev/null)
+group=$(show Group)
+group=${group:-$own}
+named=$(getent group "$group" | cut -d: -f1)
+group=${named:-$group}
+groups=$group
+for name in $(id -Gn "$account" 2>/dev/null); do
+	if [ "$name" != "$own" ] || getent group "$own" | cut -d: -f4 | tr , '\n' | grep -qxF "$account"; then
+		groups=$groups,$name
+	fi
+done
+for name in $(show SupplementaryGroups); do
+	groups=$groups,$name
+done
+
+# as COMMAND ...: runs it as the unit would, from where any account may be.
+if command -v setpriv >/dev/null 2>&1; then
+	as() {
+		(cd / && setpriv --reuid="$account" --regid="$group" --groups="$groups" -- "$@" 2>/dev/null)
+	}
+else
+	as() {
+		(cd / && runuser -u "$account" -g "$group" $(echo "-G $groups" | sed 's/,/ -G /g') -- "$@" 2>/dev/null)
+	}
+fi
+
+# allowed -e|-r|-w|-x PATH: whether the account may.
+allowed() {
+	as test "$1" "$2"
+}
+
+# unreadable DIRECTORY: the entries the account can list there and not read, the
+# first few. What an entry is called is whoever made it's to choose.
+unreadable() {
+	as find "$1/." -maxdepth 1 -type f ! -name world.id ! -exec test -r {} \; -print |
+		sed 's|.*/||' | LC_ALL=C tr -c 'A-Za-z0-9._+\n-' '?' | sort | sed '6s/.*/.../; 7,$d' | paste -s -d ' ' -
+}
+
+# resolved PATH: where it leads.
+resolved() {
+	if [ -d "$1" ]; then
+		(cd "$1" 2>/dev/null && pwd -P) || echo "$1"
+	else
+		(cd "$(dirname "$1")" 2>/dev/null && echo "$(pwd -P)/$(basename "$1")") || echo "$1"
+	fi
+}
+
+# within PATH DIRECTORY: whether it is in the directory.
+within() {
+	case "$1/" in "$2"/*) return 0 ;; esac
+	case "$(resolved "$1")/" in "$(resolved "$2")"/*) return 0 ;; esac
+	return 1
+}
+
+# mochi-server's data directory, closed to other accounts, and the directory it
+# shares with this server, where it makes its world socket and the
+# certificates' copies for the mochi-world group as it starts.
+core=$(value /etc/mochi/mochi.conf directories data)
+core=${core:-/var/lib/mochi}
+shared=/run/mochi
+
+# cannot WHAT SETTING: says what the account cannot do, to what is set where.
+cannot() {
+	echo "mochi-world: the $account user it runs as cannot $1 ($2 in $configuration): see mochi-world(8)" >&2
+}
+
+# usable DIRECTORY SETTING: tries a directory the server keeps its state in. It
+# makes one that is not there yet, in a directory it may write.
+usable() {
+	place=$1
+	while [ ! -e "$place" ] && [ ! -L "$place" ] && [ "$place" != / ] && [ "$place" != . ]; do
+		place=$(dirname "$place")
+	done
+	refused=
+	allowed -x "$place" || refused=enter
+	allowed -w "$place" || refused="${refused:+$refused or }write to"
+	if [ -n "$refused" ] && [ "$place" = "$1" ]; then
+		cannot "$refused $1" "$2"
+	elif [ -n "$refused" ]; then
+		cannot "make $1" "$2"
+	fi
+}
+
+if [ -e "$configuration" ] && ! allowed -r "$configuration"; then
+	echo "mochi-world: the $account user it runs as cannot read its configuration, $configuration: see mochi-world(8)" >&2
+fi
+certificate=$(setting tls certificate)
+key=
+[ -z "$certificate" ] || key=$(setting tls key)
+[ "$key" != "$certificate" ] || key=
+for path in "$certificate" "$key"; do
+	if [ -z "$path" ] || allowed -r "$path"; then
+		continue
+	elif within "$path" "$shared"; then
+		echo "mochi-world: the $account user it runs as cannot read $path yet ([tls] in $configuration): mochi-server copies the certificates its mochi.conf names in [web] share there for the mochi-world group as it starts, once it is in that group, so systemctl restart mochi-server, upgraded first if it is too old to have [web] share" >&2
+	else
+		cannot "read $path" "[tls]"
+	fi
+done
+data=$(setting world data /var/lib/mochi-world)
+usable "$data" "[world] data"
+if allowed -e "$data/world.id" && ! allowed -r "$data/world.id"; then
+	cannot "read $data/world.id" "[world] data"
+fi
+if [ -z "$certificate" ] && [ -n "$(setting acme hosts)" ]; then
+	cache=$(setting acme cache /var/lib/mochi-world)
+	[ "$cache" = "$data" ] || usable "$cache" "[acme] cache"
+	entries=$(unreadable "$cache")
+	[ -z "$entries" ] || cannot "read $entries in $cache" "[acme] cache"
+fi
+# The socket the server dials: [mochi] socket, else the shared directory's,
+# else, where only that one is there, the one released Mochi servers keep in
+# their data directory.
+socket=$(setting mochi socket)
+if [ -z "$socket" ]; then
+	socket=$shared/world.sock
+	if [ ! -e "$socket" ] && [ -e /var/lib/mochi/run/world.sock ]; then
+		socket=/var/lib/mochi/run/world.sock
+	fi
+fi
+if [ -S "$socket" ] && ! allowed -w "$socket"; then
+	if within "$socket" "$core"; then
+		echo "mochi-world: the $account user it runs as cannot reach $socket, so a public server is not listed: it is in mochi-server's data directory, which is closed to other accounts, so upgrade mochi-server to a release that keeps it in $shared, or, where one runs outside its service, set [directories] world in its mochi.conf and [mochi] socket in $configuration" >&2
+	else
+		echo "mochi-world: the $account user it runs as cannot reach $socket, so a public server is not listed: mochi-server takes the mochi-world group as it starts, so systemctl restart mochi-server" >&2
+	fi
+fi
+
 # enable as well as start: a game server must come back by itself after a
 # reboot. reenable, not enable: earlier packages shipped the unit in
 # /etc/systemd/system, and the link enable made there still names that path,

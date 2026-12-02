@@ -17,7 +17,7 @@
 // Input buffer layout (float64 words):
 //
 //	0 pitch, 1 roll, 2 yaw, 3 throttle, 4 speedbrake,
-//	5 flags (1 dump, 2 brake, 4 gear, 8 hook, 16 launch, 32 override, 64 probe, 128 reset, 256/512 fuel off, 1024 fire, 2048 anti-skid off, 4096 emergency gear, 8192 MECH ON, 16384 mission computer 1 lost, 32768 pitch trim to on-speed, 65536 LAUNCH BAR at RETRACT, 131072 spin recovery switch at RCVY, 262144/524288 ENG CRANK),
+//	5 flags (1 dump, 2 brake, 4 gear, 8 hook, 16 launch, 32 override, 64 probe, 128 reset, 256/512 fuel off, 1024 fire, 2048 anti-skid off, 4096 emergency gear, 8192 MECH ON, 16384 mission computer 1 lost, 32768 pitch trim to on-speed, 65536 LAUNCH BAR at RETRACT, 131072 spin recovery switch at RCVY, 262144/524288 ENG CRANK, 1048576 wing fold handle out of LOCK),
 //	6 sequence, 7 steps, 8 reheat, 9 pitch trim, 10 flap switch, 11 roll trim,
 //	12/13 the EXT TANKS switches, WING and CTR (-1 STOP, 0 NORM, +1 ORIDE),
 //	14 nosewheel steering (-1 off, 0 LOW, +1 HI), 15 wing fuel held at INHIBIT (kg)
@@ -320,9 +320,10 @@ func controls() (flight.Inputs, int) {
 		Brake:      flags&2 != 0,
 		Bypass:     flags&2048 != 0, // the ANTI SKID switch OFF
 		Gear:       flags&4 != 0,
-		Emergency:  flags&4096 != 0,   // the gear handle turned and pulled
-		Mechanical: flags&8192 != 0,   // MECH ON
-		Spin:       flags&131072 != 0, // the spin recovery switch at RCVY
+		Emergency:  flags&4096 != 0,    // the gear handle turned and pulled
+		Mechanical: flags&8192 != 0,    // MECH ON
+		Spin:       flags&131072 != 0,  // the spin recovery switch at RCVY
+		Unlocked:   flags&1048576 != 0, // the wing fold handle out of LOCK
 		Hook:       flags&8 != 0,
 		Launch:     flags&16 != 0,
 		Retract:    flags&65536 != 0, // the LAUNCH BAR switch at RETRACT

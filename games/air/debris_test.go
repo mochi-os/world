@@ -49,6 +49,38 @@ func TestSessionDebris(t *testing.T) {
 	}
 }
 
+// TestSessionDebrisBreaksUp: wreckage comes only from an airframe that breaks
+// up - a fatal hit, a break-up, a midair, a ram on a wreck. A pilot killed or
+// ejected strews none, through the session's own tick too: the airframe flies
+// on whole as the wreck. The pilot's loss is told as it always was, his own
+// event and then the kill.
+func TestSessionDebrisBreaksUp(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		death  func(i *instance, a *craft)
+		clouds int
+	}{
+		{"a fatal hit", func(i *instance, a *craft) { i.kill(0, 1) }, 1},
+		{"a break-up", func(i *instance, a *craft) { i.fell(0, -1, "breakup", -1) }, 1},
+		{"a midair", func(i *instance, a *craft) { i.fell(0, -1, "midair", 1) }, 1},
+		{"a ram on a wreck", func(i *instance, a *craft) { i.fell(0, -1, "wreck", -1) }, 1},
+		{"a pilot killed", func(i *instance, a *craft) { i.down(0, a, "pilot") }, 0},
+		{"an ejection", func(i *instance, a *craft) { i.eject(0, a) }, 0},
+		{"a pilot killed in the tick", func(i *instance, a *craft) { a.condition.Killed = true; i.Step(1, nil) }, 0},
+	} {
+		i, a, _ := pair(t, "furball")
+		c.death(i, a)
+		if a.alive || len(i.debris) != c.clouds {
+			t.Errorf("%s: alive %v, %d clouds, want %d", c.name, a.alive, len(i.debris), c.clouds)
+		}
+	}
+	i, a, _ := pair(t, "furball")
+	i.down(0, a, "pilot")
+	if len(i.events) != 2 || i.events[0]["kind"] != "pilot" || i.events[0]["slot"] != 0 || i.events[1]["kind"] != "kill" || i.events[1]["slot"] != 0 || len(i.wrecks) != 1 {
+		t.Errorf("a pilot's loss told %v with %d wrecks: want the pilot event, then the kill, and the wreck flying on", i.events, len(i.wrecks))
+	}
+}
+
 func TestSessionDebrisCheat(t *testing.T) {
 	i, _, b := pair(t, "furball")
 	i.cheat.invulnerable = true

@@ -363,7 +363,7 @@ func TestFlounderWide(t *testing.T) {
 func TestDispenseProbe(t *testing.T) {
 	probe(t)
 	type book struct {
-		flares, chaff, left, kept, decoyed, seduced, hit int
+		flares, chaff, left, kept, decoyed, seduced int
 	}
 	for _, arm := range []string{"missiles", "bvr"} {
 		for _, pair := range [][2]string{{"expert", "intermediate"}, {"superhuman", "expert"}} {

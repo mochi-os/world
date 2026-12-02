@@ -508,12 +508,17 @@ func TestScriptClearsTheCrossing(t *testing.T) {
 // attack from astern, met it on the gun. A jet meets the expert or the superhuman
 // head-on after the merge as it did there, the bandit at 301 kt and he at 282,
 // dead ahead or 10 or 20 degrees off its nose, level, climbing or diving 10
-// degrees, 5.5 or 7 s out: it goes by at 150 m or more.
+// degrees, 5.5 or 7 s out: it goes by at 150 m or more. The 36 passes are
+// seconds of flight, so -short flies the level one dead ahead 7 s out.
 func TestScriptClearsTheHeadOn(t *testing.T) {
+	outs, angles, dives := []float64{5.5, 7}, []float64{180, 170, 160}, []float64{-10, 0, 10}
+	if testing.Short() {
+		outs, angles, dives = []float64{7}, []float64{180}, []float64{0}
+	}
 	for _, level := range []string{"expert", "superhuman"} {
-		for _, out := range []float64{5.5, 7} {
-			for _, angle := range []float64{180, 170, 160} {
-				for _, dive := range []float64{-10, 0, 10} {
+		for _, out := range outs {
+			for _, angle := range angles {
+				for _, dive := range dives {
 					b := NewBandit(level, 1, "", false, false, "guns", 0, false)
 					b.Spawn(flight.Vec3{Y: 4500}, flight.Vec3{X: 155})
 					b.craft.brain.routine.passed = true

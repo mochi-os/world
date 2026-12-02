@@ -178,11 +178,15 @@ wasm:
 # What every change must pass before it ships: the native tree vets and builds,
 # the short suite passes, and the browser half compiles for wasm. A browser-only
 # file without its js && wasm constraint breaks the first three at once. The
-# Test workflow runs this; the release preflight runs the full suites.
+# Test workflow runs this; the release preflight runs the full suites. The
+# capability tests run again without cgo, as the server is built: with cgo
+# linked the runtime refuses the all-threads system call the drop is made with,
+# and TestCapabilityDrop skips.
 check:
 	go vet ./...
 	go build ./...
 	$(MAKE) --no-print-directory test-quick
+	CGO_ENABLED=0 go test -count=1 -timeout 5m -run '^TestCapability' ./server/
 	$(MAKE) --no-print-directory wasm
 
 clean:

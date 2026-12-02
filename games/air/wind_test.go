@@ -307,7 +307,7 @@ func open(t *testing.T) (*instance, *craft, int, *craft) {
 // clock.
 func TestRadarRoundInTheAir(t *testing.T) {
 	i, me, bot, _ := open(t)
-	i.Radar(0, 2, bot)
+	i.Radar(0, 2, bot, 0)
 	if !i.fox3(0, me, false) {
 		t.Fatal("the radar trigger launched nothing")
 	}

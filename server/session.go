@@ -48,6 +48,7 @@ type order struct {
 	departures []game.Departure // jettison only (#18)
 	mode       int              // radar only (#30): 0 silent, 1 search, 2 STT
 	target     int              // radar only (#30): the locked slot, -1 none
+	sequence   uint64           // radar only: the report's sequence, which an unlock names
 	reply      chan answer      // join only
 	cancel     chan struct{}    // join only: closed when the caller stops waiting, so a stalled tick's late join rolls back instead of committing a ghost
 }
@@ -84,7 +85,7 @@ type jettisoner interface {
 // (#30). Called only from the session's tick goroutine; the instance validates
 // and stamps the state into everyone's pose records.
 type radiator interface {
-	Radar(slot int, mode int, target int)
+	Radar(slot int, mode int, target int, sequence uint64)
 }
 
 type session struct {

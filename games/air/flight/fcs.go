@@ -722,6 +722,15 @@ func (m *Model) fcs(in Inputs, local Air) {
 	// each under function 41's limit, and none of the ailerons through the
 	// mechanical linkage
 	ailerons, stabilators, flaps, limit := m.shares(local, speed, a, mechanical)
+	// The wing fold (NATOPS 2.11): the ailerons are faired before the wings
+	// fold and locked in neutral while they are folded, so the stabilators
+	// take the whole of the roll. The takeoff and landing modes' full lateral
+	// stick gives 16 units of differential stabilator with the wings spread
+	// and 20 with them folded (the full stabilator travel check, flaps FULL);
+	// the AUTO law's own share already gives 20 on deck (before taxi, 7.x).
+	if m.pa && in.Flap >= 1 && !in.Unlocked && !m.Direct && !f.Recovery && !mechanical {
+		stabilators = 0.8
+	}
 	aileron := 0.35 * clamp(differential/0.35*ailerons, -limit, limit)
 	if mechanical {
 		aileron = 0
@@ -748,6 +757,9 @@ func (m *Model) fcs(in Inputs, local Air) {
 	// and the rising one takes the rest, as an allocator redistributes a
 	// saturated surface's share (NASA's HARV lateral law's Distributor)
 	left, right := droop+aileron, droop-aileron
+	if in.Unlocked { // faired at neutral, the droop too
+		left, right = 0, 0
+	}
 	if over := math.Max(left, right) - c.Throw.Aileron.Down; over > 0 {
 		left, right = left-over, right-over
 	}

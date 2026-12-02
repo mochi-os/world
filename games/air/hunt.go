@@ -227,15 +227,34 @@ const radar_gimbal = 1.222
 // and fired on a jet behind it, far outside its scan or beaming in the notch,
 // was handed that jet's exact position and velocity for its round, and the
 // lock never broke. One that fails drops to search, so the AMRAAM's launch,
-// its datalink and every RWR read only a lock the server has confirmed.
+// its datalink and every RWR read only a lock the server has confirmed, and
+// the pilot is told with an "unlock" event, or his own radar would go on
+// showing the lock the server has dropped. It names the target too: by the
+// time it arrives he may have locked another, which it does not break; and the
+// sequence of the report the broken lock was judged on, so a client whose
+// newer report has crossed it, retaking the same jet, can tell it is stale.
+// At most
+// one goes in each relay_cooldown, the latest broken lock held until it may; a
+// lock the server goes on to hold takes back the one due for its target. Slot
+// order, so two locks dropped in one tick are told the same way every run.
 func (i *instance) locks(tick uint64) {
-	for _, a := range i.aircraft { // each jet's lock is its own: no order between them to keep
-		if a.bot || a.emitter != 2 || a.lock < 0 {
+	for _, slot := range i.slots() {
+		a := i.aircraft[slot]
+		if a.bot {
 			continue
 		}
-		prey := i.aircraft[a.lock]
-		if !a.alive || a.model == nil || prey == nil || !prey.alive || prey.model == nil || !i.gimballed(a, prey) || !i.tracked(a, prey, true, tick, &a.starved) {
-			a.emitter, a.lock, a.starved = 1, -1, 0
+		if a.emitter == 2 && a.lock >= 0 {
+			prey := i.aircraft[a.lock]
+			if !a.alive || a.model == nil || prey == nil || !prey.alive || prey.model == nil || !i.gimballed(a, prey) || !i.tracked(a, prey, true, tick, &a.starved) {
+				a.due, a.broken = a.lock+1, a.reported
+				a.emitter, a.lock, a.starved = 1, -1, 0
+			} else if a.due == a.lock+1 {
+				a.due = 0
+			}
+		}
+		if a.due > 0 && !cooling(a.unlocked, tick) {
+			i.events = append(i.events, map[string]any{"kind": "unlock", "slot": slot, "target": a.due - 1, "sequence": a.broken})
+			a.due, a.unlocked = 0, tick+1
 		}
 	}
 }

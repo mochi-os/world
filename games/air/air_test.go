@@ -41,8 +41,9 @@ func heavy(t *testing.T) {
 // "won" or "lost" once it is decided, "traded" when both went down, "" until
 // then. A ladder fight is a joust's (reckon): the first kill decides it once
 // nothing the fallen jet left behind can still down the other, and the other
-// falling first is the trade - nobody's win. A joust keeps that rule itself; a
-// furball ladder borrows it here, holding the fallen jet out of its respawn.
+// falling first is the trade - nobody's win - unless what downed him was the
+// fallen jet's own wreck. A joust keeps that rule itself; a furball ladder
+// borrows it here, holding the fallen jet out of its respawn.
 func ending(i *instance, top, low *craft) string {
 	seat := func(c *craft) int {
 		for slot, a := range i.aircraft {
@@ -63,6 +64,8 @@ func ending(i *instance, top, low *craft) string {
 			}
 			fallen.wait = math.Inf(1)
 			i.decided = &verdict{winner: seat(other), loser: seat(fallen), tick: i.stepped, launched: i.launched}
+		case d != nil && felled(i.aircraft[d.winner]) && i.aircraft[d.winner].doomed():
+			i.finish(d.winner, d.loser)
 		case d != nil && felled(i.aircraft[d.winner]):
 			i.finish(-1, -1)
 		}
@@ -139,6 +142,33 @@ func TestEnding(t *testing.T) {
 		}
 		if got := ending(i, top, low); got != "traded" {
 			t.Errorf("the other jet down in the window (model torn down %v): %q, want traded", torn, got)
+		}
+	}
+	// Down in the window on the fallen jet's own wreck, the other keeps the win.
+	{
+		i, top, low := pair(t, "furball")
+		posed(top, flight.Vec3{Y: 3000}, 0, 200)
+		posed(low, flight.Vec3{X: 10, Y: 3000}, math.Pi, 200)
+		i.down(1, low, "pilot")
+		linger(i)
+		ending(i, top, low)
+		i.Step(1, nil)
+		if got := ending(i, top, low); top.alive || got != "won" {
+			t.Errorf("the winner rammed the fallen jet's wreck: alive %v, %q; want him down and the fight won", top.alive, got)
+		}
+	}
+	// And of the pieces it broke into, but not of a fire from before them.
+	for number, want := range map[uint8]string{7: "won", 0: "traded"} {
+		i, top, low := pair(t, "furball")
+		i.down(1, low, "pilot")
+		linger(i)
+		ending(i, top, low)
+		posed(top, flight.Vec3{X: -3000, Y: 3000}, 0, 200)
+		top.splinter = number
+		top.condition.Burning, top.condition.Fuse = true, 0.01
+		i.Step(1, nil)
+		if got := ending(i, top, low); top.alive || got != want {
+			t.Errorf("the winner burned, the claim wreck %d's: alive %v, %q; want him down and the fight %s", number, top.alive, got, want)
 		}
 	}
 	for _, c := range []struct {
@@ -503,6 +533,168 @@ func TestJoustPosthumous(t *testing.T) {
 	})
 }
 
+// TestJoustPilotKilled: the winner's pilot killed by the last of the loser's
+// rounds dies at the next tick's judge, and a match decided with nothing else
+// left to happen waits for that: it is the trade.
+func TestJoustPilotKilled(t *testing.T) {
+	i, a, b := pair(t, "joust")
+	posed(a, flight.Vec3{X: -3000, Y: 3000}, 0, 200)
+	posed(b, flight.Vec3{X: 3000, Y: 3000}, 0, 200)
+	i.down(1, b, "pilot")
+	a.condition.Killed = true
+	if i.settle(1); i.finished {
+		t.Fatalf("the match settled with the winner's pilot dead and not yet judged: %v", i.results)
+	}
+	i.Step(1, nil)
+	if done, results := i.Finished(); a.alive || !done || results["winner"] != -1 || results["loser"] != -1 {
+		t.Errorf("the judge found the winner's pilot dead: alive %v, done %v, results %v; want the trade", a.alive, done, results)
+	}
+}
+
+// TestJoustEdges: a jet held in a joust's waiting room takes no edge, and an
+// ejection there changes nothing: no wreck, no decision, no lost jet. A pilot
+// who tries it, leaves and is replaced leaves the next pair to a clean start,
+// and joining after one does not fault.
+func TestJoustEdges(t *testing.T) {
+	edges := map[string]any{"eject": true, "flare": true, "chaff": true, "missile": true, "radar": true, "extinguish": true}
+	t.Run("an edge in the waiting room", func(t *testing.T) {
+		i := build(t, "joust", map[string]any{"missiles": true}, 1)
+		a := i.aircraft[0]
+		flares, chaff, missiles := a.flares, a.chaff, a.missiles
+		i.events = nil
+		for tick := uint64(1); tick <= 5; tick++ {
+			i.Step(tick, map[int][]game.Input{0: {{Sequence: 1, Data: edges}}})
+		}
+		if !a.alive || a.model == nil || a.ejected || a.flares != flares || a.chaff != chaff || a.missiles != missiles || a.discharged {
+			t.Errorf("an edge was taken in the waiting room: %+v", a)
+		}
+		if i.decided != nil || len(i.wrecks) != 0 || i.finished {
+			t.Errorf("an edge in the waiting room left decided %v, %d wrecks, finished %v", i.decided, len(i.wrecks), i.finished)
+		}
+		for _, e := range i.events {
+			if e["kind"] != "status" {
+				t.Errorf("the waiting room told %v", e)
+			}
+		}
+	})
+	t.Run("ejecting, leaving and replaced", func(t *testing.T) {
+		i := build(t, "joust", map[string]any{"missiles": true}, 1)
+		i.Step(1, map[int][]game.Input{0: {{Sequence: 1, Data: edges}}})
+		i.Leave(game.Player{Slot: 0})
+		for slot := range []int{0, 1} {
+			if _, err := i.Join(game.Player{Name: "p", Slot: slot}); err != nil {
+				t.Fatalf("join %d: %v", slot, err)
+			}
+		}
+		if !i.started || i.decided != nil || len(i.wrecks) != 0 || len(i.debris) != 0 {
+			t.Fatalf("the next pair started %v, decided %v, %d wrecks, %d clouds", i.started, i.decided, len(i.wrecks), len(i.debris))
+		}
+		for tick := uint64(2); tick <= 4; tick++ {
+			i.Step(tick, nil)
+		}
+		i.kill(1, 0)
+		for tick := uint64(5); tick <= 400 && !i.finished; tick++ {
+			i.Step(tick, nil)
+		}
+		if done, results := i.Finished(); !done || results["winner"] != 0 || results["loser"] != 1 {
+			t.Errorf("the next pair's fight finished %v, %v; want slot 0 winning", done, results)
+		}
+	})
+	t.Run("joining after it", func(t *testing.T) {
+		i := build(t, "joust", nil, 1)
+		i.Step(1, map[int][]game.Input{0: {{Sequence: 1, Data: edges}}})
+		if _, err := i.Join(game.Player{Name: "p", Slot: 1}); err != nil {
+			t.Fatal(err)
+		}
+		if !i.started || i.aircraft[0].model == nil || !i.aircraft[0].alive {
+			t.Errorf("the first pilot joined the match: started %v, model %v, alive %v", i.started, i.aircraft[0].model != nil, i.aircraft[0].alive)
+		}
+	})
+	t.Run("what a stranger left", func(t *testing.T) {
+		i := build(t, "joust", nil, 1)
+		i.decided = &verdict{winner: -1, loser: 0}
+		i.wrecks = []*wreck{{model: i.aircraft[0].model}}
+		i.strew(&i.aircraft[0].model.State, 0)
+		if _, err := i.Join(game.Player{Name: "p", Slot: 1}); err != nil {
+			t.Fatal(err)
+		}
+		if i.decided != nil || len(i.wrecks) != 0 || len(i.debris) != 0 {
+			t.Errorf("the match started with decided %v, %d wrecks, %d clouds", i.decided, len(i.wrecks), len(i.debris))
+		}
+	})
+}
+
+// TestPilotTold: a pilot's loss is told once, by the judge that finds it, with
+// the kill after it. A strike that kills him tells nothing itself: a jet that
+// breaks up before the judge comes is a break-up and never told otherwise.
+func TestPilotTold(t *testing.T) {
+	i, a, _ := pair(t, "furball")
+	i.events = nil
+	a.condition.Killed = true
+	i.raise(0, battle.Event{Kind: "pilot", Engine: -1, Surface: -1})
+	if len(i.events) != 0 {
+		t.Errorf("the strike told %v; want nothing until the judge", i.events)
+	}
+	i.Step(1, nil)
+	told := []any{}
+	for _, e := range i.events {
+		if e["kind"] == "pilot" || e["kind"] == "kill" {
+			told = append(told, e["kind"])
+		}
+	}
+	if len(told) != 2 || told[0] != "pilot" || told[1] != "kill" {
+		t.Errorf("a lost pilot told %v; want the pilot and then the kill", told)
+	}
+	i, a, _ = pair(t, "furball")
+	i.events = nil
+	a.condition.Killed = true
+	i.raise(0, battle.Event{Kind: "pilot", Engine: -1, Surface: -1})
+	i.raise(0, battle.Event{Kind: "explode", Engine: -1, Surface: -1})
+	i.Step(1, nil)
+	if stale := events(i, "pilot", -1); len(stale) != 0 || len(events(i, "kill", 0)) != 1 {
+		t.Errorf("a jet that broke up before the judge told %v; want a kill and no pilot", i.events)
+	}
+}
+
+// TestWreckBirth: a jet whose pilot is found dead by the judge has flown its
+// tick already, and drift leaves the wreck it became that tick: one step, not
+// two. An ejected jet's wreck has not flown yet that tick, and is stepped once.
+func TestWreckBirth(t *testing.T) {
+	flown := func(killed bool) (*instance, *craft) {
+		i, a, b := pair(t, "furball")
+		posed(a, flight.Vec3{Y: 3000}, 0, 200)
+		posed(b, flight.Vec3{X: 20000, Y: 3000}, 0, 200)
+		a.condition.Killed = killed
+		i.Step(1, nil)
+		return i, a
+	}
+	i, _ := flown(true)
+	_, living := flown(false)
+	if len(i.wrecks) != 1 {
+		t.Fatalf("a pilot killed in the judge left %d wrecks", len(i.wrecks))
+	}
+	w := i.wrecks[0]
+	if w.model.State.Position != living.model.State.Position || w.model.State.Velocity != living.model.State.Velocity {
+		t.Errorf("the wreck stands at %+v, a jet that flew the same tick at %+v: it was stepped again", w.model.State.Position, living.model.State.Position)
+	}
+	at := w.model.State.Position.X
+	i.Step(2, nil)
+	if moved := w.model.State.Position.X - at; moved < 2 {
+		t.Errorf("the next tick the wreck moved %.2f m", moved)
+	}
+	i, a, b := pair(t, "furball")
+	posed(a, flight.Vec3{Y: 3000}, 0, 200)
+	posed(b, flight.Vec3{X: 20000, Y: 3000}, 0, 200)
+	from := a.model.State.Position
+	i.Step(1, map[int][]game.Input{0: {{Sequence: 1, Data: map[string]any{"eject": true}}}})
+	if len(i.wrecks) != 1 {
+		t.Fatalf("an ejection left %d wrecks", len(i.wrecks))
+	}
+	if moved := i.wrecks[0].model.State.Position.X - from.X; moved < 2 || moved > 4.5 {
+		t.Errorf("the ejected jet's wreck moved %.2f m in its birth tick: want one tick's flight, about 3.3", moved)
+	}
+}
+
 // TestJoustSeated: a started joust seats nobody new. The fallen pilot leaving
 // in the decision window frees his slot, and a newcomer in it would fly a fresh
 // armed jet into a decision that is not his; and what that slot fires after the
@@ -765,6 +957,9 @@ func TestBotLadder(t *testing.T) {
 
 // TestBotDeterminism: the same seed twice must produce the identical fight.
 func TestBotDeterminism(t *testing.T) {
+	if testing.Short() {
+		t.Skip("two fights to the kill: the full suite (make test) runs it; under -short TestEngagement repeats a match and TestJournalIsInert a bot")
+	}
 	w1, _, t1 := duel(t, 3, 60*120)
 	w2, _, t2 := duel(t, 3, 60*120)
 	if w1 != w2 || t1 != t2 {
@@ -788,6 +983,7 @@ func TestBotsFight(t *testing.T) {
 	}
 	splashes := 0
 	for tick := uint64(0); tick < 60*180; tick++ {
+		seen := len(i.events)
 		i.Step(tick, nil)
 		for slot, a := range i.aircraft {
 			if living[slot] && !a.alive {
@@ -799,8 +995,8 @@ func TestBotsFight(t *testing.T) {
 				if a.model != nil {
 					height = a.model.State.Position.Y
 				}
-				t.Logf("t=%ds slot %d died: mode=%s y=%.0f damager=%d", tick/60, slot, mode, height, a.condition.Damager)
-				if a.condition.Damager < 0 {
+				t.Logf("t=%ds slot %d died: mode=%s y=%.0f damager=%d cause=%v", tick/60, slot, mode, height, a.condition.Damager, cause(i.events[seen:], slot))
+				if sunk(i.events[seen:], slot, a) {
 					splashes++ // judged AT the death: the end-of-run condition belongs to the respawned jet, not the corpse
 				}
 			}
@@ -816,6 +1012,53 @@ func TestBotsFight(t *testing.T) {
 	t.Logf("six experts, three minutes: %d kills", kills)
 	if splashes > 1 {
 		t.Fatalf("%d bots flew into the sea", splashes)
+	}
+}
+
+// cause is what the kill among events names as a slot's death, nil for none.
+func cause(events []map[string]any, slot int) any {
+	for _, e := range events {
+		if e["kind"] == "kill" && e["slot"] == slot {
+			return e["cause"]
+		}
+	}
+	return nil
+}
+
+// sunk reports whether a slot's death among events went into the sea: a kill
+// that names no cause - a midair, a wreck or a break-up names its own - of a
+// jet nobody had damaged.
+func sunk(events []map[string]any, slot int, a *craft) bool {
+	for _, e := range events {
+		if e["kind"] == "kill" && e["slot"] == slot {
+			return e["cause"] == nil && a.condition.Damager < 0
+		}
+	}
+	return false
+}
+
+// TestSunk: TestBotsFight's reading of a death. Into the sea is a kill naming
+// no cause of a jet nobody had damaged; a collision is no sea death however
+// undamaged the jet was, and a damaged jet's is the damager's kill.
+func TestSunk(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		death   func(i *instance)
+		damager int
+		want    bool
+	}{
+		{"the sea", func(i *instance) { i.kill(0, -1) }, -1, true},
+		{"a midair", func(i *instance) { i.fell(0, -1, "midair", 1) }, -1, false},
+		{"a wreck", func(i *instance) { i.fell(0, -1, "wreck", -1) }, -1, false},
+		{"a break-up", func(i *instance) { i.fell(0, -1, "breakup", -1) }, -1, false},
+		{"a damaged jet", func(i *instance) { i.kill(0, 1) }, 1, false},
+	} {
+		i, a, _ := pair(t, "furball")
+		a.condition.Damager = c.damager
+		c.death(i)
+		if got := sunk(i.events, 0, a); got != c.want {
+			t.Errorf("%s: sunk %v, want %v", c.name, got, c.want)
+		}
 	}
 }
 
@@ -1245,6 +1488,9 @@ func TestTeamsHoldFire(t *testing.T) {
 // weave and holds combat spread — line abreast, near 1.5 km — off his lead,
 // and the pair cruises on a common heading.
 func TestTeamsFormation(t *testing.T) {
+	if testing.Short() {
+		t.Skip("two minutes of simulated flight: the full suite (make test) runs it; TestTeamsHumanLead holds the form mode under -short")
+	}
 	g := New()
 	made, _ := g.Create(game.Session{Identifier: "form", Game: "air", Mode: "teams", Capacity: 16, Seed: 3,
 		Parameters: map[string]any{"bots": map[string]any{
@@ -1995,7 +2241,13 @@ func TestBotSpiral(t *testing.T) {
 
 // TestBandit: the SP joust harness — the bandit chases a mirrored straight
 // flier, closes, and eventually pulls the trigger; nothing crashes into the sea.
+// Four minutes of flight; -short flies the first merge, which the closing
+// needs, and leaves the mushing count to the full suite (make test).
 func TestBandit(t *testing.T) {
+	ticks := 60 * 240
+	if testing.Short() {
+		ticks = 60 * 30
+	}
 	b := NewBandit("expert", 9, "", false, false, "", 0, false) // guns-only, like the client joust
 	spawn := flight.New(aircraft.Get("fa18c"), flight.Environment{Frame: scene, Chart: scene, Seed: 9}, flight.World{Sea: sea})
 	spawn.State.Position = flight.Vec3{X: 2778, Y: altitude}
@@ -2013,7 +2265,7 @@ func TestBandit(t *testing.T) {
 	// Wiring invariants, not a lethality lottery: the bandit pursues (gets
 	// close), survives (sea, mush-lock), and the mirror/step plumbing holds.
 	closest, slowest := math.MaxFloat64, 0.0
-	for tick := 0; tick < 60*240; tick++ {
+	for tick := 0; tick < ticks; tick++ {
 		tow(player, flight.Inputs{Throttle: 0.45})
 		player.State.Encode(words)
 		b.Mirror(words, false, true)
@@ -2446,11 +2698,16 @@ func TestDecoySecondLookGivesUp(t *testing.T) {
 // TestSnapshotFullNearSet: the sticky near set admits ranks 0..near-1 and
 // retains members out to depart, so with 21..24 other aircraft it can hold
 // EVERY one of them and leave no far tail to rotate through. The rotation
-// window must survive that.
+// window must survive that. Without the guard 22 aircraft panic by the fourth
+// tick, so -short flies half a second of the four seconds.
 func TestSnapshotFullNearSet(t *testing.T) {
+	ticks := uint64(240)
+	if testing.Short() {
+		ticks = 30
+	}
 	for count := near + 2; count <= depart+1; count++ { // 22..25 aircraft: the window where the tail can empty
 		i := build(t, "furball", nil, count)
-		for tick := uint64(1); tick <= 240; tick++ {
+		for tick := uint64(1); tick <= ticks; tick++ {
 			i.Step(tick, nil)
 			i.Snapshot(tick)
 		}
@@ -3223,6 +3480,18 @@ func TestInputRetract(t *testing.T) {
 	}
 	if in := input(map[string]any{"launch": true}); in.Retract {
 		t.Error("a sample without retract must leave the bar extended")
+	}
+}
+
+// TestInputUnlocked: the wire's "unlocked" is the wing fold handle out of
+// LOCK, and a sample without it (an older client) keeps the wings spread and
+// locked, the ailerons with them.
+func TestInputUnlocked(t *testing.T) {
+	if in := input(map[string]any{"unlocked": true}); !in.Unlocked {
+		t.Error("THE POINT: unlocked sent: the wings must read unlocked")
+	}
+	if in := input(map[string]any{"flap": 2.0}); in.Unlocked {
+		t.Error("a sample without unlocked must leave the wings locked")
 	}
 }
 

@@ -7,12 +7,13 @@ id_taken() {
     dscl . -search /Groups PrimaryGroupID "$1" | grep -q PrimaryGroupID || dscl . -search /Users UniqueID "$1" | grep -q UniqueID
 }
 
-# id_free [other]: the lowest id from 400 that no user or group holds, never
-# other - the id given an account earlier in this run, which a directory that
-# has not yet published the new record would otherwise hand out twice.
+# id_free [other ...]: the lowest id from 400 that no user or group holds,
+# never one of others - the ids given accounts earlier in this run, which a
+# directory that has not yet published the new records would otherwise hand
+# out twice.
 id_free() {
     local id=400
-    while [ "$id" = "${1:-}" ] || id_taken "$id"; do
+    while [[ " $* " == *" $id "* ]] || id_taken "$id"; do
         id=$((id + 1))
     done
     echo "$id"
@@ -20,7 +21,9 @@ id_free() {
 
 # Create the _mochi group and user if they don't exist, on one id that no user
 # or group holds. The account is the same _mochi that mochi-server's package
-# creates - the two products share it.
+# creates. The world server no longer runs as it, but it is still made here,
+# as before, so that a mochi-server installed later finds it already in the
+# _mochi-world group below: that server never joins the group itself.
 ID=""
 if ! dscl . -read /Groups/_mochi &>/dev/null || ! dscl . -read /Users/_mochi &>/dev/null; then
     ID=$(id_free)
@@ -41,22 +44,48 @@ if ! dscl . -read /Users/_mochi &>/dev/null; then
     dscl . -create /Users/_mochi RealName "Mochi Server"
 fi
 
-# The world-status socket's group. mochi-server gives <data>/run/world.sock
-# this group, so a member of it may push world status; it is created here, by
-# the package that supplies the only thing which speaks to that socket. The
-# shipped daemon runs mochi-world as _mochi, which reaches the socket by
-# ownership; the group is what lets an operator run the world server under its
-# own account instead, without handing it the Mochi server's data directory.
+# The world server's own group and account. mochi-server gives its world
+# socket, /var/lib/mochi-run/world.sock, and its copies of the certificates it
+# is told to share, under /var/lib/mochi-run/certificates, this group, so a
+# member may push world status and serve those; the daemon runs as
+# _mochi-world, in it, and never as _mochi, which owns the Mochi server's
+# databases and keys. An earlier
+# package made the group alone. A new group and user take one id no user or
+# group holds, as _mochi's do; a user made for an existing group takes the
+# group's id when no user holds it, and the lowest free one otherwise.
+WORLD=""
 if ! dscl . -read /Groups/_mochi-world &>/dev/null; then
+    WORLD=$(id_free "$ID")
     dscl . -create /Groups/_mochi-world
-    dscl . -create /Groups/_mochi-world PrimaryGroupID $(id_free "$ID")
+    dscl . -create /Groups/_mochi-world PrimaryGroupID $WORLD
 fi
 
-# ...and the Mochi server's own account joins it: a process may give a file
-# only a group it is in, so without this the socket keeps the server's own
-# group. Supplementary groups are read at process start, so the socket takes
-# its group on the next mochi-server restart; until then mochi-world reaches
-# it by ownership exactly as before.
+if ! dscl . -read /Users/_mochi-world &>/dev/null; then
+    if [ -n "$WORLD" ]; then
+        GID=$WORLD
+        USER_ID=$WORLD
+    else
+        GID=$(dscl . -read /Groups/_mochi-world PrimaryGroupID | awk '{print $2}')
+        if dscl . -search /Users UniqueID "$GID" | grep -q UniqueID; then
+            USER_ID=$(id_free "$ID" "$GID")
+        else
+            USER_ID=$GID
+        fi
+    fi
+    dscl . -create /Users/_mochi-world
+    dscl . -create /Users/_mochi-world UniqueID $USER_ID
+    dscl . -create /Users/_mochi-world PrimaryGroupID $GID
+    dscl . -create /Users/_mochi-world UserShell /usr/bin/false
+    dscl . -create /Users/_mochi-world NFSHomeDirectory /var/lib/mochi-world
+    dscl . -create /Users/_mochi-world RealName "Mochi World Server"
+fi
+
+# ...and the Mochi server's own account joins the group: a process may give a
+# file only a group it is in, so without this the socket keeps the server's
+# own group, which the world server is not in, and no copy is made.
+# Supplementary groups are read at process start, so a mochi-server already
+# running takes the group at its next restart; until then this server cannot
+# push its listing or read a copy.
 if ! dseditgroup -o checkmember -m _mochi _mochi-world &>/dev/null; then
     dseditgroup -o edit -a _mochi -t user _mochi-world
 fi

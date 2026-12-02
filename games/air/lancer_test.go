@@ -432,7 +432,7 @@ func joust(t *testing.T, level string, seed uint64, pilot *lancer, seconds int, 
 	hit := map[*craft]struck{} // the last weapon to hit each jet
 	for tick := uint64(0); tick < uint64(seconds*60); tick++ {
 		data, mode, lock := pilot.fly(i, 0, bandit, tick)
-		i.Radar(0, mode, lock) // the report a client sends
+		i.Radar(0, mode, lock, 0) // the report a client sends
 		before := append([]*missile{}, i.flying...)
 		standing := map[*craft]bool{me: !felled(me), him: !felled(him)} // a fallen jet's damage clock stops: it reads as hit on every later step
 		i.Step(tick, map[int][]game.Input{0: {{Data: data}}})
@@ -802,6 +802,9 @@ func off(s *flight.State, point flight.Vec3) float64 {
 // TestLancerSteer: the stand-in's stick turns the flight path onto the
 // direction it wants inside the g it is allowed, and holds its height doing it.
 func TestLancerSteer(t *testing.T) {
+	if testing.Short() {
+		t.Skip("three minutes of simulated flight: the full suite (make test) runs it")
+	}
 	for _, c := range []struct {
 		name string
 		want flight.Vec3

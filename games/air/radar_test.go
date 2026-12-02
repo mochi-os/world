@@ -29,7 +29,7 @@ func TestRadarPoseWire(t *testing.T) {
 		what         string
 	}{{-9, 0, 0, "unreported"}, {2, 1, 0x80 | 1, "STT on 1"}, {1, -1, 1, "searching"}, {2, -1, 2, "STT holding nothing"}} {
 		if want.mode >= 0 {
-			i.Radar(0, want.mode, want.target)
+			i.Radar(0, want.mode, want.target, 0)
 		}
 		if got := pose(0, i.aircraft[0], flight.Vec3{})[34]; got != want.byte {
 			t.Errorf("%s: emitter byte %#x, want %#x", want.what, got, want.byte)
@@ -43,22 +43,22 @@ func TestRadarPoseWire(t *testing.T) {
 func TestRadarValidation(t *testing.T) {
 	i := build(t, "furball", nil, 2)
 
-	i.Radar(0, 2, 9) // slot 9 holds nothing
+	i.Radar(0, 2, 9, 0) // slot 9 holds nothing
 	if a := i.aircraft[0]; a.emitter != 2 || a.lock != -1 {
 		t.Errorf("lock on an absent slot: emitter %d lock %d, want 2/-1", a.emitter, a.lock)
 	}
 
-	i.Radar(0, 1, 1) // search never carries a target
+	i.Radar(0, 1, 1, 0) // search never carries a target
 	if a := i.aircraft[0]; a.emitter != 1 || a.lock != -1 {
 		t.Errorf("search with a target: emitter %d lock %d, want 1/-1", a.emitter, a.lock)
 	}
 
-	i.Radar(0, 7, 1) // nonsense mode: state unchanged
+	i.Radar(0, 7, 1, 0) // nonsense mode: state unchanged
 	if a := i.aircraft[0]; a.emitter != 1 || a.lock != -1 {
 		t.Errorf("nonsense mode moved state: emitter %d lock %d", a.emitter, a.lock)
 	}
 
-	i.Radar(0, 2, slot_most+1) // beyond the pose record's seven bits, where no aircraft sits
+	i.Radar(0, 2, slot_most+1, 0) // beyond the pose record's seven bits, where no aircraft sits
 	if a := i.aircraft[0]; a.lock != -1 {
 		t.Errorf("lock %d accepted beyond the wire's slot space", a.lock)
 	}
@@ -93,7 +93,7 @@ func TestRadarLocksAServerBot(t *testing.T) {
 	}
 
 	i, me, bot := joust()
-	i.Radar(0, 2, bot)
+	i.Radar(0, 2, bot, 0)
 	if me.emitter != 2 || me.lock != bot {
 		t.Fatalf("STT on the bot at slot %d: emitter %d lock %d", bot, me.emitter, me.lock)
 	}
@@ -116,7 +116,7 @@ func TestRadarLocksAServerBot(t *testing.T) {
 	park(me, flight.Vec3{X: 15000, Y: 3000}, flight.Vec3{X: -250})
 	brain.target = 0
 	brain.known[0] = &track{when: 120, position: me.model.State.Position, velocity: me.model.State.Velocity}
-	i.Radar(0, 2, bot)
+	i.Radar(0, 2, bot, 0)
 	i.hunt(bot, b, 120)
 	if brain.cranked != 120 {
 		t.Errorf("spiked by the pilot's STT at 15 km, the bot at slot %d did not crank", bot)

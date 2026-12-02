@@ -1,28 +1,40 @@
 [Unit]
 Description=Mochi world server
 Documentation=https://docs.mochi-os.org/
-After=network.target
+# Ordering only: a co-located Mochi server makes its world socket and the
+# certificates' copies in /run/mochi as it starts, so after a reboot they are
+# there before this server reads them.
+After=network.target mochi-server.service
 
 [Service]
 Type=simple
 ExecStart=/usr/sbin/mochi-world
-User=mochi
-Group=mochi
+# An account of its own, not mochi: the server takes unauthenticated traffic
+# from anyone, and the mochi account owns the Mochi server's databases and keys
+# and passes its admin socket's check. Its group, mochi-world, is what the Mochi
+# server gives its world socket and the certificates it is told to share.
+User=mochi-world
+Group=mochi-world
 Restart=on-failure
 RestartSec=5
 LimitNOFILE=65535
 
-# The built-in ACME mode answers HTTP-01 challenges on port 80, which needs
-# the bind capability as an unprivileged user. Harmless when ACME is unused.
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+# No capability. One that binds ports below 1024 would let this server take a
+# co-located Mochi server's ports while it restarts, obtain a certificate for
+# its domain, and collect its users' sign-in cookies. [acme] answers HTTP-01
+# challenges on port 80: where it is used and no Mochi server is installed, the
+# package adds the bind capability in the drop-in
+# /etc/systemd/system/mochi-world.service.d/acme.conf. The server drops it
+# again as it starts beside a Mochi server.
+CapabilityBoundingSet=
 
 # Sandboxing. The server writes only its ACME cache and stable-id file. When
-# listed it connects to the co-located Mochi server's world socket, which needs
-# no write access to the directory holding it: a read-only mount refuses writes
-# to files, directories and links, not a connect to a socket. Granting it would
-# let this process replace the sockets in that directory, the admin socket
-# among them. AF_UNIX is kept for that socket and for journald logging.
+# listed it connects to the co-located Mochi server's world socket in
+# /run/mochi, which needs no write access there: a read-only mount refuses
+# writes to files, directories and links, not a connect to a socket. Granting
+# it would let this process replace the socket and the certificates' copies
+# beside it, which it only reads. AF_UNIX is kept for that socket and for
+# journald logging.
 NoNewPrivileges=true
 ProtectSystem=strict
 ReadWritePaths=/var/lib/mochi-world

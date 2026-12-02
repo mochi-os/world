@@ -65,7 +65,10 @@ deploy() {
 	# which took production down on the 1.2 deploy. Keeping the installed
 	# file is dpkg's own default at that prompt; if a release ever needs a
 	# new key, the check in verify catches the refusal to start.
-	ssh "root@$host" "DEBIAN_FRONTEND=noninteractive apt update && DEBIAN_FRONTEND=noninteractive apt install -y -o Dpkg::Options::=--force-confold $flags mochi-world=$version"
+	# --no-remove: -y accepts whatever apt works out, and a world package that
+	# cannot be installed beside the host's mochi-server would otherwise be
+	# installed by removing it.
+	ssh "root@$host" "DEBIAN_FRONTEND=noninteractive apt update && DEBIAN_FRONTEND=noninteractive apt install -y --no-remove -o Dpkg::Options::=--force-confold $flags mochi-world=$version"
 	verify "$host"
 }
 

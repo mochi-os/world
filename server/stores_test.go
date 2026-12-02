@@ -9,6 +9,9 @@ package main
 import (
 	"testing"
 	"time"
+
+	"world/game"
+	"world/games/air"
 )
 
 // events reads stream messages until the wanted event kind arrives (the
@@ -109,6 +112,52 @@ func TestLoadout(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("guns session missing from the listing")
+	}
+}
+
+// TestAirInstanceRadiates: the session hands a client's radar report on only
+// through the radiator interface, asserted at run time, so an Air instance
+// whose Radar takes other arguments still compiles and every radar order is
+// silently dropped. Air's instance must be a radiator.
+func TestAirInstanceRadiates(t *testing.T) {
+	instance, err := air.New().Create(game.Session{Mode: "furball", Capacity: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := instance.(radiator); !ok {
+		t.Fatalf("THE POINT: the Air instance %T is not a radiator, so the session drops every radar report", instance)
+	}
+}
+
+// TestUnlockNamesTheReport: a radar report's sequence reaches the instance, and
+// the unlock the server sends when it breaks that lock names it, so a client
+// can tell an unlock its newer report has overtaken from one that answers it.
+// The prey leaving breaks the lock however the jets lie.
+func TestUnlockNamesTheReport(t *testing.T) {
+	s, err := sessions_create("air", "furball", "unlock test", 4, map[string]any{"missiles": true})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	join := func(name string) (*probe, int) {
+		p := dial(t)
+		p.send(t, map[string]any{"kind": "join", "session": s.identifier, "name": name, "protocol": protocol})
+		welcome := p.receive(t)
+		if text(welcome, "kind") != "welcome" {
+			t.Fatalf("%s not welcomed: %v", name, welcome)
+		}
+		return p, int(number(welcome, "slot"))
+	}
+	a, _ := join("alpha")
+	defer a.session.CloseWithError(0, "done")
+	b, prey := join("bravo")
+	defer b.session.CloseWithError(0, "done")
+	event_wait(t, a, "roster", 5*time.Second)
+	a.send(t, map[string]any{"kind": "radar", "mode": 2, "target": prey, "sequence": 7})
+	time.Sleep(200 * time.Millisecond) // a tick or more for the report to land before the prey goes
+	b.send(t, map[string]any{"kind": "leave"})
+	unlock := event_wait(t, a, "unlock", 5*time.Second)
+	if int(number(unlock, "target")) != prey || number(unlock, "sequence") != 7 {
+		t.Fatalf("unlock %v; want target %d and report 7", unlock, prey)
 	}
 }
 

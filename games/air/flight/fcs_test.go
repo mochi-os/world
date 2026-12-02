@@ -785,3 +785,44 @@ func TestRollAuthority(t *testing.T) {
 		}
 	}
 }
+
+// TestWingFold: the ailerons are faired before the wings fold and locked in
+// neutral while they are folded (NATOPS 2.11), and the roll goes to the
+// differential stabilators. Full lateral stick on deck gives 16 units of
+// differential stabilator with the wings spread and 20 with them folded, flaps
+// FULL (the full stabilator travel check), and 20 with the switch at AUTO (the
+// control check before taxi); the flaps are driven as ever.
+func TestWingFold(t *testing.T) {
+	const deg = math.Pi / 180
+	for _, run := range []struct {
+		name     string
+		flap     float64
+		unlocked bool
+		units    float64
+	}{
+		{"FULL, spread", 2, false, 16},
+		{"FULL, folded", 2, true, 20},
+		{"AUTO, spread", 0, false, 20},
+		{"AUTO, folded", 0, true, 20},
+	} {
+		m := aboard()
+		park(m, -30, 5)
+		for i := 0; i < 240*3; i++ {
+			m.Step(Inputs{Gear: true, Brake: true, Flap: run.flap, Unlocked: run.unlocked, Roll: 1})
+		}
+		f := m.State.Fcs
+		if units := math.Abs(f.Stabilator.Left-f.Stabilator.Right) / deg; math.Abs(units-run.units) > 0.1 {
+			t.Errorf("THE POINT: %s: full lateral stick gives %.2f units of differential stabilator, want %.0f", run.name, units, run.units)
+		}
+		faired := math.Abs(f.Aileron.Left) < 1e-9 && math.Abs(f.Aileron.Right) < 1e-9
+		if run.unlocked && !faired {
+			t.Errorf("THE POINT: %s: ailerons at %.2f and %.2f deg, want faired at neutral", run.name, f.Aileron.Left/deg, f.Aileron.Right/deg)
+		}
+		if !run.unlocked && math.Abs(f.Aileron.Left-f.Aileron.Right) < 10*deg {
+			t.Errorf("%s: ailerons at %.2f and %.2f deg, want them rolling with the stick", run.name, f.Aileron.Left/deg, f.Aileron.Right/deg)
+		}
+		if run.flap == 2 && f.Flap < 30*deg {
+			t.Errorf("%s: trailing edge flaps scheduled at %.1f deg, want them FULL folded or spread", run.name, f.Flap/deg)
+		}
+	}
+}

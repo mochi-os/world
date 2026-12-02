@@ -35,6 +35,7 @@ type Inputs struct {
 	Reverted   bool    // mission computer 1 lost, the host judging when (NATOPS 25.1): the flight control computer gets no g limiter or stores data and reverts to a 7.5 g aircraft with no roll rate limiting for stores
 	Held       float64 // internal wing fuel the INTR WING switch at INHIBIT holds out of the feed, kg (NATOPS 2.2.3.3): aboard and weighed, and not the engines' to burn; the host apportions the tanks, and the zero value holds none
 	Flap       float64 // flap switch: 0 = AUTO (the virtual schedule), 1 = HALF, 2 = FULL
+	Unlocked   bool    // the wing fold handle out of LOCK (NATOPS 2.11): from there until the wings are spread and locked again the ailerons are faired at neutral and the roll goes to the differential stabilators; the zero value is spread and locked, so a host that never sends it keeps the ailerons
 	Dump       bool    // fuel dump switch: burn() drains toward the bingo floor at the NATOPS rate while held on
 	Secure     [2]bool // per-engine fuel OFF: the throttle at OFF, the fire drill and the runaway shutdown (NATOPS 15.1); clearing it relights a rotor turning fast enough
 	Crank      [2]bool // ENG CRANK (NATOPS 2.1.1.6): the APU's air turning an engine's rotor for a start; the host gates it on the APU running

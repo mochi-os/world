@@ -38,6 +38,9 @@ func TestHuntSilence(t *testing.T) {
 			t.Fatalf("fox2 bot spawned with %d AMRAAMs — the pinned heater fit changed", a.amraams)
 		}
 	}
+	if testing.Short() {
+		t.Skip("the fit is checked; thirty seconds of simulated flight: the full suite (make test) runs it")
+	}
 	for tick := uint64(0); tick < 60*30; tick++ {
 		i.events = i.events[:0]
 		i.Step(tick, nil)
@@ -65,6 +68,9 @@ func TestHuntSilence(t *testing.T) {
 // rounds fly on to their last estimate. It knows only the long shot: every
 // launch comes from at least three quarters of its head-on reach.
 func TestNoviceFiresPairs(t *testing.T) {
+	if testing.Short() {
+		t.Skip("minutes of simulated flight: the full suite (make test) runs it")
+	}
 	made, err := (&Air{}).Create(game.Session{Identifier: "novicepairs", Game: "air", Mode: "joust",
 		Seed: 5,
 		Parameters: map[string]any{"missiles": true, "start": "bvr",
@@ -388,6 +394,9 @@ func TestHuntDefence(t *testing.T) {
 // outcome of symmetric competent BVR, so one seed cannot gate it. Seed 24 is
 // the one that cranked five kilometres inside the seam on a stale picture.
 func TestHuntSeam(t *testing.T) {
+	if testing.Short() {
+		t.Skip("minutes of simulated flight: the full suite (make test) runs it")
+	}
 	seeds := []uint64{11, 12, 13, 14, 24}
 	closing := 0
 	for _, seed := range seeds {
@@ -758,6 +767,42 @@ func TestJammerHolds(t *testing.T) {
 	a.emitter, a.lock = 1, -1
 	if i.radiating(201); c.loud {
 		t.Fatal("a fresh life radiated on the last life's paint")
+	}
+}
+
+// TestJammerHearsWhileListening: a set at OFF or STBY hears nothing, so a paint
+// then is not remembered, and the set switched to XMIT inside the hold stays
+// quiet until it is painted again; a paint heard at REC is remembered, and the
+// same switch radiates at once. An older client never reports its set deaf, and
+// it hears every paint as it always did. The client's countermeasures.ts
+// radiating() keeps the same memory.
+func TestJammerHearsWhileListening(t *testing.T) {
+	i, a, c, slot := radar_pair(t)
+	set := func(flags uint64) status {
+		next, ok := reported(map[string]any{"status": []any{flags}})
+		if !ok {
+			t.Fatalf("a status of flags %d was not read", flags)
+		}
+		return next
+	}
+	remembered := func(heard status, tick uint64) bool {
+		c.arm()
+		c.status, c.latest = heard, flight.Inputs{}
+		a.emitter, a.lock = 2, slot
+		i.radiating(tick)
+		a.emitter, a.lock = 1, -1
+		c.status, c.latest = set(7), flight.Inputs{Jammer: true}
+		i.radiating(tick + 3*60)
+		return c.loud
+	}
+	if remembered(set(7|32), 1000) {
+		t.Error("a paint at STBY was remembered: the set at XMIT three seconds on radiated")
+	}
+	if !remembered(set(7), 2000) {
+		t.Error("a paint heard at REC was forgotten: the set at XMIT three seconds on was quiet")
+	}
+	if !remembered(status{}, 3000) {
+		t.Error("a paint an older client's set heard was forgotten")
 	}
 }
 
@@ -1228,8 +1273,8 @@ func TestHumanLockIsHeld(t *testing.T) {
 	}
 	held := func(position, velocity flight.Vec3, ticks uint64) bool {
 		park(c, position, velocity)
-		i.Radar(own, 1, -1) // each case a fresh lock
-		i.Radar(own, 2, slot)
+		i.Radar(own, 1, -1, 0) // each case a fresh lock
+		i.Radar(own, 2, slot, 0)
 		for tick := uint64(1); tick <= ticks; tick++ {
 			i.locks(tick)
 		}
@@ -1255,10 +1300,128 @@ func TestHumanLockIsHeld(t *testing.T) {
 	}
 	// And the session holds every tick to it, before any input reads a lock.
 	park(c, flight.Vec3{X: -20000, Y: 3000}, flight.Vec3{X: 250})
-	i.Radar(own, 1, -1)
-	i.Radar(own, 2, slot)
+	i.Radar(own, 1, -1, 0)
+	i.Radar(own, 2, slot, 0)
 	i.Step(1, nil)
 	if a.emitter == 2 {
 		t.Error("a tick of the session kept a lock on a jet behind the radar")
+	}
+}
+
+// TestUnlockIsTold: a human whose lock the server breaks is told so, with an
+// "unlock" event naming his slot, the target he held and the sequence of the
+// report that locked it, or his radar would go on showing the lock; a target
+// already switched off would otherwise cost him the next one's, and a report
+// he has made since tells him this one is stale. A lock that holds raises
+// nothing, and nor does a bot's: its lock is the server's own.
+func TestUnlockIsTold(t *testing.T) {
+	i, a, c, slot := radar_pair(t)
+	a.bot = false
+	own := -1
+	for s, k := range i.aircraft {
+		if k == a {
+			own = s
+		}
+	}
+	reports := uint64(0)
+	told := func(position flight.Vec3, tick uint64) []map[string]any {
+		park(c, position, flight.Vec3{Z: 250})
+		i.Radar(own, 1, -1, reports+1)
+		i.Radar(own, 2, slot, reports+2)
+		reports += 2
+		i.events = nil
+		i.locks(tick)
+		return events(i, "unlock", -1)
+	}
+	if unlocks := told(flight.Vec3{X: -20000, Y: 3000}, 1); len(unlocks) != 1 || unlocks[0]["slot"] != own || unlocks[0]["target"] != slot || unlocks[0]["sequence"] != uint64(2) || own == slot || len(unlocks[0]) != 4 {
+		t.Errorf("a lock on a jet behind the radar was broken with %v: want one unlock naming slot %d, target %d and report 2", unlocks, own, slot)
+	}
+	c.alive = false
+	if unlocks := told(flight.Vec3{X: 20000, Y: 3000}, 101); len(unlocks) != 1 || unlocks[0]["target"] != slot || unlocks[0]["sequence"] != uint64(4) {
+		t.Errorf("a lock on a dead jet was broken with %v: want one unlock naming target %d and report 4", unlocks, slot)
+	}
+	c.alive = true
+	if unlocks := told(flight.Vec3{X: 20000, Y: 3000}, 201); len(unlocks) != 0 || a.emitter != 2 {
+		t.Errorf("a lock held 20 km ahead raised %v, emitter %d", unlocks, a.emitter)
+	}
+	a.bot = true
+	a.emitter, a.lock = 2, slot
+	park(c, flight.Vec3{X: -20000, Y: 3000}, flight.Vec3{Z: 250})
+	i.events = nil
+	i.locks(301)
+	if unlocks := events(i, "unlock", -1); len(unlocks) != 0 {
+		t.Errorf("a bot was told its lock broke: %v", unlocks)
+	}
+}
+
+// TestUnlockCooldown: a client locking a jet behind its radar every tick is
+// told of one broken lock a second, not sixty; the first goes at once, one
+// broken inside the cooldown is held and goes when it ends, naming the latest,
+// and a lock the server holds in the meantime takes back the one due for it.
+func TestUnlockCooldown(t *testing.T) {
+	i, a, c, slot := radar_pair(t)
+	a.bot = false
+	own := -1
+	for s, k := range i.aircraft {
+		if k == a {
+			own = s
+		}
+	}
+	third := *c
+	i.aircraft[50] = &third
+	behind, ahead := flight.Vec3{X: -20000, Y: 3000}, flight.Vec3{X: 20000, Y: 3000}
+	lock := func(target int, position flight.Vec3, tick uint64) []map[string]any {
+		park(c, position, flight.Vec3{Z: 250})
+		park(&third, position, flight.Vec3{Z: 250})
+		i.Radar(own, 2, target, 0)
+		i.events = nil
+		i.locks(tick)
+		return events(i, "unlock", -1)
+	}
+	if unlocks := lock(slot, behind, 1); len(unlocks) != 1 || unlocks[0]["target"] != slot {
+		t.Fatalf("a first broken lock was told %v; want it at once", unlocks)
+	}
+	flood := 0
+	for tick := uint64(2); tick <= 60; tick++ {
+		flood += len(lock(slot, behind, tick))
+	}
+	if flood != 0 {
+		t.Errorf("59 locks broken in the second told %d unlocks; want none until it is over", flood)
+	}
+	if unlocks := lock(50, behind, 60); len(unlocks) != 0 {
+		t.Errorf("a lock on another jet broken in the second told %v; want it held", unlocks)
+	}
+	if unlocks := lock(slot, behind, 61); len(unlocks) != 1 || unlocks[0]["target"] != slot {
+		t.Errorf("at the end of the cooldown %v; want one unlock, naming the latest target, slot %d", unlocks, slot)
+	}
+	// Tick 61 started another cooldown. One broken in it, with nothing more said
+	// of it, is still told when the cooldown ends, once.
+	if unlocks := lock(slot, behind, 70); len(unlocks) != 0 {
+		t.Fatalf("a lock broken inside the cooldown told %v", unlocks)
+	}
+	i.events = nil
+	i.locks(120)
+	if unlocks := events(i, "unlock", -1); len(unlocks) != 0 {
+		t.Errorf("at the last tick of the cooldown %v; want the unlock still held", unlocks)
+	}
+	i.locks(121)
+	if unlocks := events(i, "unlock", -1); len(unlocks) != 1 || unlocks[0]["target"] != slot {
+		t.Errorf("a lock broken inside the cooldown was not told when it ended: %v; want one naming slot %d", unlocks, slot)
+	}
+	i.locks(122)
+	if unlocks := events(i, "unlock", -1); len(unlocks) != 1 {
+		t.Errorf("it was told again: %v", unlocks)
+	}
+	// One the server goes on to hold has nothing to tell.
+	if unlocks := lock(slot, behind, 130); len(unlocks) != 0 {
+		t.Fatalf("a lock broken inside the cooldown told %v", unlocks)
+	}
+	if unlocks := lock(slot, ahead, 131); len(unlocks) != 0 || a.emitter != 2 {
+		t.Fatalf("a lock the server holds told %v, emitter %d", unlocks, a.emitter)
+	}
+	i.events = nil
+	i.locks(190)
+	if unlocks := events(i, "unlock", -1); len(unlocks) != 0 {
+		t.Errorf("an unlock due for a lock the server has gone on to hold was told: %v", unlocks)
 	}
 }

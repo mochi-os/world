@@ -200,8 +200,12 @@ func connection_read(l link, s *session, slot int) {
 			if mode < 0 || mode > 2 {
 				continue // the instance validates the target; a nonsense mode dies at the door
 			}
+			sequence := uint64(0)
+			if n := number(message, "sequence"); n > 0 && n < 1<<53 {
+				sequence = uint64(n) // an older client sends none, and is told 0
+			}
 			select {
-			case s.inbox <- order{kind: "radar", slot: slot, link: l, mode: mode, target: target}:
+			case s.inbox <- order{kind: "radar", slot: slot, link: l, mode: mode, target: target, sequence: sequence}:
 			case <-s.done:
 				return
 			default: // inbox full: a lost report re-sends nothing — the client's next state change supersedes

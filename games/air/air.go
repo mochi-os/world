@@ -450,7 +450,9 @@ type craft struct {
 	clouded    float64     // sim seconds since that bloom (large when none)
 	chaff      int         // chaff cartridges left this life (#43): its own magazine, so a flare programme no longer rations the radar defence and vice versa
 	loud       bool        // the jammer is RADIATING this tick (#31): armed (latest.Jammer) and painted by a threat, or within jam_hold of the last paint
-	painted    uint64      // the tick after a threat last painted this craft - a lock on it, or an active radar round hunting it; 0 never
+	painted    uint64      // the tick after a threat last painted this craft while its jammer set listened (REC or XMIT) - a lock on it, or an active radar round hunting it; 0 never
+	splinter   uint8       // the wreck that struck this craft with its pilot alive and nothing aboard alight, its pieces (scatter) or its airframe in a clip or a ram (collide), and nothing else having hurt it since; 0 none
+	shorn      bool        // that strike, or an earlier one of the same wreck, tore a wing off or broke the airframe up: whatever then ends the jet is the wreck's doing (doomed)
 	team       string      // "red"/"blue" in the teams mode, "" otherwise
 	kills      int
 	deaths     int
@@ -461,6 +463,11 @@ type craft struct {
 	status     status      // what this craft's side needs of its IFF and Link 16, as it last reported
 	reporting  bool        // it has reported one: an older client never does
 	told       status      // the status the session last sent out for it: none yet has no antenna, which no status has
+	relayed    uint64      // the tick after a change of its status last went out, 0 never (statuses)
+	due        int         // the slot after the target whose broken lock is yet to be told, 0 none (locks)
+	unlocked   uint64      // the tick after its last "unlock" went out, 0 never
+	reported   uint64      // the sequence of the last radar report applied (Radar)
+	broken     uint64      // the sequence of the report whose lock the unlock due was broken under
 	sight      flight.Vec3 // the 9M seeker's line, world frame, as the client last reported it (#103, #143)
 	slaved     bool        // it reported one: acquire searches along sight, not the nose cone
 }
@@ -557,6 +564,7 @@ func (a *craft) arm() {
 	a.ammunition = rounds
 	a.spent = 0 // a fresh life, a fresh expenditure record
 	a.painted = 0
+	a.splinter, a.shorn, a.due = 0, false, 0
 	a.charge = 0
 	// The magazine is the granted loadout's round count in the SMS firing
 	// order (#17). A fighting bot's brain counts its own heaters, b.missiles,
@@ -607,14 +615,19 @@ func (m *missile) burning() bool {
 }
 
 // wreck is a pilot-dead or ejected airframe that keeps flying until it hits
-// something or burns out; purely spectacle, no further scoring.
+// something or burns out. It scores nothing, but a jet that rams it meets it
+// as it would a living one (collide).
 type wreck struct {
 	model    *flight.Model
 	burn     [2]float64
 	life     float64
 	throttle float64 // the levers as the pilot left them: friction-held, and nobody moves them now
 	reheat   float64
-	lean     float64 // a small standing roll: no airframe is rigged perfectly, and a stick-free jet spirals rather than gliding flat
+	lean     float64     // a small standing roll: no airframe is rigged perfectly, and a stick-free jet spirals rather than gliding flat
+	slot     int         // whose pilot was lost: good only with a number not seen before, since the slot flies again
+	number   uint8       // the wreck's own name on the wire, 1-255 and never 0, so a client keeps one mesh per wreck while the list is pruned
+	flown    uint64      // the tick after its model last flew as the jet (judge): drift leaves it that tick, as it has flown it already; 0 for a wreck that has not
+	body     battle.Body // what collide strikes: the airframe's shared parts and the model's damage, built once; its rails are read from the model each tick, as a living jet's are (battle.Advance)
 }
 
 type instance struct {
@@ -628,10 +641,10 @@ type instance struct {
 	opening     Opening // the BVR joust's drawn start (#46)
 	tank        float64 // spawn fuel load, kg (the session's "fuel" parameter, in pounds on the wire)
 	environment flight.Environment
-	wakes       flight.Wakes    // every jet's trailing vortices, laid from its track: each jet flies through the others' and, once it is old enough, its own
-	debris      []battle.Debris // every kill's wreckage while it can still strike (battle/debris.go): laid where the jet fell, met each tick
-	sky         string          // session cloud preset (bot visibility occlusion)
-	night       bool            // session time of day (bot visual range and glare)
+	wakes       flight.Wakes // every jet's trailing vortices, laid from its track: each jet flies through the others' and, once it is old enough, its own
+	debris      []cloud      // the wreckage of every airframe that broke up, while it can still strike (battle/debris.go): laid where it broke, met each tick
+	sky         string       // session cloud preset (bot visibility occlusion)
+	night       bool         // session time of day (bot visual range and glare)
 	cheat       struct {
 		invulnerable bool // humans take no weapon damage; bots still do (crashes still kill)
 		ammunition   bool // guns and missiles never deplete — humans and bots alike
@@ -643,6 +656,7 @@ type instance struct {
 	flying   []*missile
 	rounds   []battle.Round // gun rounds in flight: spawned by guns(), flown and resolved by fly() (#real-TOF)
 	wrecks   []*wreck
+	downed   uint8 // the last wreck's number (down): 1-255, wrapping back to 1
 	launched uint64
 	events   []map[string]any
 	finished bool
@@ -1048,7 +1062,9 @@ func (i *instance) Join(player game.Player) (map[string]any, error) {
 	if i.mode == "joust" && len(i.aircraft) == 2 && !i.started {
 		// The pair is complete THIS instant: the match starts, and both merge
 		// fresh and simultaneously however long the first arrival sat frozen.
+		// Nothing of a pilot who came and went before is left in it.
 		i.started = true
+		i.decided, i.wrecks, i.debris = nil, nil, nil
 		if i.apart > 0 {
 			// BVR start (#32): no merge hold — the derived separation is the
 			// organisation phase, and the fighton releases both clients now.
@@ -1132,6 +1148,13 @@ func (i *instance) merge() {
 	}
 }
 
+// finite reports whether every value of a flight state is a number: one that
+// is not has no place.
+func finite(s *flight.State) bool {
+	sum := s.Position.Length() + s.Velocity.Length() + s.Omega.Length() + s.Attitude.W + s.Attitude.X + s.Attitude.Y + s.Attitude.Z
+	return !math.IsNaN(sum) && !math.IsInf(sum, 0)
+}
+
 // intact reports whether a flight state is one an airframe can be in: every
 // value a number, under 1,500 m/s (Mach 4.4 at sea level) and turning under
 // 15 rad/s, where a wingtip six metres out already pulls 138 g. Healthy fights
@@ -1175,6 +1198,7 @@ func input(data map[string]any) flight.Inputs {
 		Onspeed:    flag("onspeed"),                   // the pitch trim alone back to on-speed; an older client never sends it
 		Held:       math.Max(0, number(data, "held")), // wing fuel held at INHIBIT, kg: it only takes from what the engines may burn
 		Flap:       clamp(number(data, "flap"), 0, 2),
+		Unlocked:   flag("unlocked"), // the wing fold handle out of LOCK: the ailerons faired, which only takes roll away; an older client never sends it and keeps them
 		Brake:      flag("brake"),
 		Bypass:     flag("bypass"),       // the ANTI SKID switch OFF; an older client never sends it and keeps protected brakes
 		Steering:   position("steering"), // nosewheel steering: -1 off, 0 LOW, +1 HI; absent reads LOW
@@ -1249,6 +1273,11 @@ func (i *instance) Step(tick uint64, inputs map[int][]game.Input) {
 		order = append(order, slot)
 	}
 	sort.Ints(order)
+	// A joust's waiting room flies nothing and loses nothing: no physics runs
+	// until the pair is complete, and no edge is taken from a jet held at the
+	// ring. An ejection there would leave the pilot's jet a wreck and the
+	// match decided before it began.
+	waiting := i.mode == "joust" && !i.started
 	for _, slot := range order {
 		list := inputs[slot]
 		a := i.aircraft[slot]
@@ -1258,6 +1287,9 @@ func (i *instance) Step(tick uint64, inputs map[int][]game.Input) {
 		previous := a.latest                                // edges span the batch boundary: a held button is one press, not one per sample
 		a.sight, a.slaved = sighted(list[len(list)-1].Data) // the newest sample carries it, as it does the status
 		for _, sample := range list {
+			if waiting {
+				break
+			}
 			in := input(sample.Data)
 			// Flare and missile are EDGES with server-side cooldowns, never
 			// levels: as levels, every input sample fired (up to 64/tick), so
@@ -1367,12 +1399,20 @@ func (i *instance) Step(tick uint64, inputs map[int][]game.Input) {
 			return
 		}
 		// The damage cascade: fires feed or starve on the throttle, fuel
-		// fires run their fuse, weakened wings shed under g.
+		// fires run their fuse, weakened wings shed under g. A break-up under
+		// g (an explosion with the fuse still burning) is the pilot's own,
+		// not a wreck's whose strike had not yet doomed the jet: one whose
+		// pieces lit the fuel or tore a wing off keeps its claim.
+		doomed := a.doomed()
 		for _, event := range battle.Advance(&a.body, a.model, a.latest.Throttle, a.latest.Secure, 60, i.environment.Seed, uint64(slot), tick) {
+			if event.Kind == "explode" && a.condition.Fuse > 0 && !doomed {
+				a.splinter = 0
+			}
 			i.raise(slot, event)
 		}
 		if a.alive && a.condition.Killed {
 			i.down(slot, a, "pilot")
+			i.wrecks[len(i.wrecks)-1].flown = tick + 1
 			return
 		}
 		if !a.alive {
@@ -1452,6 +1492,7 @@ func (i *instance) Step(tick uint64, inputs map[int][]game.Input) {
 	i.pursue(dt, tick)
 	i.scatter(dt, tick)
 	i.drift(dt)
+	i.collide(dt)
 	i.settle(tick)
 }
 
@@ -1572,9 +1613,13 @@ func (i *instance) scatter(dt float64, tick uint64) {
 				continue // pieces pass through a human under the cheat, as rounds do
 			}
 			state := &a.model.State
+			whole := !a.condition.Killed && !alight(&a.condition)
 			hit, events, _ := d.Meet(clock, dt, state.Position, state.Velocity, state.Attitude, &a.body, seed, uint64(slot), tick)
 			if !hit {
 				continue
+			}
+			if d.wreck == 0 || whole {
+				a.struck(d.wreck, events, false) // a fire already burning is not these pieces'
 			}
 			i.events = append(i.events, map[string]any{"kind": "hit", "slot": slot, "by": -1, "count": 1})
 			for _, event := range events {
@@ -1583,6 +1628,87 @@ func (i *instance) scatter(dt float64, tick uint64) {
 		}
 	}
 }
+
+// cloud is one airframe's wreckage (battle.Debris) and, when a ram broke up a
+// wreck (collide), that wreck's number, 0 for any other: a joust's winner its
+// pieces kill dies of the wreck, as in the ram (claimed).
+type cloud struct {
+	battle.Debris
+	wreck uint8
+}
+
+// alight reports whether anything aboard burns: the fuel, an engine or a store.
+func alight(c *battle.Condition) bool {
+	if c.Burning || c.Fire[0] > 0 || c.Fire[1] > 0 {
+		return true
+	}
+	for _, fuse := range c.Cook {
+		if fuse > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// wounded records a player's damage to the craft: the kill's credit (credit),
+// and no longer a wreck's alone.
+func (a *craft) wounded(by int) {
+	a.condition.Damager, a.condition.Damaged = by, 0
+	a.splinter, a.shorn = 0, false
+}
+
+// blasted records a warhead's burst beside the craft. The kill's credit is
+// the shooter's whatever the burst did, as a fused round's always has been,
+// but only a burst that harmed the jet - an outright kill, or a fragment that
+// struck - ends a wreck's claim on it (wounded): the AIM-120 fuses out to
+// round.Fuse, beyond its warhead's fringe, and a burst there does nothing.
+func (a *craft) blasted(by int, kill bool, events []battle.Event, hits []flight.Vec3) {
+	if kill || len(events) > 0 || len(hits) > 0 {
+		a.wounded(by)
+		return
+	}
+	a.condition.Damager, a.condition.Damaged = by, 0
+}
+
+// struck records a strike by wreck number, or with 0 by any other wreckage,
+// on a craft whose pilot lived and which had nothing aboard alight, with what
+// the strike did to the airframe (events) and whether it broke it up (broken,
+// a ram): the wreck's claim on it (doomed), or the end of an earlier one. A
+// wing torn off, or the airframe blown up, shears it; a tail tip the jet flies
+// on from does not. A later strike by the same wreck - the next tick of the
+// same clip, or its pieces - leaves a shearing standing.
+func (a *craft) struck(number uint8, events []battle.Event, broken bool) {
+	kept := number != 0 && number == a.splinter && a.shorn
+	a.splinter, a.shorn = number, number != 0 && (broken || kept)
+	for _, event := range events {
+		if number != 0 && (event.Kind == "explode" || event.Kind == "shed" && a.winged(event.Surface)) {
+			a.shorn = true
+		}
+	}
+}
+
+// winged reports whether surface is one of the craft's wings.
+func (a *craft) winged(surface int) bool {
+	if a.body.Airframe == nil {
+		return false
+	}
+	surfaces := a.body.Airframe.Surfaces
+	return surface >= 0 && surface < len(surfaces) && surfaces[surface].Kind == flight.Wing
+}
+
+// doomed reports whether a wreck has killed the craft: its pilot, the
+// airframe by the fuel fire it lit, which nothing puts out, or the airframe
+// it broke up or tore a wing off, after which the sea, an ejection or a
+// break-up under g is its doing too.
+func (a *craft) doomed() bool {
+	return a.splinter != 0 && (a.condition.Killed || a.condition.Burning || a.shorn)
+}
+
+// claimed reports whether a death in a joust is a wreck's (doomed): it is
+// nobody's kill, its kill event names the wreck by its number, and the winner
+// keeps the win (reckon). The other modes leave it with whoever last damaged
+// the jet.
+func (i *instance) claimed(a *craft) bool { return i.mode == "joust" && a.doomed() }
 
 // credit names the killer: the last player to damage this aircraft within
 // the last minute, else the environment.
@@ -1613,23 +1739,37 @@ func (i *instance) raise(slot int, event battle.Event) {
 				i.events = append(i.events, map[string]any{"kind": "store", "slot": slot, "name": name})
 			}
 		}
+	case "pilot":
+		// Told by down at the judge, if the jet lives that long: one that
+		// breaks up first was never left to fly on without him.
 	default:
 		i.events = append(i.events, map[string]any{"kind": event.Kind, "slot": slot, "engine": event.Engine, "surface": event.Surface})
 	}
 }
 
 // down retires a flying airframe whose pilot is gone — killed or ejected.
-// The jet flies on as a wreck; the slot dies for scoring and respawn.
+// The jet flies on whole as a wreck, so it strews no wreckage (fell); the slot
+// dies for scoring and respawn.
 func (i *instance) down(slot int, a *craft, reason string) {
-	i.events = append(i.events, map[string]any{"kind": reason, "slot": slot, "by": credit(a)})
-	i.kill(slot, credit(a)) // while the model still exists: the kill event carries its position
+	by := credit(a)
+	if i.claimed(a) {
+		by = -1
+	}
+	i.events = append(i.events, map[string]any{"kind": reason, "slot": slot, "by": by})
+	i.die(slot, by, "", -1) // while the model still exists: the kill event carries its position
 	// The stick is spring-centred, so it returns to neutral and the FCS holds
 	// attitude; the THROTTLE is friction-held and stays exactly where he left
 	// it. Zeroing both spooled every wreck to idle, which is the one thing
 	// that does not happen — an unattended jet flies on at cruise power.
+	i.downed++
+	if i.downed == 0 {
+		i.downed = 1 // 0 names no wreck
+	}
 	i.wrecks = append(i.wrecks, &wreck{model: a.model, burn: a.condition.Fire, life: derelict,
 		throttle: a.latest.Throttle, reheat: a.latest.Reheat,
-		lean: 0.10 * (2*battle.Roll(i.environment.Seed, uint64(slot), 71) - 1)})
+		lean: 0.10 * (2*battle.Roll(i.environment.Seed, uint64(slot), 71) - 1),
+		slot: slot, number: i.downed,
+		body: battle.Body{Airframe: a.model.Airframe, Parts: battle.Parts(a.model.Airframe), Damage: &a.model.State.Damage}})
 	a.model = nil
 }
 
@@ -1640,15 +1780,30 @@ func (i *instance) eject(slot int, a *craft) {
 }
 
 // drift flies the wrecks: stick free, the throttle as the pilot left it, and a
-// small standing roll, burning until they hit the sea or burn out.
+// small standing roll, burning until they hit the sea or burn out. One the
+// model has flown past what an airframe can be in (intact) breaks up where it
+// stood before the step: its debris is strewn under its number and its
+// "shatter" says so, as a ram's does. A state that is not a number has no
+// place to break up and meets nothing, and is dropped quietly.
 func (i *instance) drift(dt float64) {
 	keep := i.wrecks[:0]
 	for _, w := range i.wrecks {
+		if w.flown == i.stepped+1 {
+			keep = append(keep, w) // lost in judge: its model has flown this tick as the jet
+			continue
+		}
 		w.life -= dt
+		whole := w.model.State
 		for substep := 0; substep < 4; substep++ {
 			w.model.Step(flight.Inputs{Throttle: w.throttle, Reheat: w.reheat, Lean: w.lean})
 		}
 		state := &w.model.State
+		if !intact(state) {
+			if finite(state) {
+				i.shatter(&whole, w.number)
+			}
+			continue
+		}
 		if w.life <= 0 || w.model.Altitude() <= sea || state.Gear.Contact >= 0 {
 			i.events = append(i.events, map[string]any{
 				"kind":     "splash",
@@ -1754,8 +1909,7 @@ func (i *instance) fly(dt float64, tick uint64) {
 			if !hit {
 				continue
 			}
-			a.condition.Damager = round.Shooter
-			a.condition.Damaged = 0
+			a.wounded(round.Shooter)
 			for _, event := range events {
 				if event.Kind == "hit" {
 					i.events = append(i.events, map[string]any{"kind": "hit", "slot": slot, "by": round.Shooter, "count": event.Count})
@@ -2192,10 +2346,9 @@ func (i *instance) fly_radar(m *missile, dt float64, tick uint64) bool {
 		if i.cheat.invulnerable && !target.bot {
 			return false // the fuse fires but the warhead cannot hurt a human under the cheat
 		}
-		kill, events, _ := battle.Warhead(battle.Radar, burst, m.velocity.Subtract(target.model.State.Velocity).Length(), target.model.State.Position, target.model.State.Attitude,
+		kill, events, hits := battle.Warhead(battle.Radar, burst, m.velocity.Subtract(target.model.State.Velocity).Length(), target.model.State.Position, target.model.State.Attitude,
 			&target.body, i.environment.Seed, uint64(m.shooter), tick)
-		target.condition.Damager = m.shooter
-		target.condition.Damaged = 0
+		target.blasted(m.shooter, kill, events, hits)
 		for _, event := range events {
 			if event.Kind != "explode" {
 				i.raise(m.target, event)
@@ -2309,9 +2462,8 @@ func (i *instance) pursue(dt float64, tick uint64) {
 					continue // the fuse fires but the warhead cannot hurt a human under the cheat
 				}
 				burst := target.model.State.Position.Subtract(closest) // the missile at its nearest point, anchored to the target
-				kill, events, _ := battle.Blast(burst, closure.Length(), target.model.State.Position, target.model.State.Attitude, &target.body, i.environment.Seed, uint64(m.shooter), tick)
-				target.condition.Damager = m.shooter
-				target.condition.Damaged = 0
+				kill, events, hits := battle.Blast(burst, closure.Length(), target.model.State.Position, target.model.State.Attitude, &target.body, i.environment.Seed, uint64(m.shooter), tick)
+				target.blasted(m.shooter, kill, events, hits)
 				for _, event := range events {
 					if event.Kind != "explode" {
 						i.raise(m.target, event)
@@ -2463,20 +2615,34 @@ func mask(a *flight.Airframe, element []float64) int {
 // In joust mode the first kill decides the match (reckon).
 func (i *instance) kill(victim int, by int) { i.fell(victim, by, "", -1) }
 
-// fell is the death itself: the scoring, the respawn wait, the kill event -
+// fell is the death of an airframe that breaks up: it strews its wreckage
+// where it falls (strew), then dies (die). A pilot who is lost while the
+// airframe flies on whole dies without it (down).
+func (i *instance) fell(victim int, by int, cause string, other int) map[string]any {
+	if a := i.aircraft[victim]; a != nil && a.alive && a.model != nil {
+		i.strew(&a.model.State, 0)
+	}
+	return i.die(victim, by, cause, other)
+}
+
+// die is the death itself: the scoring, the respawn wait, the kill event -
 // carrying the cause and the other party when there is one to name, as a
-// midair has - and the joust's decision.
-func (i *instance) fell(victim int, by int, cause string, other int) {
+// midair has - and the joust's decision. A death a wreck claims (claimed) is
+// the wreck's: it is nobody's kill, and it names the wreck by its number,
+// never by the slot that flew it, beside the cause that tells how he died. It
+// returns the kill event, nil when the victim was already down, so a caller
+// can name more of what killed him.
+func (i *instance) die(victim int, by int, cause string, other int) map[string]any {
 	a := i.aircraft[victim]
 	if a == nil || !a.alive {
-		return
+		return nil
 	}
 	a.alive = false
 	a.wait = pause
 	a.deaths++
-	if a.model != nil {
-		i.debris = append(i.debris, battle.Debris{Origin: a.model.State.Position, Velocity: a.model.State.Velocity, Time: float64(i.stepped) / 60,
-			Wind: flight.Wind(a.model.State.Position, float64(i.stepped)/60, i.environment), Up: i.environment.Theatre().Up(a.model.State.Position)})
+	wreck := uint8(0)
+	if i.claimed(a) {
+		by, wreck = -1, a.splinter
 	}
 	if killer := i.aircraft[by]; by >= 0 && killer != nil {
 		// Friendly fire is live in the teams mode, and it costs: a teammate
@@ -2498,13 +2664,34 @@ func (i *instance) fell(victim int, by int, cause string, other int) {
 	if cause != "" {
 		event["cause"], event["other"] = cause, other
 	}
+	if wreck != 0 {
+		event["wreck"] = int(wreck)
+	}
 	if i.score != nil {
 		event["score"] = map[string]any{"red": i.score["red"], "blue": i.score["blue"]}
 	}
 	i.events = append(i.events, event)
 	if i.mode == "joust" && !i.finished {
-		i.reckon(victim, by)
+		i.reckon(victim, by, wreck != 0)
 	}
+	return event
+}
+
+// shatter is a wreck breaking up: its debris strewn under its number where it
+// stood, and the event that says so.
+func (i *instance) shatter(s *flight.State, number uint8) {
+	i.strew(s, number)
+	i.events = append(i.events, map[string]any{"kind": "shatter", "wreck": int(number),
+		"position": []float64{s.Position.X, s.Position.Y, s.Position.Z}})
+}
+
+// strew lays the wreckage of an airframe breaking up where it stands: a jet's
+// where it falls (fell), and a wreck's, under its number, when a ram breaks it
+// up (collide).
+func (i *instance) strew(s *flight.State, wreck uint8) {
+	clock := float64(i.stepped) / 60
+	i.debris = append(i.debris, cloud{Debris: battle.Debris{Origin: s.Position, Velocity: s.Velocity, Time: clock,
+		Wind: flight.Wind(s.Position, clock, i.environment), Up: i.environment.Theatre().Up(s.Position)}, wreck: wreck})
 }
 
 // verdict is a joust's first kill, waiting to know whether it was a trade. tick
@@ -2522,10 +2709,15 @@ type verdict struct {
 // nothing of that can (settle), and the survivor dying first is the trade, a
 // mutual kill: both down, nobody wins, and no loser either. Any death counts,
 // a midair and the sea included: inside that window it is the fight that
-// killed him.
-func (i *instance) reckon(victim int, by int) {
+// killed him. The one exception is the fallen jet's own wreck: the winner
+// whole when it struck him - his pilot alive, nothing aboard alight - who dies
+// ramming it, of what a clip of it tore, or of the pieces his ram broke it into
+// (claimed), keeps the win.
+func (i *instance) reckon(victim int, by int, claimed bool) {
 	if d := i.decided; d != nil {
-		if victim == d.winner {
+		if victim == d.winner && claimed {
+			i.finish(d.winner, d.loser)
+		} else if victim == d.winner {
 			i.finish(-1, -1)
 		}
 		return
@@ -2553,9 +2745,11 @@ func (i *instance) settle(tick uint64) {
 
 // undecided reports whether anything can still down the winner of a decided
 // joust: the missiles and gun rounds the fallen jet fired by its kill and still
-// in flight (whatever its slot fires later is not the fallen jet's), its wreckage while
-// the cloud lasts (a joust's only cloud is its kill's), or a fire burning in
-// the winner. A fuel fire runs to the explosion or the pilot's ejection, a
+// in flight (whatever its slot fires later is not the fallen jet's), the cloud
+// it strewed if it broke up (a pilot lost strews none), the winner's pilot
+// killed and yet to be judged, or a fire burning in the winner. Its wreck holds
+// nothing, flying on whole or broken up by a ram: a death of it keeps the win
+// (reckon). A fuel fire runs to the explosion or the pilot's ejection, a
 // store's to its cook-off unless the round leaves the rail, an engine's until
 // it is starved out or reaches the fuel: each of them ends.
 func (i *instance) undecided(d *verdict, tick uint64) bool {
@@ -2570,8 +2764,8 @@ func (i *instance) undecided(d *verdict, tick uint64) bool {
 		}
 	}
 	clock := float64(tick) / 60
-	for _, cloud := range i.debris {
-		if _, _, _, alive := cloud.Cloud(clock); alive {
+	for _, c := range i.debris {
+		if _, _, _, alive := c.Cloud(clock); alive && c.wreck == 0 {
 			return true
 		}
 	}
@@ -2579,16 +2773,7 @@ func (i *instance) undecided(d *verdict, tick uint64) bool {
 	if a == nil || !a.alive {
 		return false
 	}
-	c := &a.condition
-	if c.Burning || c.Fire[0] > 0 || c.Fire[1] > 0 {
-		return true
-	}
-	for _, fuse := range c.Cook {
-		if fuse > 0 {
-			return true
-		}
-	}
-	return false
+	return a.condition.Killed || alight(&a.condition) // a pilot killed by the fight's last round dies at the next tick's judge
 }
 
 // finish records the joust outcome.
@@ -2613,8 +2798,9 @@ func (i *instance) finish(winner int, loser int) {
 // count kills from the kill events.
 const (
 	near = 20 // rank at which a remote ENTERS the recipient's sticky near set
-	// wreck_record is the packed derelict: position, attitude, velocity, burn.
-	wreck_record = 34
+	// wreck_record is the packed derelict: position, attitude, velocity, burn,
+	// then the slot whose pilot was lost and the wreck's number (derelicts).
+	wreck_record = 36
 	// pose_record is the packed aircraft. The uint16 at 35 is the gun
 	// expenditure, which is what lets a recipient's recording say how much
 	// anyone else shot: a client can see a neighbour's trigger flag at 20 Hz
@@ -2743,13 +2929,17 @@ func pose(slot int, a *craft, origin flight.Vec3) []byte {
 }
 
 // Radar records a client's emitter report (#30): 0 silent, 1 search, 2 STT
-// with the locked slot. The wire promises nothing — the mode is gated at the
-// door, the target must name a present aircraft, and only STT carries one.
-func (i *instance) Radar(slot int, mode int, target int) {
+// with the locked slot, and the report's sequence, which an "unlock" names so
+// the client can tell one that answers its latest report from one its newer
+// report has already overtaken. The wire promises nothing — the mode is gated
+// at the door, the target must name a present aircraft, and only STT carries
+// one.
+func (i *instance) Radar(slot int, mode int, target int, sequence uint64) {
 	a := i.aircraft[slot]
 	if a == nil || a.bot || mode < 0 || mode > 2 {
 		return
 	}
+	a.reported = sequence
 	if mode != 2 {
 		target = -1
 	}
@@ -2768,13 +2958,16 @@ func (i *instance) Radar(slot int, mode int, target int) {
 // them, which antenna the transponder answers on, whether its MIDS terminal is
 // sending on Link 16, and the slots its radar holds as tracks, which the
 // terminal gives to the net. Client-reported, as the emitter is, and relayed
-// for the clients to judge: the server decides nothing by it.
+// for the clients to judge: the server decides nothing by it. deaf rides the
+// same flags, but is the server's alone (radiating) and never relayed: the
+// jammer set is not listening, at OFF, STBY or BIT or without ac power.
 type status struct {
 	reply     bool
 	challenge bool
 	link      bool
 	antenna   string // "upper", "both" or "lower" (NATOPS 23.6.2.8)
 	tracks    []int
+	deaf      bool
 }
 
 // standing is the status of a craft that has reported none: everything on, as
@@ -2819,7 +3012,8 @@ func whole(entry any) (int, bool) {
 // reported reads the status an input sample carries, if it carries one: an
 // array, packed small because the datagram has no room for named fields - its
 // first number the flags (reply 1, challenge 2, link 4, the upper antenna 8,
-// the lower 16) and the rest the tracks. The wire promises nothing: the tracks
+// the lower 16, the jammer set deaf 32, which an older client never sets and so
+// hears every paint) and the rest the tracks. The wire promises nothing: the tracks
 // are whole slot numbers no higher than slot_most, each once, and no more of
 // them than tracked.
 func reported(data map[string]any) (status, bool) {
@@ -2831,7 +3025,7 @@ func reported(data map[string]any) (status, bool) {
 	if !ok || flags < 0 {
 		return status{}, false
 	}
-	next := status{reply: flags&1 != 0, challenge: flags&2 != 0, link: flags&4 != 0, antenna: "both"}
+	next := status{reply: flags&1 != 0, challenge: flags&2 != 0, link: flags&4 != 0, antenna: "both", deaf: flags&32 != 0}
 	if flags&8 != 0 {
 		next.antenna = "upper"
 	} else if flags&16 != 0 {
@@ -2861,7 +3055,10 @@ const jam_hold = 8 * 60
 
 // radiating settles each jet's jammer for this tick (#31): armed, and painted
 // by a threat within jam_hold - a hostile STT holding it, or an active radar
-// round hunting it. The armed state is the pilot's standing decision; whether
+// round hunting it - that the set heard. A set at OFF or STBY is not listening
+// (deaf) and remembers no paint, so switching it to XMIT radiates only on the
+// next; at REC or XMIT it remembers, as the client's countermeasures.ts
+// radiating() does. The armed state is the pilot's standing decision; whether
 // it radiates right now follows the threat picture, so forgetting it armed is
 // a carried risk rather than a constant beacon. Bots pass through the same
 // truth (settled 2026-08-13: same equipment, same trade-offs): their
@@ -2885,12 +3082,22 @@ func (i *instance) radiating(tick uint64) {
 				painted = true
 			}
 		}
-		if painted {
+		if painted && !a.status.deaf {
 			a.painted = tick + 1 // the tick after, so zero stays "never"
 		}
 		a.loud = a.latest.Jammer && a.painted > 0 && tick+1-a.painted <= jam_hold
 	}
 }
+
+// relay_cooldown is the fewest ticks between one slot's changes of status, and
+// between its "unlock" events: each goes to everyone's reliable queue, and a
+// client that flips its radar or its avionics every tick would fill them. A
+// change inside it is held and goes as soon as it may, so nothing is lost.
+const relay_cooldown = 60
+
+// cooling reports whether a slot's last relay - the tick after it went out, 0
+// for none - is still inside the cooldown.
+func cooling(last uint64, tick uint64) bool { return last != 0 && tick+1-last < relay_cooldown }
 
 // statuses sends each craft's status to the session when it changes, and all
 // of them every two seconds for a client that joined since. A bot's is its own
@@ -2906,8 +3113,13 @@ func (i *instance) statuses(tick uint64) {
 		} else if a.reporting {
 			now = a.status
 		}
-		if now.same(a.told) && tick%120 != 0 {
-			continue
+		if tick%120 != 0 {
+			if now.same(a.told) || (!a.bot && cooling(a.relayed, tick)) {
+				continue // a change held is due again next tick
+			}
+			if a.told.antenna != "" { // the first is the session's own, and starts no cooldown for what he reports
+				a.relayed = tick + 1
+			}
 		}
 		a.told = now
 		tracks := append([]int{}, now.tracks...)
@@ -3062,8 +3274,8 @@ func (i *instance) Snapshot(tick uint64) map[string]any {
 		poses[self] = map[string]any{"blob": blob, "missiles": darts, "origin": []float64{origin.X, origin.Y, origin.Z}}
 	}
 	// Wrecks: global, capped, wreck_record-byte records (position from the
-	// anchor, attitude, velocity, burn). The anchor is the first wreck's
-	// position, sent in full; the others lie within a fight's reach of it.
+	// anchor, attitude, velocity, burn, slot, number). The anchor is the first
+	// wreck's position, sent in full; the others lie within a fight's reach of it.
 	limit := len(i.wrecks)
 	if limit > 4 {
 		limit = 4
@@ -3076,7 +3288,10 @@ func (i *instance) Snapshot(tick uint64) map[string]any {
 }
 
 // derelicts packs the first limit wrecks into wreck_record-byte records, each
-// at its datum (datum).
+// at its datum (datum). Byte 34 is the slot whose pilot was lost, byte 35 the
+// wreck's number: a client keeps one mesh per number, and reads the slot only
+// when a number first appears, on the tick of the kill, since the slot flies
+// again.
 func (i *instance) derelicts(limit int, origin flight.Vec3) []byte {
 	derelicts := make([]byte, 0, limit*wreck_record)
 	for _, w := range i.wrecks[:limit] {
@@ -3098,6 +3313,8 @@ func (i *instance) derelicts(limit int, origin flight.Vec3) []byte {
 		binary.LittleEndian.PutUint32(d[28:], math.Float32bits(float32(s.Velocity.Z)))
 		d[32] = byte(clamp(w.burn[0], 0, 1) * 255)
 		d[33] = byte(clamp(w.burn[1], 0, 1) * 255)
+		d[34] = byte(w.slot)
+		d[35] = w.number
 		derelicts = append(derelicts, d[:]...)
 	}
 	return derelicts

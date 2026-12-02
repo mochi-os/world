@@ -6,9 +6,10 @@
 # server and removes everything the installer placed. Unlike mochi-server's
 # uninstaller, the state directory goes too: /var/lib/mochi-world holds the
 # ACME certificate cache and world.id, the stable listing id, so a server
-# installed again is listed as a new one. The _mochi account is kept - it is
-# shared with mochi-server, which may still be installed - and so is the
-# _mochi-world group, which that server gives its world socket.
+# installed again is listed as a new one. The accounts are kept: _mochi is
+# mochi-server's, which may still be installed, the _mochi-world group is the
+# one that server gives its world socket, and the _mochi-world user is left so
+# that files it owns elsewhere never pass to a later account with its id.
 
 set -e
 
@@ -49,7 +50,8 @@ rm -f "$plist"
 rm -f /usr/local/sbin/mochi-world
 
 # The ACME certificate cache and world.id; a reinstall lists as a new server.
-rm -rf /var/lib/mochi-world
+# The second is what an upgrade's hand-over could not remove.
+rm -rf /var/lib/mochi-world /var/lib/mochi-world.handover
 
 # Configuration and its packaged default; a reinstall copies the default in
 # again. Leave /etc/mochi itself if mochi-server still uses it.

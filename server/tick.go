@@ -169,7 +169,7 @@ func session_orders(s *session) {
 				}
 			case "radar":
 				if r, ok := s.instance.(radiator); ok && session_owner(s, o) != nil {
-					r.Radar(o.slot, o.mode, o.target)
+					r.Radar(o.slot, o.mode, o.target, o.sequence)
 				}
 			}
 		default:
