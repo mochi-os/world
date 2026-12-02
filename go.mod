@@ -2,16 +2,17 @@ module world
 
 go 1.26.0
 
-// Build with go1.26.10+, matching core: the 1.25 line is past support, and the
-// stdlib fixes 1.26.10 carries (crypto/x509's untrusted intermediates, the
-// net/http and HTTP/2 SETTINGS floods, crypto/tls's ECH extension loop) are
+// Build with go1.26.11+, matching core: the 1.25 line is past support, and the
+// stdlib fixes it carries (crypto/x509's untrusted intermediates, the net/http
+// and HTTP/2 SETTINGS floods, crypto/tls's ECH extension loop, net/http's
+// MaxBytesReader header race) are
 // the remedy for what the container scan finds in the binary, all of it on the
 // public lobby and WebTransport listeners' path. GOTOOLCHAIN=auto treats this
 // as a floor: a newer host Go is used as-is, an older one auto-downloads it.
 // The x/ packages track core's versions for the same reason; x/net 0.62 is the
 // one the scan names, and it requires the 1.26 language line.
 // Re-evaluate when bumping the go directive or moving to the 1.27 line.
-toolchain go1.26.10
+toolchain go1.26.11
 
 require (
 	github.com/Microsoft/go-winio v0.6.2
