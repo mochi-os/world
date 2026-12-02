@@ -72,7 +72,12 @@
                      server's default on Windows too, which the server creates
                      from world.conf.default when it is missing (ConfigDefault
                      below). The state directories grant the account named here
-                     as well as the one the server runs as. -->
+                     as well as the one the server runs as. LocalSystem, not a
+                     service account of its own: the lock trusts the objects
+                     the service's account owns, so with its own account a
+                     compromised server could plant an object an elevated start
+                     then accepts, and the grant an account of its own needs
+                     rests on icacls behaviour not yet checked on Windows. -->
                 <ServiceInstall Id="WorldServiceInstall"
                                 Name="mochi-world"
                                 DisplayName="Mochi World"
