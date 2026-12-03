@@ -1,7 +1,6 @@
 // Mochi world: Unix listing transport — dials the co-located Mochi server's
-// world socket. The socket's group permission (mochi-world) is the entire
-// credential; there is no TLS and no token on a same-machine channel the OS
-// already gates.
+// world socket. The connecting account is the entire credential; there is no
+// TLS and no token on a same-machine channel the OS already gates.
 // Copyright © 2026 Mochisoft OÜ
 // SPDX-License-Identifier: AGPL-3.0-only
 // This file is part of Mochi, licensed under the GNU AGPL v3 with the

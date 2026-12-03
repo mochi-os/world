@@ -6,6 +6,9 @@ Summary:        Realtime game server for the Mochi ecosystem
 # license.txt and license-exception.md in the source tree.
 License:        AGPL-3.0-only
 URL:            https://mochi-os.org
+Requires(pre):  shadow-utils, glibc-common, coreutils, grep
+Requires(post): systemd, coreutils, findutils, glibc-common
+Requires(postun): systemd
 
 %description
 Mochi is a distributed app platform. This package contains the world server,
@@ -52,7 +55,52 @@ if getent passwd mochi >/dev/null && ! id -nG mochi 2>/dev/null | tr ' ' '\n' | 
 fi
 
 %post
-chown -R mochi:mochi /var/lib/mochi-world
+# The state directory - world.id and the ACME cache - is the mochi account's,
+# and only the directory itself is given to it: root never changes owners
+# inside a tree another account controls, where a link can lead it to any file.
+# 2.3 ran the server as mochi-world, and what that account left is not handed
+# over but set aside whole and removed; the server starts afresh, listed under a
+# new id and with a new certificate. rpm has given the directory itself back to
+# root by now, so what is inside decides: files of the account or, once it is
+# deleted, of no account. Nothing with a filesystem mounted at or below it is
+# moved or removed, since rm empties a bind mount of the same filesystem. A run
+# stopped part way is finished by the next; one that cannot set the directory
+# aside leaves it as it is.
+state=/var/lib/mochi-world
+discarded=/var/lib/mochi-world.discarded
+mounted() {
+    [ -r /proc/self/mountinfo ] || return 0
+    local point
+    while read -r _ _ _ _ point _; do
+        case "$point" in
+        "$1" | "$1"/*) return 0 ;;
+        esac
+    done </proc/self/mountinfo
+    return 1
+}
+mounted "$discarded" || rm -rf "$discarded"
+owner=-nouser
+if getent passwd mochi-world >/dev/null; then
+    owner="-user mochi-world"
+fi
+kept=
+if [ -d "$state" ] && [ ! -L "$state" ] && [ -n "$(find "$state" -xdev -mindepth 1 $owner -print -quit 2>/dev/null)" ]; then
+    if [ ! -e "$discarded" ] && ! mounted "$state" && mv "$state" "$discarded"; then
+        rm -rf "$discarded"
+    else
+        kept=1
+        echo "mochi-world: $state holds what 2.3 left and could not be set aside; empty it and reinstall the package" >&2
+    fi
+fi
+if [ -e "$discarded" ]; then
+    echo "mochi-world: $discarded holds what 2.3 left and could not be removed" >&2
+fi
+if [ -z "$kept" ] && [ ! -e "$state" ] && [ ! -L "$state" ]; then
+    mkdir -m 0700 "$state"
+fi
+if [ -z "$kept" ] && [ -d "$state" ] && [ ! -L "$state" ]; then
+    chown mochi:mochi "$state"
+fi
 # 2.3 ran the server under an account of its own and, with no Mochi server on
 # the machine, gave it the bind capability in a drop-in. The unit grants it
 # again, so the package's own drop-in goes; one without its first line is the

@@ -44,9 +44,8 @@ fi
 # The world-status socket's group. mochi-server gives <data>/run/world.sock
 # this group, so a member of it may push world status; it is created here, by
 # the package that supplies the only thing which speaks to that socket. The
-# shipped daemon runs mochi-world as _mochi, which reaches the socket by
-# ownership; the group is what lets an operator run the world server under its
-# own account instead, without handing it the Mochi server's data directory.
+# world server runs as _mochi, the Mochi server's own account, and reaches the
+# socket by ownership.
 if ! dscl . -read /Groups/_mochi-world &>/dev/null; then
     dscl . -create /Groups/_mochi-world
     dscl . -create /Groups/_mochi-world PrimaryGroupID $(id_free "$ID")

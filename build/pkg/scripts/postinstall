@@ -1,6 +1,59 @@
 #!/bin/bash
 
-chown -R _mochi:_mochi /var/lib/mochi-world
+# Stop the server before its state directory is touched.
+launchctl bootout system/org.mochi-os.world 2>/dev/null
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    pgrep -x mochi-world >/dev/null 2>&1 || break
+    sleep 1
+done
+
+# The state directory - world.id and the ACME cache - is the _mochi account's,
+# and only the directory itself is given to it: root never changes owners
+# inside a tree another account controls, where a link can lead it to any file.
+# 2.3 ran the server as _mochi-world, and what that account left is not handed
+# over but set aside whole and removed; the server starts afresh, listed under a
+# new id and with a new certificate. What is inside decides, files of the
+# account or, once it is deleted, of no account; removal never leaves the
+# filesystem. A run stopped part way is finished by the next; one that cannot
+# set the directory aside leaves it as it is.
+state=/var/lib/mochi-world
+discarded=/var/lib/mochi-world.discarded
+rm -rf -x "$discarded"
+owner=-nouser
+if id -u _mochi-world >/dev/null 2>&1; then
+    owner="-user _mochi-world"
+fi
+kept=
+if [ -d "$state" ] && [ ! -L "$state" ] && [ -n "$(find "$state" -xdev -mindepth 1 $owner -print -quit 2>/dev/null)" ]; then
+    # Nothing the 2.3 account started may still be changing the tree.
+    pkill -KILL -u _mochi-world 2>/dev/null
+    if [ ! -e "$discarded" ] && mv "$state" "$discarded"; then
+        rm -rf -x "$discarded"
+    else
+        kept=1
+        echo "mochi-world: $state holds what 2.3 left and could not be set aside; empty it and run the installer again" >&2
+    fi
+fi
+if [ -e "$discarded" ]; then
+    echo "mochi-world: $discarded holds what 2.3 left and could not be removed" >&2
+fi
+if [ -z "$kept" ] && [ ! -e "$state" ] && [ ! -L "$state" ]; then
+    mkdir -m 0700 "$state"
+fi
+if [ -z "$kept" ] && [ -d "$state" ] && [ ! -L "$state" ]; then
+    chown _mochi:_mochi "$state"
+fi
+
+# The log is the account's the daemon runs as: launchd may open it as that
+# account, which cannot make a file in /var/log, and 2.3's daemon ran as
+# _mochi-world.
+log=/var/log/mochi-world.log
+if [ ! -e "$log" ] && [ ! -L "$log" ]; then
+    : > "$log"
+fi
+if [ -f "$log" ] && [ ! -L "$log" ]; then
+    chown _mochi:_mochi "$log"
+fi
 
 # The payload carries the default configuration beside the live file, so an
 # upgrade never overwrites the operator's settings; a first install copies it
@@ -10,7 +63,6 @@ if [ ! -f /etc/mochi/world.conf ]; then
 fi
 
 # Load the launchd service
-launchctl bootout system/org.mochi-os.world 2>/dev/null
 launchctl bootstrap system /Library/LaunchDaemons/org.mochi-os.world.plist
 
 exit 0

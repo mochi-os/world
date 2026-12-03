@@ -385,13 +385,16 @@ directory - each gets its own listing.
 :   Path of the co-located Mochi server's world socket (named pipe on
     Windows). Default */var/lib/mochi/run/world.sock*, matching a standard
     native install; point it elsewhere for a relocated data directory. The
-    socket's group permission (**mochi-world**, plus the **mochi** user and
-    root) is the entire credential - there is no token and no TLS on a
-    same-machine channel the operating system already gates.
+    connecting account is the entire credential - there is no token and no
+    TLS on a same-machine channel the operating system already gates. The
+    Mochi server admits root, the **mochi** user, and members of the **mochi**
+    and **mochi-world** groups, but its data directory lets only root and the
+    **mochi** user and group reach the socket.
 
-    This package creates the **mochi-world** group and adds the **mochi**
-    account to it. The server runs as **mochi**, the Mochi server's own
-    account, and reaches the socket as its owner.
+    This package creates the **mochi-world** group (**\_mochi-world** on
+    macOS) and adds the **mochi** account to it. The server runs as
+    **mochi**, the Mochi server's own account, and reaches the socket as its
+    owner.
 
 ## [lobby]
 
@@ -542,7 +545,10 @@ than its literal address, since a single subscriber is normally given a whole
 */var/lib/mochi-world*
 :   Persistent state: ACME certificate cache and the stable listing id
     (*world.id*). Purging the package, or the macOS uninstaller, removes it;
-    the server is then listed as a new one.
+    the server is then listed as a new one. So does an upgrade from 2.3,
+    which ran the server under an account of its own, when that account left
+    files there; a directory that is or holds a mount point is instead left
+    as it is, and the upgrade names what to empty.
 
 */usr/lib/systemd/system/mochi-world.service*
 :   systemd unit shipped by the deb/rpm packages. Override it with a drop-in

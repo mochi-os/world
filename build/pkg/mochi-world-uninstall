@@ -49,7 +49,9 @@ rm -f "$plist"
 rm -f /usr/local/sbin/mochi-world
 
 # The ACME certificate cache and world.id; a reinstall lists as a new server.
-rm -rf /var/lib/mochi-world
+# 2.3 kept what a hand-over of the directory left behind beside it, and an
+# upgrade from 2.3 sets that release's state aside there until it is removed.
+rm -rf /var/lib/mochi-world /var/lib/mochi-world.handover /var/lib/mochi-world.discarded
 
 # Configuration and its packaged default; a reinstall copies the default in
 # again. Leave /etc/mochi itself if mochi-server still uses it.
