@@ -1,9 +1,5 @@
 #!/bin/bash
 
-# The mochi account is mochi-server's. The world server no longer runs as it,
-# but it is still made here on a first install, as before, so that a
-# mochi-server installed later finds it already in the mochi-world group
-# below: that server never joins the group itself.
 if  [ "$1" = install ]
 then
 	echo "Adding mochi user and group ..."
@@ -17,28 +13,23 @@ then
 	fi
 fi
 
-# The world server's own group and account. mochi-server gives its world
-# socket, /run/mochi/world.sock, and its copies of the certificates it is told
-# to share, under /run/mochi/certificates, this group, so a member may push
-# world status and serve those; the world server runs as mochi-world, in it, and
-# never as mochi, which owns the Mochi server's databases and keys. Made on an
-# upgrade too: earlier packages ran the server as mochi.
+# The world-status socket's group. mochi-server chowns <data>/run/world.sock
+# to this group, so it has to exist before that server starts - and it is
+# created here, by the package that supplies the only thing which speaks to
+# that socket. The world server runs as the mochi user, the Mochi server's own,
+# and reaches the socket by OWNERSHIP.
 if ! getent group mochi-world >/dev/null; then
 	addgroup --system mochi-world >/dev/null
 fi
 
-if ! getent passwd mochi-world >/dev/null; then
-	adduser --system --disabled-login --ingroup mochi-world --no-create-home --home /var/lib/mochi-world --gecos "Mochi world server" --shell /usr/sbin/nologin mochi-world >/dev/null
-fi
-
-# ...and the Mochi server's own account joins the group. The socket and the
-# copies are made by mochi-server running as mochi, and Linux only lets you
-# chgrp a file to a group you are IN - without this the chown fails EPERM, the
-# socket keeps the server's own group, which the world server is not in, and
-# no copy is made. Supplementary groups are read at process start, so a
-# mochi-server already running takes the group at its next restart; until
-# then this server cannot push its listing or read a copy, which the postinst
-# says when it is so.
+# ...and the Mochi server's own account joins it. The socket is created by
+# mochi-server running as mochi, and Linux only lets you chgrp a file to a
+# group you are IN - without this the chown fails EPERM, the socket keeps the
+# server's own group, and the mochi-world group is decorative no matter who
+# else is in it. Supplementary groups are read at process start, so the socket
+# takes its group on the next mochi-server restart; until then mochi-world
+# reaches it by ownership exactly as before, which is why this degrades
+# quietly instead of breaking a running pair.
 if getent passwd mochi >/dev/null && ! id -nG mochi 2>/dev/null | tr ' ' '\n' | grep -qx mochi-world; then
 	usermod -a -G mochi-world mochi >/dev/null 2>&1 || true
 fi

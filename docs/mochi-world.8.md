@@ -26,112 +26,11 @@ The server provides:
 - A WebTransport game transport (default port 4433/udp) carrying inputs,
   snapshots, and events at a fixed tick rate.
 
-Installed from the deb, rpm or macOS package it runs under an account of its
-own, **mochi-world** (**\_mochi-world** on macOS). It never runs as the Mochi
-server's **mochi** account, which owns that server's databases and keys: this
-server takes connections from anyone on the internet. It logs to standard
-output (captured by the journal under systemd), and keeps its state - the
-stable listing id and the optional ACME certificate cache - in
-*/var/lib/mochi-world*, which its account owns.
-
-An upgrade from a package that ran the server as **mochi** hands the state
-directory to **mochi-world** once, when **mochi** owns the directory itself.
-The deb and rpm packages give it what the directory holds, leaving a file
-with other names (hard links) as it is. The macOS package copies what it
-holds into a new directory, read as the old account and written as the new,
-and removes the old one, or puts the old one back when it cannot and says so.
-The packages then test, as the account the server runs as, the
-configuration, the **[tls]** files, the state directories and the Mochi
-server's socket, and name any it cannot reach (see **ACCESS**). To run the
-server under another account, set *User=* and *Group=* in a drop-in (see
-**FILES**), point **[world]** *data* and **[acme]** *cache* at a directory
-that account owns, add it to *ReadWritePaths=* in the same drop-in, and put
-the account in the **mochi-world** group if it is to be listed or to use the
-Mochi server's certificate.
-
-# ACCESS
-
-After an install or upgrade the deb, rpm and macOS packages try each path
-the server is configured to use as the server would: as its account, with
-*Group=* (or the account's own group), every group that lists the account,
-and *SupplementaryGroups=*. Each path it cannot use is named, with the
-setting that names it, as "the mochi-world user it runs as cannot read
-*path* ([tls] in /etc/mochi/world.conf)". The server fails and is restarted
-until each is put right.
-
-No command is printed. The account may write its own directories, and may
-have left a link there to any file on the machine: chown, chmod or chgrp run
-as root on such a path, or on anything below it, act on that file. Put each
-right as below, which never changes the owner or permissions of a path the
-account may write. On macOS the accounts are **\_mochi-world** and
-**\_mochi**.
-
-**cannot read its configuration**
-:   */etc/mochi/world.conf* is root's, in a directory only root may write, so
-    where it is a file and not a link it may be given to the group:
-    `chgrp mochi-world /etc/mochi/world.conf` and
-    `chmod 0640 /etc/mochi/world.conf`. A configuration named by **-f** in a
-    directory the account may write is copied out of it first.
-
-**cannot read** *path* **([tls] ...)**
-:   A Mochi server's own certificate is never read where it keeps it: keep
-    a name for this server in its **[web]** *share* and point both keys at
-    the copy it makes (see **[tls]**). For any other pair, of a name of this
-    server's own and not one a site signs users in at, copy it, as root,
-    from a file in a directory the account cannot write into a new file in
-    another:
-
-        install -m 0640 -o root -g mochi-world /etc/ssl/private/world.example.org.pem /etc/mochi/world.example.org.pem
-
-    point both keys at the copy, and copy again from whatever renews the pair
-    (certbot's `--deploy-hook`, for one). "Cannot read *path* yet" names a
-    copy in */run/mochi* (*/var/lib/mochi-run* on macOS), which the Mochi
-    server makes as it starts, for each domain its **[web]** *share* names,
-    once its account is in the **mochi-world** group: restart it, upgraded
-    first if it is too old to have **[web]** *share*.
-
-**cannot enter**, **cannot write to** or **cannot make** *directory* **([world] data ...)** or **([acme] cache ...)**
-:   Give the server a new directory, in one only root may write, and point
-    the setting at it, leaving the old one as it is:
-
-        install -d -m 0700 -o mochi-world -g mochi-world /srv/mochi-world
-
-    To keep the listing id, carry *world.id* over, read as the account that
-    owns the old directory and written as the server's:
-
-        sudo -u mochi cat /srv/old/world.id | sudo -u mochi-world tee /srv/mochi-world/world.id >/dev/null
-
-    An [acme] cache need not be carried: the server obtains its certificates
-    again. A directory in the Mochi server's data directory is that server's;
-    the server's own goes elsewhere.
-
-**cannot read** *data*/world.id
-:   An upgrade leaves a file with other names (hard links) to its old owner.
-    Remove it as the server's account, `sudo -u mochi-world rm
-    /var/lib/mochi-world/world.id`, and the server makes a new one; it is
-    then listed as a new server.
-
-**cannot read** *entries* **in** *cache* **([acme] cache ...)**
-:   Another account wrote them: point **[acme]** *cache* at a new directory,
-    as above. Names another account chose are printed with **?** for any
-    character but letters, digits, `.`, `_`, `+` and `-`, and only the
-    first five.
-
-*state* **could not be copied for the \_mochi-world user**
-:   The macOS package copies the state directory as the two accounts, and a
-    file **\_mochi** cannot read, or a full disk, stops it; the directory is
-    left as it was. Free the disk, or give up the old state by moving it
-    aside, `sudo mv /var/lib/mochi-world /var/lib/mochi-world.old`, and
-    install the package again: it makes a new directory, and the server is
-    listed as a new one.
-
-**an earlier hand-over of** *state* **stopped part way and could not be put back**
-:   The old directory is in */var/lib/mochi-world.handover/state*. Move the
-    partial one aside and the old one back, `sudo mv /var/lib/mochi-world
-    /var/lib/mochi-world.partial` and `sudo mv
-    /var/lib/mochi-world.handover/state /var/lib/mochi-world`, and install
-    the package again. What is left in */var/lib/mochi-world.handover* may
-    then be removed with `sudo rm -rf`, which follows no link.
+Installed from the deb, rpm or macOS package it runs as the Mochi server's
+own account, **mochi** (**\_mochi** on macOS), logs to standard output
+(captured by the journal under systemd), and keeps its state - the stable
+listing id and the optional ACME certificate cache - in
+*/var/lib/mochi-world*.
 
 # OPTIONS
 
@@ -484,25 +383,15 @@ directory - each gets its own listing.
 
 **socket**
 :   Path of the co-located Mochi server's world socket (named pipe on
-    Windows). Default */run/mochi/world.sock*, or
-    */var/lib/mochi-run/world.sock* on macOS: the directory a Mochi server
-    installed from its package shares with this server, outside its data
-    directory, which stays closed to other accounts. Where no socket is
-    there and */var/lib/mochi/run/world.sock* is, as beside a Mochi server
-    released before the socket moved, that one is dialled. Point it
-    elsewhere for a relocated directory. The socket's group permission
-    (**mochi-world**, plus the **mochi** user and root) is the entire
-    credential - there is no token and no TLS on a same-machine channel the
-    operating system already gates.
+    Windows). Default */var/lib/mochi/run/world.sock*, matching a standard
+    native install; point it elsewhere for a relocated data directory. The
+    socket's group permission (**mochi-world**, plus the **mochi** user and
+    root) is the entire credential - there is no token and no TLS on a
+    same-machine channel the operating system already gates.
 
-    The package creates the **mochi-world** group, with this server's
-    account in it, and adds the **mochi** account to it: a process may give
-    a file only a group it is in, and the Mochi server gives the socket that
-    group. Group membership is read at process start, so a Mochi server
-    already running when this package is first installed takes the group at
-    its next restart; until then this server cannot push its listing. A
-    socket in the Mochi server's data directory is out of this account's
-    reach: upgrade that server to a release that keeps it in */run/mochi*.
+    This package creates the **mochi-world** group and adds the **mochi**
+    account to it. The server runs as **mochi**, the Mochi server's own
+    account, and reaches the socket as its owner.
 
 ## [lobby]
 
@@ -510,8 +399,7 @@ directory - each gets its own listing.
 :   Lobby bind address. Default all interfaces.
 
 **port**
-:   Lobby TCP port. Default *4433*. One below 1024 needs the bind
-    capability on Linux (see **[acme]**).
+:   Lobby TCP port. Default *4433*.
 
 **address**
 :   The lobby's public URL, which a public server publishes to the
@@ -526,8 +414,7 @@ directory - each gets its own listing.
 :   Game transport bind address. Default all interfaces.
 
 **port**
-:   Game transport UDP port. Default *4433*. One below 1024 needs the bind
-    capability on Linux (see **[acme]**).
+:   Game transport UDP port. Default *4433*.
 
 **address**
 :   The public URL advertised to clients, for example
@@ -542,10 +429,10 @@ directory - each gets its own listing.
     both the lobby and the transport. The pair is reloaded automatically
     when the certificate file changes on disk, so an external renewal
     applies without a restart. Both keys may point at the same file if it
-    contains the certificate chain and the key together. Use a name of this
-    server's own: a browser sends a name's cookies to every port of it, so
-    a pair for a name a site signs users in at hands this server their
-    sessions. On Windows the
+    contains the certificate chain and the key together. Beside a Mochi
+    server, both may name that server's own certificate in its ACME cache,
+    */var/lib/mochi/certificates/<domain>*, which this server reads as the
+    same account and picks up at each renewal. On Windows the
     server refuses to start, and a reload keeps the pair it serves, if
     either file, or a directory on the way to it, is one it would refuse as
     *world.conf* (see **-f**), or if any other account may read the key, or
@@ -563,37 +450,6 @@ directory - each gets its own listing.
     reset, is the same file, and keeps every handle another account opened
     to it while it could: only a copy is a new one.
 
-    A Mochi server on the same Linux or macOS machine obtains and renews the
-    certificate of each name its *mochi.conf* keeps for this server in
-    **[web]** *share*, and copies it, and no other, for this server: the
-    private key and chain in one file, */run/mochi/certificates/<domain>.pem*
-    (*/var/lib/mochi-run/certificates/<domain>.pem* on macOS;
-    *<domain>+rsa.pem* for the RSA certificate it serves clients without
-    ECDSA), mode 0640 in the **mochi-world** group (**\_mochi-world** on
-    macOS), in a directory that group may pass through and not list. The
-    name is this server's alone, such as *world.example.org* beside a Mochi
-    server at *example.org*: the Mochi server serves nothing under it and
-    refuses to share a name it serves, since a browser sends a name's
-    sign-in cookies to every port of it. Players reach this server at that
-    name. A renewal replaces the copy whole, and this server picks it up
-    without a restart. Point both keys at it:
-
-        [tls]
-        certificate = /run/mochi/certificates/world.example.org.pem
-        key = /run/mochi/certificates/world.example.org.pem
-
-    The Mochi server makes the copies only while the **mochi-world** group
-    exists and its own account is a member, which it takes at its next
-    start. At each start, and each day, it makes any copy that is missing,
-    and removes the copy of a domain no longer named, of a certificate it no
-    longer holds, and of one that has expired. Its ACME
-    cache itself, *<data>/certificates*, is the **mochi** account's alone,
-    which this server's account cannot read: a [tls] setting naming a file
-    there stops the server from starting. On Windows the Mochi server makes
-    no copy: a world server beside it uses [acme], which needs port 80, taken
-    by the Mochi server while it serves HTTPS, or a pair the operator
-    supplies, copied into the [world] data directory.
-
 ## [acme]
 
 **hosts**
@@ -601,37 +457,6 @@ directory - each gets its own listing.
     Enables the built-in ACME client: certificates are obtained and renewed
     automatically. Validation uses HTTP-01, so port 80 must be reachable
     from the internet. Ignored when [tls] certificate is set.
-
-    On Linux an unprivileged account binds port 80 only with the bind
-    capability, CAP_NET_BIND_SERVICE, which the packages' unit does not
-    grant. The deb and rpm packages add it in a drop-in,
-    */etc/systemd/system/mochi-world.service.d/acme.conf*, when **hosts** is
-    set, [tls] certificate is not, and no Mochi server is on the machine:
-    none of */usr/sbin/mochi-server*, */var/lib/mochi*, */run/mochi* and the
-    [mochi] socket is there. A later install or upgrade removes it once that
-    no longer holds. The package's drop-in is known by its first line; a
-    file of that name without it is the operator's, never changed or
-    removed. After setting **hosts**, run `dpkg-reconfigure mochi-world`,
-    or reinstall the rpm, or write a drop-in of your own, then restart the
-    server:
-
-        [Service]
-        AmbientCapabilities=CAP_NET_BIND_SERVICE
-        CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-
-    The same drop-in serves a [lobby] or [transport] port set below 1024,
-    which the packages never grant. Beside a Mochi server this server keeps
-    no such capability, however it was given: a world server that may bind
-    ports below 1024 could take the Mochi server's while it restarts, obtain
-    a certificate for its domain, and collect its users' sign-in cookies. At
-    each start it drops the capability from every thread unless it binds a
-    port below 1024 itself and none of those paths is there, and logs which;
-    a drop that fails while the capability is still held stops the start.
-    Installing or upgrading a Mochi server's deb or rpm removes the
-    package's drop-in and restarts a running world server that was started
-    able to bind ports below 1024, so it gives that up at once.
-    Beside a Mochi server, use [tls] with its copy instead. On macOS any
-    account may bind ports below 1024, so this protection is Linux only.
 
 **cache**
 :   Directory for obtained certificates. Default */var/lib/mochi-world*, or
@@ -716,28 +541,13 @@ than its literal address, since a single subscriber is normally given a whole
 
 */var/lib/mochi-world*
 :   Persistent state: ACME certificate cache and the stable listing id
-    (*world.id*), owned by the server's account. Purging the package, or the
-    macOS uninstaller, removes it; the server is then listed as a new one.
-    The accounts are kept.
-
-*/run/mochi/world.sock*, */var/lib/mochi-run/world.sock*
-:   A co-located Mochi server's world socket, on Linux and macOS, for
-    **[world]** *public* (see **[mochi]**).
-
-*/run/mochi/certificates/<domain>.pem*, */var/lib/mochi-run/certificates/<domain>.pem*
-:   A co-located Mochi server's copy of the certificate it keeps for this
-    server under *domain*, named in its **[web]** *share*, for **[tls]** (see
-    above).
+    (*world.id*). Purging the package, or the macOS uninstaller, removes it;
+    the server is then listed as a new one.
 
 */usr/lib/systemd/system/mochi-world.service*
-:   systemd unit shipped by the deb/rpm packages. It grants no capability,
-    and starts after a co-located Mochi server. Override it with a drop-in
+:   systemd unit shipped by the deb/rpm packages. Override it with a drop-in
     under */etc/systemd/system/mochi-world.service.d/*, which an upgrade
-    leaves alone, but for the package's own *acme.conf*.
-
-*/etc/systemd/system/mochi-world.service.d/acme.conf*
-:   The bind capability for **[acme]** on a machine without a Mochi server,
-    added and removed by the deb and rpm packages (see **[acme]**).
+    leaves alone.
 
 # SEE ALSO
 

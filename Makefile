@@ -1,10 +1,15 @@
-version = 2.3
+version = 2.4
 
 # Generation time stamped into the published manifest.
 generated := $(shell date +%s)
 bin = ../bin
 ldflags = -s -w -X main.build_version=$(version)
-go_sources := $(shell find server game games -name '*.go') go.mod go.sum
+# Only paths made of plain characters are listed: make reads a ';' in an
+# expanded list of prerequisites as the start of a recipe, so a file a build
+# named `x;command;#.go` would have make run that command, outside the build
+# sandbox; whitespace would split a name.
+plain = ! -path '*[!A-Za-z0-9._/@+,$$~-]*'
+go_sources := $(shell LC_ALL=C find server game games -name '*.go' $(plain)) go.mod go.sum
 
 # World versions are two-part X.Y: major (2.0, 3.0, ...) for releases with
 # new features players would care about, minor (1.1, 1.2, ...) for bug fixes
@@ -178,15 +183,11 @@ wasm:
 # What every change must pass before it ships: the native tree vets and builds,
 # the short suite passes, and the browser half compiles for wasm. A browser-only
 # file without its js && wasm constraint breaks the first three at once. The
-# Test workflow runs this; the release preflight runs the full suites. The
-# capability tests run again without cgo, as the server is built: with cgo
-# linked the runtime refuses the all-threads system call the drop is made with,
-# and TestCapabilityDrop skips.
+# Test workflow runs this; the release preflight runs the full suites.
 check:
 	go vet ./...
 	go build ./...
 	$(MAKE) --no-print-directory test-quick
-	CGO_ENABLED=0 go test -count=1 -timeout 5m -run '^TestCapability' ./server/
 	$(MAKE) --no-print-directory wasm
 
 clean:

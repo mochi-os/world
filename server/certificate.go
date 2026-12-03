@@ -82,12 +82,9 @@ func certificate_start() error {
 			HostPolicy: autocert.HostWhitelist(names...),
 			Cache:      autocert.DirCache(ini_string("acme", "cache", state_directory())),
 		}
-		// The HTTP-01 responder: ACME validates on port 80 only. A taken port,
-		// or one refused for want of the bind capability, which the server
-		// holds on Linux only from a drop-in and only with no Mochi server
-		// beside it (capability_linux.go), is a warning, not fatal — cached
-		// certificates keep serving, though renewals will fail until it is
-		// put right.
+		// The HTTP-01 responder: ACME validates on port 80 only. A taken port
+		// is a warning, not fatal — cached certificates keep serving, though
+		// renewals will fail until it frees up.
 		go func() {
 			// Bound here rather than through ListenAndServe so the accepted
 			// connections can be capped. This one answers strangers on port 80
@@ -228,12 +225,11 @@ var certificate_clock = time.Now
 
 // certificate_operator returns the [tls] pair, reloading it when the
 // certificate file changes on disk — a stat per handshake is cheap, and an
-// in-place renewal (mochi-server's copy of its certificate under
-// /run/mochi/certificates, certbot, ...) then applies without a restart. A
-// pair that is refused or fails to parse keeps the previous one, and the files
-// are judged again only once either changes from how they were when it was
-// refused, or certificate_rejudge after they were last judged: the judgement
-// walks each file's path from its volume's root,
+// in-place renewal (mochi-server's ACME cache, certbot, ...) then applies
+// without a restart. A pair that is refused or fails to parse keeps the
+// previous one, and the files are judged again only once either changes from
+// how they were when it was refused, or certificate_rejudge after they were
+// last judged: the judgement walks each file's path from its volume's root,
 // too much for every handshake, which runs before any rate limiter. Each
 // change is warned of once, and a refusal judged again with the files and the
 // reason unchanged is not, so a

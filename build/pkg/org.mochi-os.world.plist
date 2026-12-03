@@ -14,15 +14,10 @@
 	<true/>
 	<key>KeepAlive</key>
 	<true/>
-	<!-- An account of its own, not _mochi, which owns the Mochi server's
-	     databases and keys. Its group is the one the Mochi server gives
-	     its world socket and the certificates it is told to share, in
-	     /var/lib/mochi-run. Any account may bind ports below 1024 on
-	     macOS, so there is no capability to withhold. -->
 	<key>UserName</key>
-	<string>_mochi-world</string>
+	<string>_mochi</string>
 	<key>GroupName</key>
-	<string>_mochi-world</string>
+	<string>_mochi</string>
 	<!-- The server logs to standard output, which launchd discards unless
 	     it is given a path. -->
 	<key>StandardOutPath</key>

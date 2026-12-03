@@ -6,26 +6,14 @@ case "$1" in
 		;;
 
 	purge)
-		# The bind capability's drop-in, where the package made it.
-		override=/etc/systemd/system/mochi-world.service.d/acme.conf
-		if [ -f "$override" ] && [ ! -L "$override" ]; then
-			case "$(head -n 1 "$override")" in
-				"# Made by the mochi-world package "*)
-					rm -f "$override"
-					rmdir /etc/systemd/system/mochi-world.service.d 2>/dev/null
-					;;
-			esac
-		fi
 		systemctl daemon-reload >/dev/null 2>&1 || true
 
 		# The server's state: the ACME certificate cache and world.id, its
 		# stable listing id. A purge removes both, so a server installed again
 		# is listed as a new one and its old entry lapses on its own.
 		# Never touch /var/lib/mochi or /var/cache/mochi - those belong to
-		# mochi-server. The accounts are kept: mochi is mochi-server's, the
-		# mochi-world group is the one that server gives its world socket,
-		# and the mochi-world user is left, as system users are, so files
-		# it owns elsewhere never pass to a later account with its number.
+		# mochi-server. The mochi user and group are kept: they are shared
+		# with mochi-server, which may still be installed.
 		rm -rf /var/lib/mochi-world
 		;;
 esac

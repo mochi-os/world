@@ -106,12 +106,6 @@ func main_serve() int {
 	}
 	log_debug = ini_bool("log", "debug", false)
 	info("mochi-world %s starting", build_version)
-	// As soon as the configuration says what the server binds, before anything
-	// is bound or served.
-	if err := capability_restrict(); err != nil {
-		main_failure("startup: %v", err)
-		return 1
-	}
 	// Before the certificate and the listing read what it holds. A stop the
 	// service was asked for during the lock ends it between two of its steps,
 	// and the next start finishes it; nothing has served yet, nor does.
