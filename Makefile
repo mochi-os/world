@@ -1,4 +1,4 @@
-version = 2.2
+version = 2.3
 
 # Generation time stamped into the published manifest.
 generated := $(shell date +%s)
