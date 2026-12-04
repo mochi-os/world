@@ -156,7 +156,7 @@ func TestVoyage(t *testing.T) {
 	}
 }
 
-// TestHold: a speed held, as single player's temporary select holds it, is
+// TestHold: a speed held, as developer code holds single player's ship, is
 // taken at once when asked for, never moving the ship at a time already
 // flown, and is then the speed of every straight run, gathered or shed after
 // her turns at her own rate; the turns still run at her top speed, and she

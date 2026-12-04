@@ -23,8 +23,8 @@ import (
 var (
 	vessel  ship.Ship // the steering: planned here, or the server's heading into the wind
 	steered bool      // this core steers the ship: single player
-	held    float64   // the speed single player's temporary select holds her to, m/s; 0 leaves her to her plan
-	sudden  bool      // the select has just been changed: she takes its speed at once
+	held    float64   // the speed developer code holds her to, m/s; 0 leaves her to her plan
+	sudden  bool      // the held speed has just been set: she takes it at once
 )
 
 func ship_exports() map[string]any {
@@ -78,10 +78,11 @@ func steer(js.Value, []js.Value) any {
 	return changed
 }
 
-// speed is single player's temporary speed select: given a speed in m/s, the
-// ship takes it at once on the next steer and holds it on her straight runs,
-// gathering way to it after her turns as she does; either way it
-// returns her speed into the wind, or -1 when this core does not steer her.
+// speed holds single player's ship to a speed from developer code: given a
+// speed in m/s, the ship takes it at once on the next steer and holds it on
+// her straight runs, gathering way to it after her turns as she does; either
+// way it returns her speed into the wind, or -1 when this core does not steer
+// her.
 func speed(this js.Value, arguments []js.Value) any {
 	if model == nil || model.World.Carrier == nil || !steered {
 		return -1.0

@@ -218,13 +218,13 @@ func (s *Ship) turn(c *flight.Carrier, start float64, after float64) {
 
 // Hold keeps the ship at a speed on her straight runs, from time t: her speed
 // into the wind becomes it, and on the straight she steams at t she takes it
-// at once if instant, as single player's speed select is resumed from, and
+// at once if instant, as single player's held speed is resumed from, and
 // otherwise gathers or sheds way to it at Surge from Lead ahead. It reports
 // whether it changed the track. A manoeuvre ordered or under way runs its
 // course first, turning at her top speed, so a caller holding a speed calls
-// it again after each Step. Single player's temporary speed select drives it,
-// so her bow wave and wake can be seen at every speed; the steering itself
-// never does.
+// it again after each Step. Developer code drives it through single player's
+// core, so her bow wave and wake can be seen at every speed; the steering
+// itself never does.
 func (s *Ship) Hold(c *flight.Carrier, t float64, speed float64, instant bool) bool {
 	s.Speed = speed
 	if len(c.Track) == 0 {
