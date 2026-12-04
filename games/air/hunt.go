@@ -25,25 +25,20 @@ import (
 // look: the novice's pair, a single round for the disciplined tiers. Support
 // keeps the STT on the target while a volley is in midcourse; the novice lets
 // it go once its pair is away, and its rounds fly on to their last estimate.
-// Outer is the fraction of the longest maximum rung it has seen against this
-// target (its head-on reach) inside which the tier no longer shoots: the
-// novice knows only the long shot, and once the fight closes past it keeps its
-// AMRAAMs. The present rung is no yardstick, as it shrinks with the target's
-// aspect and a drag would make every close shot a long one. Withhold holds SEARCH and denies the STT until commit
-// range; it never means radiating nothing.
+// Withhold holds SEARCH and denies the STT until commit range; it never means
+// radiating nothing.
 type press struct {
 	depth    float64
 	look     uint64
 	salvo    int
 	support  bool
-	outer    float64
 	withhold bool
 }
 
 func pressing(library int) press {
 	switch {
 	case library <= 1:
-		return press{depth: 1.0, look: 120, salvo: 2, support: false, outer: 0.75, withhold: false}
+		return press{depth: 1.0, look: 120, salvo: 2, support: false, withhold: false}
 	case library == 2:
 		return press{depth: 0.7, look: 180, salvo: 1, support: true, withhold: false}
 	default:
@@ -199,7 +194,9 @@ func (i *instance) trackable(a, prey *craft, locked bool, tick uint64) bool {
 // alike: inside the detection range - or radar_hold of it for a lock already
 // held - and fed, or starved for no longer than radar_memory. The notch
 // starves it, and so does a jammer radiating from outside burnthrough.
-// notching keeps the tick the starvation began, 0 while the lock is fed.
+// notching keeps the tick the starvation began, 0 while the lock is fed. A
+// fed look is kept as the radar's echo (a.fix), which is all a lock on memory
+// knows of him.
 func (i *instance) tracked(a, prey *craft, locked bool, tick uint64, notching *uint64) bool {
 	_, span := i.bearing(a.model.State.Position, prey.model.State.Position)
 	reach := i.detection(a, prey)
@@ -212,7 +209,34 @@ func (i *instance) tracked(a, prey *craft, locked bool, tick uint64, notching *u
 	} else if *notching == 0 {
 		*notching = tick
 	}
+	if span <= reach && !starved {
+		a.fix = echo{prey: prey, position: prey.model.State.Position, velocity: prey.model.State.Velocity, time: prey.model.State.Time}
+	}
 	return span <= reach && (!starved || (*notching > 0 && tick-*notching <= radar_memory)) // a fresh lock never starts starved
+}
+
+// echo is a radar's last fed look at a jet: which, where it was, how it flew
+// and when (its model time). A lock the notch or a jammer starves coasts on it.
+type echo struct {
+	prey     *craft
+	position flight.Vec3
+	velocity flight.Vec3
+	time     float64
+}
+
+// at is where the echo puts its jet at time, carried on by the velocity it
+// had then: what a lock on memory hands a round, never the jet itself.
+func (e echo) at(time float64) round.Target {
+	return round.Target{Position: e.position.Add(e.velocity.Scale(time - e.time)), Velocity: e.velocity}
+}
+
+// fed reports whether a's STT was fed this tick: a lock the notch or a jammer
+// starves coasts on memory, and paints nothing a round could be told.
+func (a *craft) fed() bool {
+	if a.brain != nil {
+		return a.brain.notching == 0
+	}
+	return a.starved == 0
 }
 
 // radar_gimbal is the pilot's STT gimbal in azimuth off the nose (radar.ts
@@ -427,6 +451,9 @@ func (i *instance) hunt(slot int, a *craft, tick uint64) {
 	if !locked || !trackable {
 		age := float64(tick-seen.when) / 60
 		position, velocity = seen.position.Add(seen.velocity.Scale(age)), seen.velocity
+	} else if !a.fed() && a.fix.prey == prey {
+		held := a.fix.at(prey.model.State.Time) // a lock on memory: the radar's last echo, carried on
+		position, velocity = held.Position, held.Velocity
 	}
 	b.contact, b.contacted = position, tick
 	line, span := i.bearing(a.model.State.Position, position)
@@ -468,9 +495,8 @@ func (i *instance) hunt(slot int, a *craft, tick uint64) {
 	// Everything else — fratricide, capacity, the lock's validity — is
 	// fox3()'s to judge, the same as a human squeeze.
 	if b.futiled != target {
-		b.futiled, b.futile, b.reach = target, 0, 0
+		b.futiled, b.futile = target, 0
 	}
-	b.reach = math.Max(b.reach, b.zone.Max)
 	spaced := a.release > float64(d.look)/60 && (b.launched == 0 || tick-b.launched > 60)
 	if b.skill.library >= 3 && b.futile >= 2 && span > radar_seam {
 		// The LEARN half of the look: two rounds have already died against this
@@ -531,7 +557,7 @@ func (i *instance) hunt(slot int, a *craft, tick uint64) {
 				want = 0 // behind the wing there is no shot at all
 			}
 		}
-		if span <= want && span >= b.zone.Minimum && span >= d.outer*b.reach && i.fox3(slot, a, false) {
+		if span <= want && span >= b.zone.Minimum && i.fox3(slot, a, false) {
 			if !i.cheat.ammunition {
 				a.amraams--
 				a.model.Stores(a.attach())

@@ -93,6 +93,14 @@ func TestBanditBvr(t *testing.T) {
 	if !b.Locked() {
 		t.Fatal("Locked() false at the moment of a datalinked launch")
 	}
+	if !b.Fed() {
+		t.Fatal("Fed() false at a datalinked launch on a hot player: the round would fly unsupported")
+	}
+	b.craft.brain.notching = 1 // the notch or a jammer starving it: a lock on memory
+	if !b.Locked() || b.Fed() {
+		t.Fatalf("a starved lock reads Locked %v, Fed %v: want locked and not fed", b.Locked(), b.Fed())
+	}
+	b.craft.brain.notching = 0
 	if b.Emitter() != 2 {
 		t.Fatalf("Emitter() reads %d at launch; the RWR would miss the hard lock", b.Emitter())
 	}

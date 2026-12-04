@@ -348,24 +348,28 @@ func TestInboardHeaters(t *testing.T) {
 // own STT — which is exactly what every RWR hears — and its datalink lives
 // or dies with that lock. Turning cold does not kill the round; it drops it
 // onto its last prediction until its own seeker wakes. That is the crank.
-func TestFox3Server(t *testing.T) {
-	build := func() (*instance, *craft, *craft) {
-		i := &instance{aircraft: map[int]*craft{}, environment: flight.Environment{Frame: scene, Chart: scene, Seed: 1}, missiles: true}
-		for _, slot := range []int{0, 1} {
-			m := flight.New(aircraft.Get("fa18c"), i.environment, flight.World{Sea: 0})
-			m.State = flight.Level(m, flight.Vec3{Y: 8000}, flight.Vec3{X: 1}, 260, 2500)
-			a := &craft{model: m, alive: true, lock: -1, loadout: stores_grant(map[string]any{
-				"4": map[string]any{"fixture": "rail", "stores": []any{"120c"}},
-				"6": map[string]any{"fixture": "rail", "stores": []any{"120c"}},
-			}, "open")}
-			a.arm()
-			i.aircraft[slot] = a
-		}
-		shooter, target := i.aircraft[0], i.aircraft[1]
-		target.model.State.Position = flight.Vec3{X: 25000, Y: 8000}
-		target.model.State.Velocity = flight.Vec3{X: -260}
-		return i, shooter, target
+// fox3_pair is two Hornets at 8,000 m with a cheek pair of AMRAAMs each, the
+// target 25 km ahead of the shooter and coming at it.
+func fox3_pair() (*instance, *craft, *craft) {
+	i := &instance{aircraft: map[int]*craft{}, environment: flight.Environment{Frame: scene, Chart: scene, Seed: 1}, missiles: true}
+	for _, slot := range []int{0, 1} {
+		m := flight.New(aircraft.Get("fa18c"), i.environment, flight.World{Sea: 0})
+		m.State = flight.Level(m, flight.Vec3{Y: 8000}, flight.Vec3{X: 1}, 260, 2500)
+		a := &craft{model: m, alive: true, lock: -1, loadout: stores_grant(map[string]any{
+			"4": map[string]any{"fixture": "rail", "stores": []any{"120c"}},
+			"6": map[string]any{"fixture": "rail", "stores": []any{"120c"}},
+		}, "open")}
+		a.arm(load("open", true))
+		i.aircraft[slot] = a
 	}
+	shooter, target := i.aircraft[0], i.aircraft[1]
+	target.model.State.Position = flight.Vec3{X: 25000, Y: 8000}
+	target.model.State.Velocity = flight.Vec3{X: -260}
+	return i, shooter, target
+}
+
+func TestFox3Server(t *testing.T) {
+	build := fox3_pair
 
 	// A silent radar has no shot at all.
 	i, shooter, _ := build()
@@ -408,6 +412,43 @@ func TestFox3Server(t *testing.T) {
 	}
 }
 
+// TestFox3OnMemory: a lock the notch or a jammer starves paints nothing. A
+// round fired on it is handed the radar's last fed echo carried on, not the
+// target, and a round in flight is supported only while the lock is fed.
+func TestFox3OnMemory(t *testing.T) {
+	i, shooter, target := fox3_pair()
+	shooter.emitter, shooter.lock = 2, 1
+	if !i.tracked(shooter, target, true, 1, &shooter.starved) || shooter.fix.prey != target || shooter.fix.position != target.model.State.Position {
+		t.Fatalf("a fed look kept no echo of the target: %+v", shooter.fix)
+	}
+
+	// Fed three seconds ago flying west along the shooter's line; he has since
+	// turned and stands 1,500 m to the side.
+	shooter.fix = echo{prey: target, position: flight.Vec3{X: 26000, Y: 8000}, velocity: flight.Vec3{X: -260}, time: target.model.State.Time - 3}
+	target.model.State.Position = flight.Vec3{X: 25000, Y: 8000, Z: 1500}
+	shooter.starved = 1
+	if !i.fox3(0, shooter, false) || len(i.flying) != 1 {
+		t.Fatalf("a lock on memory could not launch")
+	}
+	if got, want := i.flying[0].radar.Estimate, (flight.Vec3{X: 26000 - 780, Y: 8000}); got.Subtract(want).Length() > 1e-6 {
+		t.Fatalf("the round fired on memory was handed %+v, want the echo carried on, %+v", got, want)
+	}
+
+	for step := 0; step < 120; step++ {
+		i.pursue(1.0/60, uint64(step))
+	}
+	if stale := i.flying[0].radar.Stale; stale < 1.5 {
+		t.Fatalf("a lock on memory fed the round: stale %.2f s after 2 s", stale)
+	}
+	shooter.starved = 0
+	for step := 0; step < 30; step++ {
+		i.pursue(1.0/60, uint64(120+step))
+	}
+	if stale := i.flying[0].radar.Stale; stale > 0.2 {
+		t.Fatalf("the lock fed again but the datalink is %.2f s stale", stale)
+	}
+}
+
 // TestFox3Kill: a supported AIM-120 kills a target that does nothing to defend
 // itself, from ahead, the beam and astern. Before the fuse waited for the
 // closest approach, sixty such shots fused fifty-six times and killed nothing.
@@ -420,7 +461,7 @@ func TestFox3Kill(t *testing.T) {
 			a := &craft{model: m, alive: true, lock: -1, loadout: stores_grant(map[string]any{
 				"4": map[string]any{"fixture": "rail", "stores": []any{"120c"}},
 			}, "open")}
-			a.arm()
+			a.arm(load("open", true))
 			i.aircraft[slot] = a
 		}
 		shooter, target := i.aircraft[0], i.aircraft[1]
@@ -452,7 +493,7 @@ func TestFox3Notch(t *testing.T) {
 			a := &craft{model: m, alive: true, lock: -1, loadout: stores_grant(map[string]any{
 				"4": map[string]any{"fixture": "rail", "stores": []any{"120c"}},
 			}, "open")}
-			a.arm()
+			a.arm(load("open", true))
 			i.aircraft[slot] = a
 		}
 		shooter, target := i.aircraft[0], i.aircraft[1]
@@ -492,7 +533,7 @@ func TestFox3Trigger(t *testing.T) {
 			"4": map[string]any{"fixture": "rail", "stores": []any{"120c"}},
 			"6": map[string]any{"fixture": "rail", "stores": []any{"120c"}},
 		}, "open")}
-		a.arm()
+		a.arm(load("open", true))
 		a.release = 1e9
 		i.aircraft[slot] = a
 	}
@@ -539,7 +580,7 @@ func TestFox3Visual(t *testing.T) {
 				"4": map[string]any{"fixture": "rail", "stores": []any{"120c"}},
 				"6": map[string]any{"fixture": "rail", "stores": []any{"120c"}},
 			}, "open")}
-			a.arm()
+			a.arm(load("open", true))
 			a.release = 1e9
 			i.aircraft[slot] = a
 		}
@@ -608,7 +649,7 @@ func TestChaffServer(t *testing.T) {
 			a := &craft{model: m, alive: true, lock: -1, flared: 1e9, clouded: 1e9, loadout: stores_grant(map[string]any{
 				"4": map[string]any{"fixture": "rail", "stores": []any{"120c"}},
 			}, "open")}
-			a.arm()
+			a.arm(load("open", true))
 			i.aircraft[slot] = a
 		}
 		shooter, target := i.aircraft[0], i.aircraft[1]
@@ -681,7 +722,7 @@ func TestJammerServer(t *testing.T) {
 			a := &craft{model: m, alive: true, lock: -1, flared: 1e9, clouded: 1e9, loadout: stores_grant(map[string]any{
 				"4": map[string]any{"fixture": "rail", "stores": []any{"120c"}},
 			}, "open")}
-			a.arm()
+			a.arm(load("open", true))
 			i.aircraft[slot] = a
 		}
 		shooter, target := i.aircraft[0], i.aircraft[1]
@@ -817,7 +858,7 @@ func TestAmraamAlongTheNose(t *testing.T) {
 			"2": map[string]any{"fixture": "rail", "stores": []any{"120c"}},
 			"4": map[string]any{"fixture": "rail", "stores": []any{"120c"}},
 		}, "open")}
-		a.arm()
+		a.arm(load("open", true))
 		i.aircraft[slot] = a
 	}
 	shooter, target := i.aircraft[0], i.aircraft[1]
@@ -1198,7 +1239,7 @@ func burning(stations map[string]any) (*instance, *craft) {
 		m := flight.New(aircraft.Get("fa18c"), i.environment, flight.World{Sea: 0})
 		m.State = flight.Level(m, flight.Vec3{Y: 8000}, flight.Vec3{X: 1}, 260, 2500)
 		a := &craft{model: m, alive: true, lock: -1, loadout: stores_grant(stations, "open")}
-		a.arm()
+		a.arm(load("open", true))
 		a.model.Stores(a.attach())
 		a.release = 1e9
 		i.aircraft[slot] = a
@@ -1275,7 +1316,7 @@ func TestHeaterUnguided(t *testing.T) {
 	}
 	i, a = burning(fox2())
 	a.bot, a.brain = true, mind("expert")
-	a.arm()
+	a.arm(load("open", true))
 	if i.launch(0, a, false) {
 		t.Fatalf("a bot launched with nothing in its seeker and nothing burning")
 	}

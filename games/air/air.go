@@ -198,8 +198,7 @@ const (
 	flare_window   = 0.8    // s after a flare drop in which it can decoy
 	flare_reject   = 0.55   // the 9M's counter-countermeasures: flares work this fraction as often
 	flare_blind    = 1.5    // s a seduced seeker spends on the lure before it gives up — a round with less flight than this left when it bites is simply lost (#213)
-	flare_load     = 40     // flares carried per life, every dispenser: the legacy Hornet's two ALE-47 buckets hold 60 cartridges between them, loaded here for the air-to-air fight (#43) — the bots' was bottomless before this
-	chaff_load     = 20     // and the chaff share of those 60: a mid-course defence the notch does most of the work for, so the smaller half of the load
+	cartridges     = 60     // the legacy Hornet's two ALE-47 buckets hold 60 between them, flares and chaff in the mix the match loads (load)
 )
 
 type Air struct{}
@@ -259,6 +258,7 @@ func (f *Air) Create(session game.Session) (game.Instance, error) {
 		i.night = true
 	}
 	if start, _ := session.Parameters["start"].(string); start == "bvr" && mode == "joust" {
+		i.beyond = true
 		// The BVR joust (#32): the pair opens the full derived distance apart,
 		// from a start drawn from the match seed (#46) - or the classic head-on
 		// one, which "opening": "head" pins for tests.
@@ -386,7 +386,7 @@ func (f *Air) Create(session game.Session) (game.Instance, error) {
 					title = fmt.Sprintf("%s%s %s", string(team[0]-32), team[1:], title)
 				}
 				b := &craft{player: game.Player{Name: title, Slot: slot}, kind: "fa18c", model: m, alive: true, flared: 1e9, clouded: 1e9, bot: true, brain: mind(w.level), team: team, loadout: bots_loadout(i.weapons), tank: bots_fuel(i.weapons), lock: -1}
-				b.arm()
+				b.arm(i.dispenser())
 				b.rearm()
 				i.spawn(slot, m, team, b.tank) // trimmed as it flies: armed first
 				i.aircraft[slot] = b
@@ -459,6 +459,7 @@ type craft struct {
 	emitter    int         // radar emitter state (#30): 0 silent, 1 search, 2 STT — client-reported, relayed in every pose record
 	lock       int         // the STT'd slot when emitter is 2, -1 otherwise
 	starved    uint64      // a human's STT: the tick the notch or a jammer began starving it, 0 while it is fed (locks)
+	fix        echo        // the radar's last fed look at a jet (tracked): what a lock on memory hands a round
 	discharged bool        // the fire extinguisher bottle is spent this life (NATOPS 2.14.2): there is one
 	status     status      // what this craft's side needs of its IFF and Link 16, as it last reported
 	reporting  bool        // it has reported one: an older client never does
@@ -551,8 +552,9 @@ func (i *instance) leader(slot int, a *craft) *craft {
 	return nil
 }
 
-// arm rebinds the craft's battle body to its current model's damage state.
-func (a *craft) arm() {
+// arm rebinds the craft's battle body to its current model's damage state and
+// fills its dispenser.
+func (a *craft) arm(flares, chaff int) {
 	a.condition = battle.Condition{Damager: -1}
 	a.order = nil // a fresh life fires its loadout in the SMS order again
 	a.body = battle.Body{
@@ -583,8 +585,28 @@ func (a *craft) arm() {
 	a.release = 1e9
 	a.ejected = false
 	a.discharged = false
-	a.flares, a.chaff = flare_load, chaff_load
+	a.flares, a.chaff = flares, chaff
 }
+
+// load is the flares and chaff each of a match's jets carries: the dispenser's
+// cartridges split in the ratio the match's default dispense programme releases
+// them (the client's countermeasures.ts), so the two run dry on the same press.
+// Beyond visual range the radar programme's two flares to three chaff loads 24
+// and 36; open weapons inside it the mixed programme's three to two, 36 and 24;
+// and where nothing radar-guided can be fired, all 60 are flares, since chaff
+// decoys only a radar round.
+func load(weapons string, beyond bool) (flares, chaff int) {
+	switch {
+	case weapons != "open":
+		return cartridges, 0
+	case beyond:
+		return cartridges * 2 / 5, cartridges * 3 / 5
+	}
+	return cartridges * 3 / 5, cartridges * 2 / 5
+}
+
+// dispenser is what each of the match's jets is armed with.
+func (i *instance) dispenser() (flares, chaff int) { return load(i.weapons, i.beyond) }
 
 type missile struct {
 	sight    flight.Vec3 // last line-of-sight unit vector (the PN rate measurement)
@@ -639,6 +661,7 @@ type instance struct {
 	weapons     string  // the loadout class rule (#32): "guns" | "fox2" | "open"
 	apart       float64 // BVR spawn separation, m (0 = the merge ring): the joust's BVR start, and the spaced/anchored spawn distance
 	opening     Opening // the BVR joust's drawn start (#46)
+	beyond      bool    // the fight opens beyond visual range: a BVR joust, whose jets load for the radar round first
 	tank        float64 // spawn fuel load, kg (the session's "fuel" parameter, in pounds on the wire)
 	environment flight.Environment
 	wakes       flight.Wakes // every jet's trailing vortices, laid from its track: each jet flies through the others' and, once it is old enough, its own
@@ -1047,7 +1070,7 @@ func (i *instance) Join(player game.Player) (map[string]any, error) {
 	// mounted before enter() lays the jet down, so the trim is of the jet as
 	// it flies and not the bare airframe.
 	a := &craft{player: player, kind: kind, model: m, alive: true, flared: 1e9, clouded: 1e9, team: team, loadout: stores_grant(player.Stores, i.weapons), tank: tank}
-	a.arm()
+	a.arm(i.dispenser())
 	a.rearm()
 	i.enter(player.Slot, m, team, tank)
 	i.aircraft[player.Slot] = a
@@ -1075,7 +1098,7 @@ func (i *instance) Join(player game.Player) (map[string]any, error) {
 			b := i.aircraft[slot]
 			i.spawn(slot, b.model, b.team, b.tank)
 			b.model.State.Damage = flight.DamageState{}
-			b.arm()
+			b.arm(i.dispenser())
 			b.rearm()
 			b.alive = true
 			i.events = append(i.events, map[string]any{"kind": "respawn", "slot": slot, "state": state_payload(b.model)})
@@ -1461,7 +1484,7 @@ func (i *instance) Step(tick uint64, inputs map[int][]game.Input) {
 					a.model = flight.New(respawned, i.environment, i.chart.world)
 				}
 				a.model.State.Damage = flight.DamageState{} // a fresh jet
-				a.arm()
+				a.arm(i.dispenser())
 				a.rearm() // full grant again, tanks refilled — every spawn is a fresh request/clamp cycle (#17)
 				// Trimmed as it flies: whole and armed first, not the last life's
 				// wreck and spent rails.
@@ -2245,6 +2268,10 @@ func (i *instance) fox3(slot int, a *craft, visual bool) bool {
 		}
 		target = a.lock
 		estimate = &round.Target{Position: b.model.State.Position, Velocity: b.model.State.Velocity}
+		if !a.fed() && a.fix.prey == b {
+			held := a.fix.at(b.model.State.Time) // a lock on memory hands the round its last echo, carried on, not where he is
+			estimate = &held
+		}
 	}
 	i.launched++
 	m := &missile{
@@ -2311,7 +2338,7 @@ func (i *instance) fly_radar(m *missile, dt float64, tick uint64) bool {
 		// jets stepped and flies after they have (pursue reads the same way).
 		truth = &round.Target{Position: target.model.State.Position.Subtract(target.model.State.Velocity.Scale(dt)), Velocity: target.model.State.Velocity}
 	}
-	if shooter := i.aircraft[m.shooter]; shooter != nil && shooter.alive && shooter.emitter == 2 && shooter.lock == m.target && truth != nil {
+	if shooter := i.aircraft[m.shooter]; shooter != nil && shooter.alive && shooter.emitter == 2 && shooter.lock == m.target && shooter.fed() && truth != nil { // a lock on memory paints nothing: the round flies on its last estimate
 		// The datalink is only as good as the shooter's radar, and that
 		// radar has the same clutter notch the seeker does (#29): a beamed
 		// target seen against the sea has its return in the rejection gate

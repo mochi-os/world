@@ -63,10 +63,10 @@ func TestHuntSilence(t *testing.T) {
 // TestNoviceFiresPairs: the novice fires its AMRAAMs a pair at a time and
 // looks before the next - two rounds, then nothing until both have gone
 // pitbull or died - so the opening exchange leaves it rounds for the rest of
-// the fight. A launch never leaves it with three rounds short of pitbull, and
-// it does not support the pair: once both are away its lock goes, and the
-// rounds fly on to their last estimate. It knows only the long shot: every
-// launch comes from at least three quarters of its head-on reach.
+// the fight, and it spends them: once the look clears it fires its next pair
+// at whatever range the fight has closed to. It does not support a pair: once
+// both are away its lock goes, and the rounds fly on to their last estimate.
+// Both jets in the joust are novices and each is held to every rule.
 func TestNoviceFiresPairs(t *testing.T) {
 	if testing.Short() {
 		t.Skip("minutes of simulated flight: the full suite (make test) runs it")
@@ -80,17 +80,25 @@ func TestNoviceFiresPairs(t *testing.T) {
 	}
 	i := made.(*instance)
 	defer i.Close()
-	slot := -1
+	type record struct {
+		first     int    // rounds in the opening volley
+		opened    bool   // whether one of them has gone pitbull or died
+		paired    uint64 // tick the opening pair's second round left
+		supported int    // ticks after the pair, with a round of it in midcourse, that the novice held its lock
+		midcourse int    // ... all of them
+		volley    int    // rounds away since the novice last had none short of pitbull
+		volleys   int    // volleys begun
+	}
+	novices := map[int]*record{}
 	for _, s := range i.slots() {
 		if a := i.aircraft[s]; a != nil && a.bot && a.brain.skill.library <= 1 {
-			slot = s
+			novices[s] = &record{}
 		}
 	}
-	if slot < 0 {
-		t.Fatal("no novice in the joust")
+	if len(novices) != 2 {
+		t.Fatalf("%d novices in the joust, want 2", len(novices))
 	}
-	novice := i.aircraft[slot]
-	pending := func() int {
+	pending := func(slot int) int {
 		n := 0
 		for _, m := range i.flying {
 			if m.radar != nil && m.shooter == slot && m.radar.Phase < round.Pitbull {
@@ -99,61 +107,79 @@ func TestNoviceFiresPairs(t *testing.T) {
 		}
 		return n
 	}
-	first, opened := 0, false    // rounds in the opening volley; whether one of them has gone pitbull
-	var paired uint64            // tick the opening pair's second round left
-	supported, midcourse := 0, 0 // ticks after the pair, with a round of it in midcourse, that the novice held its lock / all of them
-	for tick := uint64(0); tick < 60*240 && novice.alive; tick++ {
+	for tick := uint64(0); tick < 60*240; tick++ {
+		living := 0
+		for slot, r := range novices {
+			if i.aircraft[slot].alive {
+				living++
+			}
+			if pending(slot) == 0 {
+				r.volley = 0
+			}
+		}
+		if living < 2 {
+			break
+		}
 		i.events = i.events[:0]
 		i.Step(tick, nil)
 		for _, e := range i.events {
-			if e["kind"] != "fox3" || e["slot"] != slot {
+			slot, _ := e["slot"].(int)
+			r := novices[slot]
+			if e["kind"] != "fox3" || r == nil {
 				continue
 			}
-			if target, ok := e["target"].(int); ok && i.aircraft[target] != nil && i.aircraft[target].model != nil {
-				span, reach := i.span(novice.model, i.aircraft[target].model), novice.brain.reach
-				if span < 0.75*reach-50 {
-					t.Errorf("a launch at %.1f s from %.0f m, %.0f%% of the %.0f m maximum: the novice takes only the long shot", float64(tick)/60, span, 100*span/reach, reach)
-				}
+			if r.volley++; r.volley == 1 {
+				r.volleys++
 			}
-			if n := pending(); n > 2 {
-				t.Fatalf("a launch at %.1f s left %d of the novice's rounds short of pitbull: a volley is a pair", float64(tick)/60, n)
+			if r.volley > 2 {
+				t.Fatalf("slot %d: a launch at %.1f s was round %d of a volley, with %d of its rounds short of pitbull: the novice fires a pair and looks", slot, float64(tick)/60, r.volley, pending(slot))
 			}
-			if !opened {
-				first++
-				if first == 2 {
-					paired = tick
+			if !r.opened {
+				r.first++
+				if r.first == 2 {
+					r.paired = tick
 				}
 			}
 		}
-		if paired > 0 && tick > paired+30 && !opened {
-			for _, m := range i.flying {
-				if m.radar != nil && m.shooter == slot && m.radar.Phase < round.Active {
-					midcourse++
-					if novice.emitter == 2 && novice.lock == m.target {
-						supported++
+		for slot, r := range novices {
+			novice := i.aircraft[slot]
+			if r.paired > 0 && tick > r.paired+30 && !r.opened {
+				for _, m := range i.flying {
+					if m.radar != nil && m.shooter == slot && m.radar.Phase < round.Active {
+						r.midcourse++
+						if novice.emitter == 2 && novice.lock == m.target {
+							r.supported++
+						}
+						break
 					}
-					break
+				}
+			}
+			if r.first > 0 && !r.opened && pending(slot) < r.first {
+				r.opened = true
+				if r.first != 2 {
+					t.Errorf("slot %d: the opening volley was %d rounds, want a pair", slot, r.first)
+				}
+				if novice.amraams < 4 {
+					t.Errorf("slot %d holds %d AMRAAMs as its pair goes active, want the four the pair left", slot, novice.amraams)
 				}
 			}
 		}
-		if first > 0 && !opened && pending() < first {
-			opened = true
-			if first != 2 {
-				t.Errorf("the opening volley was %d rounds, want a pair", first)
-			}
-			if novice.amraams < 4 {
-				t.Errorf("the novice holds %d AMRAAMs as its pair goes active, want the four the pair left", novice.amraams)
-			}
+	}
+	volleys := 0
+	for slot, r := range novices {
+		if !r.opened {
+			t.Fatalf("slot %d: the novice's opening volley (%d rounds) never went active", slot, r.first)
 		}
+		if r.midcourse == 0 {
+			t.Fatalf("slot %d: the novice's pair was never seen in midcourse after its launch", slot)
+		}
+		if r.supported > 0 {
+			t.Errorf("slot %d held its lock %d of %d ticks with its pair in midcourse: the novice does not support its shots", slot, r.supported, r.midcourse)
+		}
+		volleys += r.volleys
 	}
-	if !opened {
-		t.Fatalf("the novice's opening volley (%d rounds) never went active", first)
-	}
-	if midcourse == 0 {
-		t.Fatal("the novice's pair was never seen in midcourse after its launch")
-	}
-	if supported > 0 {
-		t.Errorf("the novice held its lock %d of %d ticks with its pair in midcourse: it does not support its shots", supported, midcourse)
+	if volleys <= len(novices) {
+		t.Errorf("the novices fired %d volleys between them in %.0f s: once a pair has gone pitbull or died the novice fires its next", volleys, float64(i.stepped)/60)
 	}
 }
 
@@ -499,6 +525,7 @@ func TestBanditStarvesOnTheJammer(t *testing.T) {
 	held := func(loud bool) float64 { // seconds the lock held once the jammer began, up to eight
 		b := NewBandit("novice", 1, "", false, true, "open", 0, false)
 		b.Spawn(flight.Vec3{X: 30000, Y: 8000}, flight.Vec3{X: -250})
+		b.craft.amraams = 0 // the radar alone: with rounds the novice fires its pair once locked and lets the lock go by its own doctrine
 		player := flight.New(b.craft.model.Airframe, b.arena.environment, flight.World{Sea: sea})
 		player.State = flight.Level(player, flight.Vec3{Y: 8000}, flight.Vec3{X: 1}, 250, fuel)
 		words := make([]float64, flight.Size)
@@ -762,7 +789,7 @@ func TestJammerHolds(t *testing.T) {
 	if i.radiating(200); c.loud {
 		t.Fatal("a jammer at REC radiated")
 	}
-	c.arm()
+	c.arm(i.dispenser())
 	c.latest.Jammer = true
 	a.emitter, a.lock = 1, -1
 	if i.radiating(201); c.loud {
@@ -786,7 +813,7 @@ func TestJammerHearsWhileListening(t *testing.T) {
 		return next
 	}
 	remembered := func(heard status, tick uint64) bool {
-		c.arm()
+		c.arm(i.dispenser())
 		c.status, c.latest = heard, flight.Inputs{}
 		a.emitter, a.lock = 2, slot
 		i.radiating(tick)
@@ -842,6 +869,27 @@ func TestJammerKeepsTheLockDown(t *testing.T) {
 	}
 	if drops < 2 {
 		t.Errorf("the lock dropped %d times in 36 s: want the cycle of memory and hold, at least twice", drops)
+	}
+}
+
+// TestHuntFliesTheEcho: a bot whose lock the jammer starves fights from its
+// radar's last fed echo carried on, not from where the target is.
+func TestHuntFliesTheEcho(t *testing.T) {
+	i, a, c, slot := radar_pair(t)
+	b := a.brain
+	b.target = slot
+	c.latest.Jammer = true
+	park(c, flight.Vec3{X: 30000, Y: 3000, Z: 2000}, flight.Vec3{X: -250}) // turned 2 km off the line since the echo
+	b.known[slot] = &track{when: 0, position: c.model.State.Position, velocity: c.model.State.Velocity}
+	a.emitter, a.lock = 2, slot
+	a.fix = echo{prey: c, position: flight.Vec3{X: 31000, Y: 3000}, velocity: flight.Vec3{X: -250}, time: c.model.State.Time - 2}
+	i.radiating(1)
+	i.hunt(0, a, 1)
+	if b.notching == 0 || a.lock != slot {
+		t.Fatalf("the jammer did not leave the lock on memory: notching %d, lock %d", b.notching, a.lock)
+	}
+	if want := a.fix.at(c.model.State.Time).Position; b.contact.Subtract(want).Length() > 1e-6 {
+		t.Fatalf("the starved bot fought from %+v, want its echo carried on, %+v", b.contact, want)
 	}
 }
 

@@ -1077,7 +1077,7 @@ func TestBotBlind(t *testing.T) {
 	m := flight.New(aircraft.Get("fa18c"), i.environment, flight.World{Sea: sea})
 	i.spawn(0, m, "", i.tank)
 	shadow := &craft{player: game.Player{Name: "shadow", Slot: 0}, kind: "fa18c", model: m, alive: true, flared: 1e9}
-	shadow.arm()
+	shadow.arm(i.dispenser())
 	i.aircraft[0] = shadow
 	for tick := uint64(0); tick < 60*10; tick++ {
 		s := &expert.model.State
@@ -3687,5 +3687,109 @@ func TestInputReversions(t *testing.T) {
 	}
 	if in := input(map[string]any{}); in.Onspeed || in.Reverted || in.Held != 0 {
 		t.Errorf("absent: onspeed %v reverted %v held %v, want the zero values", in.Onspeed, in.Reverted, in.Held)
+	}
+}
+
+// TestDispenserLoad: a match loads the dispenser's cartridges in the ratio its
+// default programme releases them, and arms every jet with that load - the bots
+// it creates, a human who joins, and the single-player bandit at creation and
+// at each spawn - so a BVR jet carries the radar round's chaff first and a
+// heaters-only jet nothing but flares.
+func TestDispenserLoad(t *testing.T) {
+	for _, c := range []struct {
+		weapons       string
+		beyond        bool
+		flares, chaff int
+	}{{"open", true, 24, 36}, {"open", false, 36, 24}, {"fox2", true, 60, 0}, {"fox2", false, 60, 0}, {"guns", false, 60, 0}} {
+		if flares, chaff := load(c.weapons, c.beyond); flares != c.flares || chaff != c.chaff {
+			t.Errorf("%s, beyond %v: loads %d flares and %d chaff, want %d and %d", c.weapons, c.beyond, flares, chaff, c.flares, c.chaff)
+		}
+	}
+	for _, c := range []struct {
+		name          string
+		mode          string
+		parameters    map[string]any
+		flares, chaff int
+	}{
+		{"a BVR joust", "joust", map[string]any{"weapons": "open", "start": "bvr", "bots": map[string]any{"expert": 1.0}}, 24, 36},
+		{"a joust from the merge", "joust", map[string]any{"weapons": "open", "bots": map[string]any{"expert": 1.0}}, 36, 24},
+		{"an open furball", "furball", map[string]any{"weapons": "open", "bots": map[string]any{"expert": 1.0}}, 36, 24},
+		{"a heaters-only furball", "furball", map[string]any{"weapons": "fox2", "bots": map[string]any{"expert": 1.0}}, 60, 0},
+	} {
+		made, err := New().Create(game.Session{Identifier: "load", Game: "air", Mode: c.mode, Capacity: 16, Seed: 7, Parameters: c.parameters})
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := made.(*instance)
+		if _, err := i.Join(game.Player{Name: "human", Slot: 0}); err != nil {
+			t.Fatal(err)
+		}
+		if len(i.aircraft) < 2 {
+			t.Errorf("%s: %d jets armed, want a bot and the human", c.name, len(i.aircraft))
+		}
+		for slot, a := range i.aircraft {
+			if a.flares != c.flares || a.chaff != c.chaff {
+				t.Errorf("%s: slot %d carries %d flares and %d chaff, want %d and %d", c.name, slot, a.flares, a.chaff, c.flares, c.chaff)
+			}
+		}
+		i.Close()
+	}
+	for _, c := range []struct {
+		weapons       string
+		hold          bool
+		flares, chaff int
+	}{{"open", false, 24, 36}, {"fox2", true, 60, 0}, {"guns", true, 60, 0}} {
+		b := NewBandit("expert", 1, "", false, c.weapons != "guns", c.weapons, 0, c.hold)
+		if b.craft.flares != c.flares || b.craft.chaff != c.chaff {
+			t.Errorf("the %s bandit, hold %v, is created with %d flares and %d chaff, want %d and %d", c.weapons, c.hold, b.craft.flares, b.craft.chaff, c.flares, c.chaff)
+		}
+		b.craft.flares, b.craft.chaff = 0, 0
+		b.Spawn(flight.Vec3{Y: 6000}, flight.Vec3{X: 250})
+		if b.craft.flares != c.flares || b.craft.chaff != c.chaff {
+			t.Errorf("the %s bandit, hold %v, spawns with %d flares and %d chaff, want %d and %d", c.weapons, c.hold, b.craft.flares, b.craft.chaff, c.flares, c.chaff)
+		}
+	}
+}
+
+// TestDoctrineFlareKeepsAThird: the flares a bot drops against a jet on its
+// six it cannot see stop at a third of the load its match armed it with, the
+// rest kept for rounds it actually sees: 12 of an open match's 36, 20 of a
+// heaters-only match's 60.
+func TestDoctrineFlareKeepsAThird(t *testing.T) {
+	const tick = 600
+	for _, c := range []struct {
+		weapons string
+		reserve int
+	}{{"open", 12}, {"fox2", 20}} {
+		for _, flares := range []int{c.reserve, c.reserve + 1} {
+			made, err := New().Create(game.Session{Identifier: "reserve", Game: "air", Mode: "furball", Capacity: 8, Seed: 1,
+				Parameters: map[string]any{"weapons": c.weapons, "bots": map[string]any{"superhuman": 1.0}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := made.(*instance)
+			if _, err := i.Join(game.Player{Name: "human", Slot: 0}); err != nil {
+				t.Fatal(err)
+			}
+			bot := -1
+			for slot, a := range i.aircraft {
+				if a != nil && a.brain != nil {
+					bot = slot
+				}
+			}
+			a, pilot := i.aircraft[bot], i.aircraft[0]
+			east := flight.Vec3{X: 200}
+			me, him := flight.Vec3{Y: 4000}, flight.Vec3{X: -1500, Y: 4000}
+			a.model.State.Position, a.model.State.Velocity, a.model.State.Attitude, a.model.State.Time = me, east, flight.Look(east), float64(tick)/60
+			pilot.model.State.Position, pilot.model.State.Velocity, pilot.model.State.Attitude = him, east, flight.Look(east)
+			a.brain.known = map[int]*track{0: {when: tick - 30, position: him.Subtract(east.Scale(0.5)), velocity: east, nose: east.Normalize()}}
+			a.brain.target = 0
+			a.flares, a.flared = flares, 1e9
+			i.decide(bot, a, tick)
+			if want := flares > c.reserve; a.brain.drop != want {
+				t.Errorf("%s: with %d flares left and him unseen 1,500 m on its six, the doctrine flare goes %v, want %v", c.weapons, flares, a.brain.drop, want)
+			}
+			i.Close()
+		}
 	}
 }

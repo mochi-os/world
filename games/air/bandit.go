@@ -42,9 +42,10 @@ func NewBandit(level string, seed uint64, sky string, night bool, missiles bool,
 		}
 	}
 	environment := flight.Environment{Frame: setting.Frame, Chart: setting.Chart, Seed: seed}
+	flares, chaff := load(weapons, !hold) // no hold is the BVR start, free from spawn
 	mirror := &craft{player: game.Player{Name: "player", Slot: 0}, kind: "fa18c",
 		model: flight.New(aircraft.Get("fa18c"), environment, flight.World{Sea: sea}), alive: true, flared: 1e9}
-	mirror.arm()
+	mirror.arm(flares, chaff)
 	thought := mind(level)
 	if thought == nil {
 		thought = mind("expert")
@@ -54,7 +55,7 @@ func NewBandit(level string, seed uint64, sky string, night bool, missiles bool,
 	fighter := &craft{player: game.Player{Name: "bandit", Slot: 1}, kind: "fa18c",
 		model: flight.New(aircraft.Get("fa18c"), environment, flight.World{Sea: sea}), alive: true, flared: 1e9,
 		bot: true, brain: thought, lock: -1, loadout: bots_loadout(weapons)}
-	fighter.arm()
+	fighter.arm(flares, chaff)
 	if tank <= 0 {
 		tank = bots_fuel(weapons) // what a server bot of this class carries; the client passed the player's own until 2026-10-12, and his choice may be the wrong one
 	}
@@ -64,7 +65,7 @@ func NewBandit(level string, seed uint64, sky string, night bool, missiles bool,
 	// the client held its own trigger and the bandit's gun, and the brain fired
 	// heaters head-on through the merge nobody had reached.
 	return &Bandit{
-		arena: &instance{mode: "joust", started: true, merged: !hold, environment: environment, sky: sky, night: night,
+		arena: &instance{mode: "joust", started: true, merged: !hold, beyond: !hold, environment: environment, sky: sky, night: night,
 			missiles: missiles || weapons == "open", weapons: weapons,
 			aircraft: map[int]*craft{0: mirror, 1: fighter}},
 		craft: fighter,
@@ -121,7 +122,7 @@ func (b *Bandit) Spawn(position, velocity flight.Vec3) {
 	*s = flight.Level(b.craft.model, position, velocity, velocity.Length(), b.tank)
 	s.Engine[0] = flight.EngineState{Spool: 0.9}
 	s.Engine[1] = flight.EngineState{Spool: 0.9}
-	b.craft.arm()
+	b.craft.arm(b.arena.dispenser())
 	b.craft.flared = 1e9
 	b.craft.brain.reborn()
 	b.craft.alive = true
@@ -293,6 +294,12 @@ func (b *Bandit) Throttle() float64 { return b.craft.latest.Throttle }
 // craft field a server pose relays, driven by the same hunt.go.
 func (b *Bandit) Emitter() int { return b.craft.emitter }
 
-// Locked reports whether the bandit's STT holds the player — the datalink
-// truth for a bandit-shot round the client is flying.
+// Locked reports whether the bandit's STT holds the player, fed or coasting
+// on memory: what its radar shows and the recording says.
 func (b *Bandit) Locked() bool { return b.craft.emitter == 2 && b.craft.lock == 0 }
+
+// Fed reports whether the bandit's STT holds the player and was fed this
+// tick: the datalink truth for a bandit-shot round the client is flying. A
+// lock the notch or a jammer starves coasts on memory, and paints nothing a
+// round could be told.
+func (b *Bandit) Fed() bool { return b.Locked() && b.craft.brain.notching == 0 }

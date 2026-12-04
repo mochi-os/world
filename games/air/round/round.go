@@ -320,9 +320,9 @@ func (m *Model) step(dt float64, support *Target, truth *Target) bool {
 	}
 	forward := m.Velocity.Subtract(wind).Scale(1 / speed)
 
-	// HOME-ON-JAM (#31): the beacon overrides the chaff hold, the notch, the
-	// datalink and the activation schedule, but gives angle only - pursuit, no
-	// lead, no loft. The toggle stays live for the whole flight.
+	// HOME-ON-JAM (#31): the beacon overrides the chaff hold, the notch and
+	// the datalink, but gives angle only - pursuit, no lead, no loft. The
+	// toggle stays live for the whole flight.
 	if m.Beacon && truth != nil {
 		m.held = 0
 		sight := m.relative(m.Position, truth.Position)
@@ -341,8 +341,15 @@ func (m *Model) step(dt float64, support *Target, truth *Target) bool {
 		m.Drift = truth.Velocity
 		m.Stale = 0
 		m.sight = unit // also keeps the PN state fresh so a beacon-drop hands over cleanly
-		if m.Phase == Midcourse || m.Phase == Loose {
-			m.Phase = Active // the seeker is on the jam; a ballistic round recovers ONLY through the beacon
+		// Homing on a jam is listening, not transmitting: the seeker turns its
+		// own radar on only inside the reach it has against a quiet target, as
+		// the schedule turns on a datalinked one, and a ballistic round
+		// recovers there through the beacon. Farther out the round stays in
+		// midcourse, so the jam stopping hands it back to its datalink, and
+		// nothing that reads the phase (the target's warning receiver, the
+		// shooter's support) takes it for an active seeker.
+		if (m.Phase == Midcourse || m.Phase == Loose) && reach <= Activation {
+			m.Phase = Active
 		}
 		return m.integrate(dt, command, speed, forward)
 	}

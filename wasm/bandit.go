@@ -167,7 +167,10 @@ func bandit_step(this js.Value, arguments []js.Value) any {
 	}
 	flags |= bandit.Emitter() << 3 // bits 3-4: the radar state the player's RWR reads
 	if bandit.Locked() {
-		flags |= 32 // the STT holds the player: datalink support for the client-flown round
+		flags |= 32 // the STT holds the player, fed or on memory: what the recording says
+	}
+	if bandit.Fed() {
+		flags |= 512 // the STT was fed this frame: datalink support for the client-flown round
 	}
 	if bandit.Free() {
 		flags |= 256 // the joust's weapons are free: the brain saw the merge, and the client's hold opens with it

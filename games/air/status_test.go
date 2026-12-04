@@ -191,6 +191,7 @@ func TestFlareSolo(t *testing.T) {
 	for _, solo := range []bool{false, true} {
 		i, slot := hostileSession(t)
 		a := i.aircraft[slot]
+		a.flares, a.chaff = load("open", false) // both magazines aboard: the heaters-only session loads no chaff
 		flares, chaff := a.flares, a.chaff
 		i.events = i.events[:0]
 		i.Step(0, map[int][]game.Input{slot: sample(map[string]any{"flare": true, "solo": solo})})

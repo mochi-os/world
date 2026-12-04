@@ -760,7 +760,7 @@ func bench(position, heading flight.Vec3) (*instance, *craft, *craft) {
 		m := flight.New(aircraft.Get("fa18c"), i.environment, flight.World{Sea: 0})
 		m.State = flight.Level(m, at[0], at[1].Normalize(), 260, 4000)
 		a := &craft{model: m, alive: true, lock: -1, flared: 1e9, clouded: 1e9, loadout: stores_grant(quiver(), "open")}
-		a.arm()
+		a.arm(load("open", true)) // the stand-in's bench is a BVR fight
 		i.aircraft[slot] = a
 	}
 	return i, i.aircraft[0], i.aircraft[1]

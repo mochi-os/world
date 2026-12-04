@@ -679,7 +679,6 @@ type brain struct {
 	alarmed   bool       // it has seen a store burning on its own rail and is firing it off
 	launched  uint64     // tick of the last missile away (#253): shoot-shoot-look — the quick pair is doctrine, the volley is not
 	volley    int        // AMRAAMs away in the current volley, before the look: reset once all of them have gone pitbull or died
-	reach     float64    // m: the longest maximum rung seen against the present target, its head-on reach
 	paired    int        // rounds already away in the CURRENT pair; the look resets it. Without a count, `paired` below re-armed off every launch and the pair became the whole rack
 	dodge     uint64     // tick the commanded evasion ends; steer overrides the aim out-of-plane until then
 	magazine  int        // rounds remaining, mirrored from the craft each tick: a pilot reads the counter
@@ -1578,10 +1577,11 @@ func (i *instance) decide(slot int, a *craft, tick uint64) {
 	// almost never thinks of it.
 	if !threatened && a.flared > flare_window {
 		blind := uint64(b.skill.delay*60) * 2
+		full, _ := i.dispenser() // the flares this jet spawned with
 		for _, s := range known {
 			t := b.known[s]
 			direction, distance := i.bearing(me.Position, t.carried(float64(tick)/60))
-			if distance > 2600 || a.flares <= flare_load/3 {
+			if distance > 2600 || a.flares <= full/3 {
 				continue // outside the rear-aspect heater's reach, or into the last third of the magazine, which is kept for rounds actually seen (#43)
 			}
 			body := me.Attitude.Unrotate(direction)

@@ -718,6 +718,51 @@ func TestBeacon(t *testing.T) {
 	}
 }
 
+// TestBeaconListens: a round homing on a jam far beyond its seeker's reach is
+// listening, not transmitting, so it stays in midcourse: the target's warning
+// receiver has no active seeker to hear, the shooter's doctrine still sees an
+// unsupported midcourse round, and the jam stopping hands it back to its
+// datalink. Its own radar comes on only inside the reach it has against a
+// quiet target.
+func TestBeaconListens(t *testing.T) {
+	_, sound := atmosphere(8000)
+	fly := func(jam float64) (float64, float64) {
+		target := Target{Position: flight.Vec3{X: 50000, Y: 8000}, Velocity: flight.Vec3{X: -0.8 * sound}}
+		m := New(flight.Vec3{Y: 8000}, flight.Vec3{X: 0.9 * sound}, &Target{Position: target.Position, Velocity: target.Velocity}, flight.Environment{Frame: scene, Chart: scene}, 0)
+		early, woke := -1.0, -1.0 // the farthest it was ever past midcourse beyond the seeker's reach, and the range it woke at
+		for m.Time < Battery {
+			m.Beacon = m.Time < jam
+			if !m.Step(dt, &Target{Position: target.Position, Velocity: target.Velocity}, &target) {
+				break
+			}
+			target.Position = target.Position.Add(target.Velocity.Scale(dt))
+			reach := target.Position.Subtract(m.Position).Length()
+			if m.Phase != Midcourse && reach > Activation+500 && reach > early {
+				early = reach
+			}
+			if m.Phase != Midcourse && woke < 0 {
+				woke = reach
+			}
+			if fired, _ := m.Fused(dt, target); fired {
+				break
+			}
+		}
+		return early, woke
+	}
+	// Jamming for the first 15 s of a 50 km shot, then quiet.
+	if early, _ := fly(15); early >= 0 {
+		t.Fatalf("the round homing on a jam left midcourse %.0f m from the jet, beyond its %.0f m seeker reach", early, Activation)
+	}
+	// Jamming all the way in: the seeker comes on at its reach, not before.
+	early, woke := fly(Battery)
+	if early >= 0 {
+		t.Fatalf("the round homing on a jam all the way in left midcourse %.0f m out", early)
+	}
+	if woke < 0 || woke > Activation {
+		t.Fatalf("the round homing on a jam never turned its seeker on inside %.0f m (woke at %.0f m)", Activation, woke)
+	}
+}
+
 // TestChaffResolve (#29 addendum): up close the seeker resolves the jet
 // from its cloud — the skin return dominates the cell and no bloom seduces,
 // however well the defender is beaming. Chaff is a mid-game defence; the

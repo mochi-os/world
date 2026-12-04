@@ -105,6 +105,7 @@ func TestChaffSingles(t *testing.T) {
 	}
 	i, slot := hostileSession(t)
 	a := i.aircraft[slot]
+	a.flares, a.chaff = load("open", false) // both magazines aboard: the heaters-only session loads no chaff
 	flares, chaff := a.flares, a.chaff
 	i.Step(0, map[int][]game.Input{slot: batch(1, func(int) bool { return true })})
 	kinds := []any{}
@@ -118,8 +119,9 @@ func TestChaffSingles(t *testing.T) {
 	}
 	for _, alternate := range []bool{false, true} {
 		i, slot := hostileSession(t)
+		i.aircraft[slot].flares, i.aircraft[slot].chaff = load("open", false)
 		dropped := 0
-		const seconds = 4 // short enough that the cooldown, not the magazine of twenty, is what holds the count
+		const seconds = 4 // short enough that the cooldown, not the magazine of 24, is what holds the count
 		for tick := uint64(0); tick < 60*seconds; tick++ {
 			i.Step(tick, map[int][]game.Input{slot: batch(64, func(k int) bool { return !alternate || k%2 == 0 })})
 			for _, e := range i.events {

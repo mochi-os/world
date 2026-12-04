@@ -19,7 +19,8 @@
 // starboard, 4 the extinguisher discharged this frame). Output: 0-5 ownship
 // (fire left, fire right, burning, killed, event mask, leak), then 9 words per
 // hulk from 6: fire left, fire right, burning, killed, event mask, thrust loss,
-// wing loss, element total, leak; 62 and 63 the stores burning on the
+// wing loss, element total, leak; 60 the seconds since the ownship last
+// damaged hulk 0, -1 if it never has; 62 and 63 the stores burning on the
 // ownship's and hulk 0's rails, as attach masks.
 package main
 
@@ -44,7 +45,8 @@ const (
 
 // hulks is how many target bodies rig accepts: the bandit and up to five
 // neutral traffic aircraft, which is what progress's 64 words hold - the
-// ownship's six, nine for each hulk, and the two cook-off masks at 62 and 63.
+// ownship's six, nine for each hulk, the bandit's damage age at 60 and the two
+// cook-off masks at 62 and 63.
 // It used to accept nine, and the first used hulk past the sixth indexed off
 // the buffer, so the client read the previous frame's fires and kills for
 // every aircraft.
@@ -52,10 +54,10 @@ const hulks = 6
 
 // progress_words is the progress output's length, and the client's
 // battle_output (apps/air flight.ts) is that long. The constant below does not
-// compile if a hulk's block would reach the cook-off masks.
+// compile if a hulk's block would reach the damage age.
 const progress_words = 64
 
-const _ = uint(62 - (6 + hulks*9))
+const _ = uint(60 - (6 + hulks*9))
 
 type hulk struct {
 	body      battle.Body
@@ -430,6 +432,13 @@ func progress(this js.Value, arguments []js.Value) any {
 		out[base+6] = wings(h)
 		out[base+7] = sum(h.damage.Element)
 		out[base+8] = h.damage.Leak // the visible wound the client streams as fuel mist (#244)
+	}
+	// How long since the ownship last damaged the bandit, by gun or by a blast
+	// that hurt it: the client credits the bandit's fall to the pilot inside
+	// the minute the server gives a match's killer (games/air credit).
+	out[60] = -1
+	if fleet[0].used && fleet[0].condition.Damager == 0 {
+		out[60] = fleet[0].condition.Damaged
 	}
 	// The stores burning on the rails, as attach masks: the ownship's and
 	// the bandit's, in the last two words.
