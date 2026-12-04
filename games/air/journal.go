@@ -179,7 +179,7 @@ func (i *instance) chronicle(slot int, a *craft, tick uint64) {
 // with tracing on, purely to capture where the rollout believed the jet would
 // BE at each lookahead: rehearse() touches only its scratch model and a copy
 // of the brain, so the extra pass cannot move the live bot.
-func (i *instance) minute(a *craft, b *brain, sim *flight.Model, prey *track, tick uint64, scores map[string]float64) {
+func (i *instance) minute(slot int, a *craft, b *brain, sim *flight.Model, prey *track, tick uint64, scores map[string]float64) {
 	horizon := 60*2 + 30*b.skill.library
 	for _, p := range plays {
 		if p.name != b.play {
@@ -188,7 +188,7 @@ func (i *instance) minute(a *craft, b *brain, sim *flight.Model, prey *track, ti
 		horizon = b.horizon(p)
 		b.journal.path = b.journal.path[:0]
 		b.journal.tracing = true
-		i.rehearse(a, b, sim, p, prey, tick, horizon)
+		i.rehearse(slot, a, b, sim, p, prey, tick, horizon)
 		b.journal.tracing = false
 		break
 	}

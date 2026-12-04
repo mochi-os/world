@@ -711,7 +711,7 @@ func appraise(s *flight.State, hisP, hisV flight.Vec3, pace float64, w posture, 
 // rehearse flies one candidate law forward through the real flight model - the
 // same airframe, FCS, and executor imperfections the live bot flies - and
 // returns the mean score and, beside it, the mean raw offence (brain.promise).
-func (i *instance) rehearse(a *craft, b *brain, sim *flight.Model, chosen play, prey *track, tick uint64, horizon int) (float64, float64) {
+func (i *instance) rehearse(slot int, a *craft, b *brain, sim *flight.Model, chosen play, prey *track, tick uint64, horizon int) (float64, float64) {
 	sim.State = a.model.State
 	sim.State.Damage = sim.State.Damage.Copy() // the struct copy shares Element/Jam with the LIVE jet; a damage-writing Step would corrupt it mid-fight
 	shadow := *b                               // the executor's scalar state rides along; maps are untouched
@@ -729,6 +729,12 @@ func (i *instance) rehearse(a *craft, b *brain, sim *flight.Model, chosen play, 
 		m.derive()
 		o := chosen.law(&m)
 		o.gravity = b.tactics.gravity
+		// The tier's hand and the aero cap, exactly as polish lays them on the
+		// live command: the rollout plans the turn the jet will fly, not the
+		// one the law ordered. Both the full path and the surrogate get it -
+		// the surrogate drops the stick and the FCS, not the brain's own grip.
+		speed := equivalent(sim)
+		o.g = b.capped(i.grip(b, slot, o.g, speed, pace, tick+uint64(k)), speed, pace/math.Sqrt(a.model.Airframe.Limit.Positive))
 		if rehearsal.reduced() {
 			// The point-mass surrogate flies the ORDER directly: no stick, no
 			// FCS, no blade element (#256).
@@ -870,7 +876,7 @@ func (i *instance) choose(slot int, a *craft, b *brain, sim *flight.Model, prey 
 			continue // the parking laws (#69): saddle's speed-match and lag's corner-pace reheat both MIL-park a matched-speed stern chase, and beyond ~2.5 km the rehearsal horizon cannot tell a park from a pursuit — they win on selection noise, stick via incumbency, and bleed the closure press had built. Banned only where they cannot ARRIVE: a far-field stern chase whose closure trend is more than two minutes from gun range. A closing stalk, and any mutual fight, keeps the full repertoire.
 		}
 		horizon := b.horizon(p)
-		score, guns := i.rehearse(a, b, sim, p, prey, tick, horizon)
+		score, guns := i.rehearse(slot, a, b, sim, p, prey, tick, horizon)
 		// Selection noise is the skill's wander: the expert nearly argmaxes,
 		// the novice sometimes picks the second-best line and flies it well.
 		score += (battle.Roll(i.environment.Seed, uint64(slot)+57, tick, uint64(n)) - 0.5) * b.skill.wander * 2
@@ -1095,7 +1101,7 @@ func (i *instance) duel(slot int, a *craft, tick uint64, prey *track, direction 
 			}
 			b.play, b.promise = i.choose(slot, a, b, sim, prey, tick, distance, scores)
 			if b.journal != nil {
-				i.minute(a, b, sim, prey, tick, scores)
+				i.minute(slot, a, b, sim, prey, tick, scores)
 			}
 			b.picked = tick
 			b.until = tick + uint64(math.Max(54, b.skill.commit*24)) // the commitment: ~0.9 s floor, 1.6 s at the top — the machine included, whose edge is reflex and precision, not strategy churn

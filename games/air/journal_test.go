@@ -18,9 +18,9 @@ import (
 // duel flies a guns bandit against a player in a steady level turn - close
 // enough, and turning, so the arbiter re-plans and its forecasts have
 // something to be wrong about - and hands every tick to watch.
-func skirmish(t *testing.T, journalled bool, seconds int, watch func(tick uint64, b *Bandit)) *Bandit {
+func skirmish(t *testing.T, tier string, journalled bool, seconds int, watch func(tick uint64, b *Bandit)) *Bandit {
 	t.Helper()
-	b := NewBandit("expert", 7, "", false, false, "guns", 0, false)
+	b := NewBandit(tier, 7, "", false, false, "guns", 0, false)
 	b.craft.brain.scripted = false // the journal is the arbiter's: the scripted doctrine re-plans nothing
 	if !journalled {
 		b.craft.brain.journal = nil
@@ -54,13 +54,13 @@ func skirmish(t *testing.T, journalled bool, seconds int, watch func(tick uint64
 // pilot.
 func TestJournalIsInert(t *testing.T) {
 	var with, without []float64
-	skirmish(t, true, 40, func(tick uint64, b *Bandit) {
+	skirmish(t, "expert", true, 40, func(tick uint64, b *Bandit) {
 		if tick%60 == 0 {
 			s := b.craft.model.State
 			with = append(with, s.Position.X, s.Position.Y, s.Position.Z, s.Velocity.X, s.Velocity.Y, s.Velocity.Z)
 		}
 	})
-	skirmish(t, false, 40, func(tick uint64, b *Bandit) {
+	skirmish(t, "expert", false, 40, func(tick uint64, b *Bandit) {
 		if tick%60 == 0 {
 			s := b.craft.model.State
 			without = append(without, s.Position.X, s.Position.Y, s.Position.Z, s.Velocity.X, s.Velocity.Y, s.Velocity.Z)
@@ -80,7 +80,7 @@ func TestJournalRecordsTheArbiter(t *testing.T) {
 	var decisions []decision
 	var forecasts []forecast
 	var stack Demand
-	b := skirmish(t, true, 40, func(tick uint64, b *Bandit) {
+	b := skirmish(t, "expert", true, 40, func(tick uint64, b *Bandit) {
 		if tick%30 != 0 {
 			return
 		}

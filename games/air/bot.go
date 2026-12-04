@@ -2707,6 +2707,22 @@ func disciplined(g, speed, pace float64) float64 {
 	return 1 + (g-1)*clamp((speed/pace-0.35)/0.4, 0.6, 1)
 }
 
+// grip is the tier's own hand on a commanded g, before the aero cap: corner
+// discipline above library 3, and below it the low tiers' wobble — bursts of
+// yank, moments of mush, on a slow deterministic rhythm re-rolled every 90
+// ticks. polish lays it on the live command and rehearse on every rollout
+// tick, for the same reason disciplined is one function: a rollout flying the
+// law's raw order plans a turn the jet will not make. A novice's hand averages
+// 0.775 of what it is given, so its rollout over-turned by a near-constant
+// quarter for the whole lookahead, which is what put the winner's own track 90
+// m from the jet at a 2 s lookahead while the opponent phantom landed within 7.
+func (i *instance) grip(b *brain, slot int, g, speed, pace float64, tick uint64) float64 {
+	if b.skill.library >= 3 {
+		return disciplined(g, speed, pace)
+	}
+	return g * (0.55 + 0.45*battle.Roll(i.environment.Seed, uint64(slot)+41, tick/90))
+}
+
 // starved reports whether energy recovery should outrank the fight right now.
 // ONE rule for both floors - the section ladder's (skill.floor) and the duel
 // path's (0.55 of corner) - because the lessons below were each learned from a
@@ -2793,16 +2809,10 @@ func (i *instance) polish(slot int, a *craft, tick uint64, speed, pace float64, 
 	}
 	b.demand.Law, b.shaped = b.g, true
 
-	// Corner discipline (tier 3+): pulling the full limiter while slow just
-	// bleeds the jet — scale the commanded g by the speed margin. Rookies
-	// keep yanking; that bleed is authentic.
-	if b.skill.library >= 3 {
-		b.g = disciplined(b.g, speed, pace)
-	} else {
-		// The low tiers cannot hold smooth g: the pull wobbles on a slow
-		// deterministic rhythm — bursts of yank, moments of mush.
-		b.g *= 0.55 + 0.45*battle.Roll(i.environment.Seed, uint64(slot)+41, tick/90)
-	}
+	// The tier's hand on the stick: corner discipline above library 3, the low
+	// tiers' wobble below it. Shared with the rehearsal, which flies the same
+	// hand (grip).
+	b.g = i.grip(b, slot, b.g, speed, pace, tick)
 	b.demand.Corner = b.g
 	// Burner discipline (#255, widened by #56): with missiles in play the
 	// afterburner is a beacon at EVERY aspect — the plume-conditioned floor
