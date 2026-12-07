@@ -3751,6 +3751,75 @@ func TestDispenserLoad(t *testing.T) {
 	}
 }
 
+// TestDispenserFill: a player's jet carries the flares and chaff the player
+// chose in the loadout (#233), sent as "chaff" in the join's stores map -
+// whole cartridges clamped to the sixty - at its join, at a joust's start and
+// at every furball respawn, while the bots, and a join naming no split, keep
+// the match's own load.
+func TestDispenserFill(t *testing.T) {
+	made, err := New().Create(game.Session{Identifier: "fill", Game: "air", Mode: "joust", Capacity: 2, Seed: 7,
+		Parameters: map[string]any{"weapons": "open", "start": "bvr", "bots": map[string]any{"expert": 1.0}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := made.(*instance)
+	for _, c := range []struct {
+		raw           map[string]any
+		flares, chaff int
+	}{
+		{nil, 24, 36},
+		{map[string]any{"fuel": 9000.0}, 24, 36},
+		{map[string]any{"chaff": 50.0}, 10, 50},
+		{map[string]any{"chaff": 0.0}, 60, 0}, // all flares is a choice, not an absence
+		{map[string]any{"chaff": 12.6}, 47, 13},
+		{map[string]any{"chaff": -4.0}, 60, 0},
+		{map[string]any{"chaff": 99.0}, 0, 60},
+		{map[string]any{"chaff": uint64(30)}, 30, 30},
+	} {
+		if flares, chaff := i.fill(c.raw); flares != c.flares || chaff != c.chaff {
+			t.Errorf("fill(%v) loads %d flares and %d chaff, want %d and %d", c.raw, flares, chaff, c.flares, c.chaff)
+		}
+	}
+	// The joust: the human's split at the join, and again at the start that
+	// re-arms both jets the instant the pair is complete.
+	if _, err := i.Join(game.Player{Name: "human", Slot: 0, Stores: map[string]any{"chaff": 50.0}}); err != nil {
+		t.Fatal(err)
+	}
+	if !i.started {
+		t.Fatal("the joust did not start with the pair complete")
+	}
+	for slot, a := range i.aircraft {
+		want := [2]int{24, 36}
+		if !a.bot {
+			want = [2]int{10, 50}
+		}
+		if got := [2]int{a.flares, a.chaff}; got != want {
+			t.Errorf("joust slot %d (bot %v) carries %v flares and chaff, want %v", slot, a.bot, got, want)
+		}
+	}
+	i.Close()
+	// A furball respawn re-arms the human with his split.
+	made, err = New().Create(game.Session{Identifier: "fill", Game: "air", Mode: "furball", Capacity: 8, Seed: 7,
+		Parameters: map[string]any{"weapons": "open"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i = made.(*instance)
+	defer i.Close()
+	if _, err := i.Join(game.Player{Name: "human", Slot: 0, Stores: map[string]any{"chaff": 8.0}}); err != nil {
+		t.Fatal(err)
+	}
+	a := i.aircraft[0]
+	if a.flares != 52 || a.chaff != 8 {
+		t.Fatalf("the furball join carries %d flares and %d chaff, want 52 and 8", a.flares, a.chaff)
+	}
+	a.flares, a.chaff, a.alive, a.wait = 0, 0, false, 0
+	i.Step(1, nil)
+	if !a.alive || a.flares != 52 || a.chaff != 8 {
+		t.Errorf("the furball respawn (alive %v) carries %d flares and %d chaff, want 52 and 8", a.alive, a.flares, a.chaff)
+	}
+}
+
 // TestDoctrineFlareKeepsAThird: the flares a bot drops against a jet on its
 // six it cannot see stop at a third of the load its match armed it with, the
 // rest kept for rounds it actually sees: 12 of an open match's 36, 20 of a

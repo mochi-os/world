@@ -140,8 +140,9 @@ func TestFuelRidesWithTheLoadout(t *testing.T) {
 // A bot spawns on the load its fit fights best on, never the match's default
 // or the player's (decided 2026-10-12). Within visual range its fit and fuel
 // weigh what the 7.5 g placard is written at, so the flight control system
-// grants the whole of it; the BVR fit is the Fox 3 preset, tank included, on
-// full internal. Single player's bandit carries the same load as a server bot.
+// grants the whole of it; the BVR fit is the Fox 3 preset, ten AMRAAMs and no
+// tank (#234), on full internal. Single player's bandit carries the same load
+// as a server bot.
 func TestBotsFuel(t *testing.T) {
 	_, airframe := aircraft.Grant("")
 	for _, weapons := range []string{"guns", "fox2", "open"} {
@@ -165,8 +166,8 @@ func TestBotsFuel(t *testing.T) {
 				if math.Abs(m.State.Fuel-airframe.Mass.Fuel) > 1 {
 					t.Errorf("%s %s: spawned with %.0f kg, want full internal %.0f", weapons, name, m.State.Fuel, airframe.Mass.Fuel)
 				}
-				if m.State.External.Centre < 1000 || len(stores_amraams(a.loadout)) != 6 {
-					t.Errorf("%s %s: carries %.0f kg on the centreline and %d AMRAAMs, want the Fox 3 preset's full tank and six", weapons, name, m.State.External.Centre, len(stores_amraams(a.loadout)))
+				if m.State.External.Centre != 0 || len(stores_amraams(a.loadout)) != 10 {
+					t.Errorf("%s %s: carries %.0f kg on the centreline and %d AMRAAMs, want the Fox 3 preset's ten and no tank", weapons, name, m.State.External.Centre, len(stores_amraams(a.loadout)))
 				}
 				continue
 			}

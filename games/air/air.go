@@ -608,6 +608,19 @@ func load(weapons string, beyond bool) (flares, chaff int) {
 // dispenser is what each of the match's jets is armed with.
 func (i *instance) dispenser() (flares, chaff int) { return load(i.weapons, i.beyond) }
 
+// fill is what a jet's dispenser is loaded with (#233): the split its player
+// chose for the flight, carried as "chaff" in the join's stores map beside the
+// fuel - that many whole chaff bundles of the sixty cartridges, the rest flares
+// - or, where the join names none (every bot's, and an older client's), the
+// match's own load.
+func (i *instance) fill(raw map[string]any) (flares, chaff int) {
+	if _, chosen := raw["chaff"]; !chosen {
+		return i.dispenser()
+	}
+	chaff = int(math.Round(math.Max(0, math.Min(number(raw, "chaff"), cartridges))))
+	return cartridges - chaff, chaff
+}
+
 type missile struct {
 	sight    flight.Vec3 // last line-of-sight unit vector (the PN rate measurement)
 	burn     float64     // boost seconds remaining
@@ -1070,7 +1083,7 @@ func (i *instance) Join(player game.Player) (map[string]any, error) {
 	// mounted before enter() lays the jet down, so the trim is of the jet as
 	// it flies and not the bare airframe.
 	a := &craft{player: player, kind: kind, model: m, alive: true, flared: 1e9, clouded: 1e9, team: team, loadout: stores_grant(player.Stores, i.weapons), tank: tank}
-	a.arm(i.dispenser())
+	a.arm(i.fill(player.Stores))
 	a.rearm()
 	i.enter(player.Slot, m, team, tank)
 	i.aircraft[player.Slot] = a
@@ -1098,7 +1111,7 @@ func (i *instance) Join(player game.Player) (map[string]any, error) {
 			b := i.aircraft[slot]
 			i.spawn(slot, b.model, b.team, b.tank)
 			b.model.State.Damage = flight.DamageState{}
-			b.arm(i.dispenser())
+			b.arm(i.fill(b.player.Stores))
 			b.rearm()
 			b.alive = true
 			i.events = append(i.events, map[string]any{"kind": "respawn", "slot": slot, "state": state_payload(b.model)})
@@ -1484,7 +1497,7 @@ func (i *instance) Step(tick uint64, inputs map[int][]game.Input) {
 					a.model = flight.New(respawned, i.environment, i.chart.world)
 				}
 				a.model.State.Damage = flight.DamageState{} // a fresh jet
-				a.arm(i.dispenser())
+				a.arm(i.fill(a.player.Stores))
 				a.rearm() // full grant again, tanks refilled — every spawn is a fresh request/clamp cycle (#17)
 				// Trimmed as it flies: whole and armed first, not the last life's
 				// wreck and spent rails.

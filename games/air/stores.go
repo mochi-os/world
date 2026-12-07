@@ -202,16 +202,15 @@ func bots_loadout(weapons string) loadout {
 	switch weapons {
 	case "guns":
 		return stores_normalize(nil)
-	case "open": // the client's Fox 3 preset, its centreline tank included (2026-10-12)
+	case "open": // the client's Fox 3 preset: ten AMRAAMs on the cheeks and four twins, and no tank (#234)
 		return stores_normalize(map[string]any{
 			"1": map[string]any{"fixture": "rail", "stores": []any{"9m"}},
-			"2": map[string]any{"fixture": "rail", "stores": []any{"120c"}},
-			"3": map[string]any{"fixture": "pylon", "stores": []any{"120c"}},
+			"2": map[string]any{"fixture": "twin", "stores": []any{"120c", "120c"}},
+			"3": map[string]any{"fixture": "twin", "stores": []any{"120c", "120c"}},
 			"4": map[string]any{"fixture": "rail", "stores": []any{"120c"}},
-			"5": map[string]any{"fixture": "pylon", "stores": []any{"tank"}},
 			"6": map[string]any{"fixture": "rail", "stores": []any{"120c"}},
-			"7": map[string]any{"fixture": "pylon", "stores": []any{"120c"}},
-			"8": map[string]any{"fixture": "rail", "stores": []any{"120c"}},
+			"7": map[string]any{"fixture": "twin", "stores": []any{"120c", "120c"}},
+			"8": map[string]any{"fixture": "twin", "stores": []any{"120c", "120c"}},
 			"9": map[string]any{"fixture": "rail", "stores": []any{"9m"}},
 		})
 	default: // fox2
