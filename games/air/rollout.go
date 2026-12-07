@@ -49,6 +49,18 @@ func (f fidelity) span() float64 {
 
 func (f fidelity) reduced() bool { return f == surrogate || f == both }
 
+// through is the air the rollout's order reads, the air it flies through:
+// the surrogate glides in the wind the rehearsal took once, the full model in
+// the field itself. Read from the field, a surrogate rollout priced its
+// airspeed, its stall and its burner in one air and flew in another, and paid
+// a wind lookup every tick of every candidate for it.
+func (f fidelity) through(sim *flight.Model, wind flight.Vec3) flight.Vec3 {
+	if f.reduced() {
+		return sim.State.Velocity.Subtract(wind)
+	}
+	return airflow(&sim.State, sim.Environment)
+}
+
 // glide is the point-mass surrogate: the jet as energy and a turn rate,
 // advanced from the play's ORDER rather than through the stick, FCS and
 // blade-element aero. It keeps what ranks plays - thrust against drag, induced
@@ -88,10 +100,10 @@ func glide(m *flight.Model, o order, dt float64, wind flight.Vec3) {
 	// balloon, so the surrogate must keep it or every energy judgement is a
 	// fiction.
 	limit := m.Airframe.Limit.Positive
-	lift := clamp(o.g, -3, limit)
+	available := clamp(o.g, -3, limit)
 	ceiling := pressure * area * 1.55 / (mass * 9.81)
-	if lift > ceiling {
-		lift = ceiling
+	if available > ceiling {
+		available = ceiling
 	}
 
 	// Turn: rotate the velocity toward the aim at the rate the available lateral g
@@ -111,16 +123,33 @@ func glide(m *flight.Model, o order, dt float64, wind flight.Vec3) {
 	}
 	lifting = lifting.Normalize()
 
+	angle := 0.0
+	if aim := o.aim; aim.Length() > 0.5 {
+		angle = math.Acos(clamp(track.Dot(aim.Normalize()), -1, 1))
+	}
+	// The load flown. The order's g is the play's CEILING, as compose() reads
+	// it, not its demand: the live jet sizes its turn by the pointing error, at
+	// the rate that nulls it in `settling`, and pulls the whole ceiling only
+	// once the error needs it. Flown as the demand, every rollout of a play
+	// ordering the ceiling paid its induced drag flying straight, and banked the
+	// full ceiling toward an aim a milliradian off. A push (an order under half
+	// a g) bypasses the turn, as it does in compose().
+	level := skyward.Length() // cos of the climb angle: the load that holds the path
+	lift := available
+	if o.g >= 0.5 {
+		turn := clamp(speed*angle/(9.81*settling), 0, math.Max(o.g, 1))
+		lift = math.Min(math.Hypot(level, turn), available)
+	}
+	// What is left across the path once gravity's share is held.
+	lateral := 9.81 * math.Sqrt(math.Max(lift*lift-level*level, 0))
+
 	// Where the play wants the lift: bending the path toward the aim while
 	// holding gravity; with no aim, holding the sky.
 	desired := skyward
-	angle := 0.0
 	if aim := o.aim; aim.Length() > 0.5 {
-		want := aim.Normalize()
-		angle = math.Acos(clamp(track.Dot(want), -1, 1))
-		if axis := track.Cross(want); angle > 1e-4 && axis.Length() > 1e-6 {
+		if axis := track.Cross(aim.Normalize()); angle > 1e-4 && axis.Length() > 1e-6 {
 			pull := axis.Normalize().Cross(direction)
-			desired = pull.Scale(9.81 * math.Sqrt(math.Max(lift*lift-1, 0))).Add(skyward.Scale(9.81))
+			desired = pull.Scale(lateral).Add(skyward.Scale(9.81))
 		}
 	}
 
@@ -148,7 +177,6 @@ func glide(m *flight.Model, o order, dt float64, wind flight.Vec3) {
 		drag *= 1.35
 	}
 	// Bend the path along the current lift direction, never past the aim.
-	lateral := 9.81 * math.Sqrt(math.Max(lift*lift-1, 0))
 	heave := skyward
 	if o.gravity {
 		// The licensed turn bends the path along what is LEFT of the lift once

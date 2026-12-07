@@ -708,6 +708,19 @@ func appraise(s *flight.State, hisP, hisV flight.Vec3, pace float64, w posture, 
 	return score, offence
 }
 
+// gauge reads the closure trend, on a ~1.5 s memory: the intent layer judges
+// the pursuit by whether it GAINS, not by where it points. The live arbiter
+// reads it at each decision, and a rollout at each decision the jet would
+// make in the seconds it rehearses.
+func (b *brain) gauge(tick uint64, distance float64) {
+	if b.gauged != 0 && tick > b.gauged {
+		dt := float64(tick-b.gauged) / 60
+		rate := (b.spanned - distance) / dt
+		b.nearing += clamp(dt/1.5, 0.05, 1) * (rate - b.nearing)
+	}
+	b.spanned, b.gauged = distance, tick
+}
+
 // rehearse flies one candidate law forward through the real flight model - the
 // same airframe, FCS, and executor imperfections the live bot flies - and
 // returns the mean score and, beside it, the mean raw offence (brain.promise).
@@ -715,7 +728,15 @@ func (i *instance) rehearse(slot int, a *craft, b *brain, sim *flight.Model, cho
 	sim.State = a.model.State
 	sim.State.Damage = sim.State.Damage.Copy() // the struct copy shares Element/Jam with the LIVE jet; a damage-writing Step would corrupt it mid-fight
 	shadow := *b                               // the executor's scalar state rides along; maps are untouched
-	shadow.shoot = false
+	shadow.mode = chosen.name                  // the arbiter flies a play under its own name, and polish's cold closure reads it
+	// The gun's track is flown against the rehearsal's phantom, never the live
+	// track: steer() replaces the aim with the led solution whenever it lies
+	// near the line, and a rollout blind to that flies a line the jet never
+	// holds. The trigger is live as the duel leaves it once the arbiter has
+	// chosen; the flight core takes only the gun's recoil from it, and no round
+	// leaves a rehearsal.
+	phantom := *prey
+	shadow.prey, shadow.shoot = &phantom, true
 	pace := corner(a.model)
 	// The wind is taken once for the rehearsal, where I am and where he was
 	// seen: over its few seconds and kilometres it barely changes.
@@ -729,21 +750,41 @@ func (i *instance) rehearse(slot int, a *craft, b *brain, sim *flight.Model, cho
 		m.derive()
 		o := chosen.law(&m)
 		o.gravity = b.tactics.gravity
-		// The tier's hand and the aero cap, exactly as polish lays them on the
-		// live command: the rollout plans the turn the jet will fly, not the
-		// one the law ordered. Both the full path and the surrogate get it -
-		// the surrogate drops the stick and the FCS, not the brain's own grip.
-		speed := equivalent(sim)
-		o.g = b.capped(i.grip(b, slot, o.g, speed, pace, tick+uint64(k)), speed, pace/math.Sqrt(a.model.Airframe.Limit.Positive))
+		// polish, exactly as the live jet lays it on the law's order: the
+		// tier's hand, burner discipline and the cold closure, the aero cap,
+		// the climb lid and the deck floor, and the aim wander. The rollout
+		// plans the command the jet will fly, not the one the law ordered, on
+		// both paths - the surrogate drops the stick and the FCS, not the
+		// brain. Rollout tick k is flown from the state the jet holds at live
+		// tick tick+k-1, so that is the tick its hand and wander read.
+		now := tick + uint64(k-1)
+		if k > 1 && (k-1)%int(max(b.skill.cadence, 1)) == 0 {
+			// The decisions the jet would make on the way: the closure trend,
+			// the range the trigger's solution reads, and a fresh look at him.
+			// His turn stays as read when the play was chosen; reading it again
+			// between looks moves the rollout under a metre.
+			shadow.gauge(now, m.distance)
+			shadow.distance = m.distance
+			phantom.when, phantom.position, phantom.velocity = now, hisP, hisV
+		}
+		tail := 0.0
+		if chase := hisV.Subtract(prey.blown); chase.Length() > 1 {
+			tail = m.direction.Dot(chase.Normalize())
+		}
+		shadow.aim, shadow.g, shadow.throttle, shadow.reheat, shadow.brake = o.aim, o.g, o.throttle, o.reheat, o.brake
+		air := rehearsal.through(sim, wind)
+		speed := flight.Equivalent(air.Length(), sim.State.Position.Y, sim.Environment)
+		i.polish(slot, &shadow, sim, now, speed, pace, m.distance, tail, &hisP)
 		if rehearsal.reduced() {
-			// The point-mass surrogate flies the ORDER directly: no stick, no
-			// FCS, no blade element (#256).
+			// The point-mass surrogate flies what steer() would - the floor
+			// recovery, the jink and the gun's track on polish's command, with
+			// the wander - as its ORDER: no stick, no FCS, no blade element (#256).
+			o.aim, o.g, o.throttle, o.reheat, o.brake, _ = shadow.intend(sim, air, speed, now)
 			for sub := 0; sub < rehearsal.substeps(); sub++ {
 				glide(sim, o, rehearsal.span(), wind)
 			}
 		} else {
-			shadow.aim, shadow.g, shadow.throttle, shadow.reheat, shadow.brake = o.aim, o.g, o.throttle, o.reheat, o.brake
-			in := shadow.steer(sim, tick+uint64(k))
+			in := shadow.steer(sim, now)
 			for sub := 0; sub < rehearsal.substeps(); sub++ {
 				sim.Step(in) // the flight core steps at 240 Hz: four substeps per 60 Hz rollout tick, exactly like the live path. One Step per tick ran the WHOLE rehearsal at quarter time — the phantom moved four times faster than the jet, every candidate scored against that fiction, and the rollouts barely discriminated (the press-versus-extend trace that exposed it flew identical paths). `coarse` reaches the same sim-time honestly, by stepping once at four times the span
 			}
@@ -964,14 +1005,7 @@ func (i *instance) duel(slot int, a *craft, tick uint64, prey *track, direction 
 	me := &a.model.State
 	nose := me.Attitude.Rotate(flight.Vec3{X: 1})
 
-	// The closure trend, on a ~1.5 s memory: the intent layer judges the
-	// pursuit by whether it GAINS, not by where it points.
-	if b.gauged != 0 && tick > b.gauged {
-		dt := float64(tick-b.gauged) / 60
-		rate := (b.spanned - distance) / dt
-		b.nearing += clamp(dt/1.5, 0.05, 1) * (rate - b.nearing)
-	}
-	b.spanned, b.gauged = distance, tick
+	b.gauge(tick, distance)
 	if b.chanced == 0 {
 		b.chanced = tick // the conversion clock starts when the fight does
 	}

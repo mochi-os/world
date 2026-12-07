@@ -99,7 +99,8 @@ func TestDeckBudgetsTheRecovery(t *testing.T) {
 			for _, bank := range []float64{0, 180} {
 				low, high := 0.0, 12000.0
 				for k := 0; k < 40; k++ {
-					if middle := (low + high) / 2; deck(&diving(middle, knots, dive, bank).State, flight.Environment{Frame: scene, Chart: scene}) {
+					middle := (low + high) / 2
+					if probe := diving(middle, knots, dive, bank); deck(&probe.State, airflow(&probe.State, flight.Environment{Frame: scene, Chart: scene})) {
 						low = middle
 					} else {
 						high = middle
@@ -137,18 +138,18 @@ func TestDeckBudgetsTheRecovery(t *testing.T) {
 // lets go once the jet climbs.
 func TestRecoveryHoldsUntilClimbing(t *testing.T) {
 	inverted, upright := diving(2400, 500, 75, 180), diving(2400, 500, 75, 0)
-	if !deck(&inverted.State, flight.Environment{Frame: scene, Chart: scene}) || deck(&upright.State, flight.Environment{Frame: scene, Chart: scene}) {
+	if !deck(&inverted.State, airflow(&inverted.State, flight.Environment{Frame: scene, Chart: scene})) || deck(&upright.State, airflow(&upright.State, flight.Environment{Frame: scene, Chart: scene})) {
 		t.Fatalf("the fixture is wrong: at 7,900 ft deck() reads %v inverted and %v upright, want true and false",
-			deck(&inverted.State, flight.Environment{Frame: scene, Chart: scene}), deck(&upright.State, flight.Environment{Frame: scene, Chart: scene}))
+			deck(&inverted.State, airflow(&inverted.State, flight.Environment{Frame: scene, Chart: scene})), deck(&upright.State, airflow(&upright.State, flight.Environment{Frame: scene, Chart: scene})))
 	}
 	b := &brain{}
-	if !b.recovers(&inverted.State, flight.Environment{Frame: scene, Chart: scene}) {
+	if !b.recovers(&inverted.State, airflow(&inverted.State, flight.Environment{Frame: scene, Chart: scene})) {
 		t.Fatal("inverted in a 75 degree dive at 7,900 ft, the recovery was not called")
 	}
-	if !b.recovers(&upright.State, flight.Environment{Frame: scene, Chart: scene}) {
+	if !b.recovers(&upright.State, airflow(&upright.State, flight.Environment{Frame: scene, Chart: scene})) {
 		t.Error("rolled upright and still diving, the recovery let go of the stick")
 	}
-	if b.recovers(&diving(2400, 500, -10, 0).State, flight.Environment{Frame: scene, Chart: scene}) {
+	if climbing := diving(2400, 500, -10, 0); b.recovers(&climbing.State, airflow(&climbing.State, flight.Environment{Frame: scene, Chart: scene})) {
 		t.Error("climbing, the recovery kept the stick")
 	}
 }
@@ -214,7 +215,7 @@ func TestDeckReadsTheAir(t *testing.T) {
 						turn := flight.Axis(flight.Vec3{Y: 1}, heading)
 						m.State.Velocity = turn.Rotate(m.State.Velocity).Add(flight.Wind(m.State.Position, m.State.Time, environment))
 						m.State.Attitude = turn.Multiply(m.State.Attitude)
-						if deck(&m.State, environment) {
+						if deck(&m.State, airflow(&m.State, environment)) {
 							low = middle
 						} else {
 							high = middle

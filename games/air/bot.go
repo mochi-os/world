@@ -1953,7 +1953,7 @@ func (i *instance) decide(slot int, a *craft, tick uint64) {
 			return
 		}
 		i.duel(slot, a, tick, prey, direction, distance, tail, menace, gap)
-		i.polish(slot, a, tick, equivalent, pace, nose, direction, distance, tail)
+		i.polish(slot, b, a.model, tick, equivalent, pace, distance, tail, &prey.position)
 		return
 	}
 
@@ -2596,7 +2596,11 @@ func (i *instance) decide(slot int, a *craft, tick uint64) {
 		}
 	}
 
-	i.polish(slot, a, tick, equivalent, pace, nose, direction, distance, tail)
+	var quarry *flight.Vec3
+	if b.prey != nil {
+		quarry = &b.prey.position
+	}
+	i.polish(slot, b, a.model, tick, equivalent, pace, distance, tail, quarry)
 }
 
 // pursuer is the defensive check: the nearest known contact behind my 3/9 line
@@ -2797,10 +2801,14 @@ func (i *instance) starved(b *brain, flag *bool, me *flight.State, speed, floor 
 	return *flag
 }
 
-// polish finishes the command set: speed and pace equivalent airspeeds.
-func (i *instance) polish(slot int, a *craft, tick uint64, speed, pace float64, nose, direction flight.Vec3, distance, tail float64) {
-	b := a.brain
-	me := &a.model.State
+// polish finishes the command set the play's law wrote, on the model it is
+// given: speed and pace equivalent airspeeds, distance and tail his range and
+// aspect, his the height of the jet it fights (nil with none). The live jet
+// runs it on each decision, and every rehearsal tick runs it on the rollout's
+// shadow, so a rollout plans the command the jet will fly - its hand, its
+// burner, its aim - rather than the one the law ordered.
+func (i *instance) polish(slot int, b *brain, model *flight.Model, tick uint64, speed, pace, distance, tail float64, his *flight.Vec3) {
+	me := &model.State
 
 	// Wounded flying, re-asserted for BOTH paths: the duel arbiter writes b.g
 	// from its chosen play, which discarded the preamble's shed-structure cap.
@@ -2832,7 +2840,7 @@ func (i *instance) polish(slot int, a *craft, tick uint64, speed, pace float64, 
 	// "hidden" plume is one defensive reversal from being a beam shot. The
 	// speed floor and the behind-him carve-out hold only OUTSIDE the span:
 	// extend cold-poor, rebuild beyond reach, re-enter.
-	if b.skill.library >= 3 && i.missiles && b.prey != nil {
+	if b.skill.library >= 3 && i.missiles && his != nil {
 		cold := false
 		if distance < b.tactics.missile.span {
 			b.reheat = 0
@@ -2850,7 +2858,7 @@ func (i *instance) polish(slot int, a *craft, tick uint64, speed, pace float64, 
 		// husband: when a cold pursuit is not gaining and he is not above me,
 		// shallow the line below his plane and spend altitude as closure. The
 		// climb lid and deck floor (guard()) still bound the line.
-		if cold && b.nearing < 20 && me.Position.Y > height(b.prey.position, a.model.Environment)-50 &&
+		if cold && b.nearing < 20 && me.Position.Y > height(*his, model.Environment)-50 &&
 			(b.mode == "saddle" || b.mode == "press" || b.mode == "lag" || b.mode == "screw") {
 			drop := clamp((20-b.nearing)*0.012, 0, 0.25)
 			b.aim = flight.Vec3{X: b.aim.X, Y: b.aim.Y - drop, Z: b.aim.Z}.Normalize()
@@ -2859,7 +2867,7 @@ func (i *instance) polish(slot int, a *craft, tick uint64, speed, pace float64, 
 
 	// The aero cap, by tier (skill.capped): every play, so no play is ever
 	// the one without a departure guard near the stall.
-	b.g = b.capped(b.g, speed, pace/math.Sqrt(a.model.Airframe.Limit.Positive))
+	b.g = b.capped(b.g, speed, pace/math.Sqrt(model.Airframe.Limit.Positive))
 	b.demand.Capped = b.g
 
 	// Missile request: the launch gates with discipline-scaled margin. The
@@ -2967,6 +2975,17 @@ func boost(speed, pace, offset float64) float64 {
 
 // steer converts the brain's command set into FCS inputs. Runs every tick.
 func (b *brain) steer(m *flight.Model, tick uint64) flight.Inputs {
+	air := airflow(&m.State, m.Environment)
+	aim, want, throttle, reheat, brake, fire := b.intend(m, air, flight.Equivalent(air.Length(), m.State.Position.Y, m.Environment), tick)
+	return b.compose(m, aim, want, throttle, reheat, brake, fire, tick)
+}
+
+// intend is what steer flies this tick: the brain's command set as the floor
+// recovery, the jink and the gun's track amend it, with the aim's wander laid
+// on. The rehearsal's surrogate flies it as its order, without the stick. air
+// and speed are the jet's airflow and equivalent airspeed, which the caller
+// works out once a tick.
+func (b *brain) intend(m *flight.Model, air flight.Vec3, speed float64, tick uint64) (aim flight.Vec3, want, throttle, reheat, brake float64, fire bool) {
 	s := &m.State
 	b.tracking = false // re-earned every tick: a latched track would settle the wings for the whole fight
 	defer func() {
@@ -2974,12 +2993,12 @@ func (b *brain) steer(m *flight.Model, tick uint64) flight.Inputs {
 			b.residual = flight.Vec3{} // never carries into a manoeuvre (#42)
 		}
 	}()
-	speed := math.Max(equivalent(m), 1) // equivalent: the stall and the g the wing has go with it
-	aim, want := b.aim, b.g
+	speed = math.Max(speed, 1) // equivalent: the stall and the g the wing has go with it
+	aim, want = b.aim, b.g
 
 	// The floor overrides everything: wings level, maximum pull, burner.
-	if b.recovers(s, m.Environment) {
-		path := airflow(s, m.Environment)
+	if b.recovers(s, air) {
+		path := air
 		flat := flight.Vec3{X: path.X, Z: path.Z}.Normalize()
 		aim = flat.Add(flight.Vec3{Y: 0.3}).Normalize()
 		want = m.Airframe.Limit.Positive
@@ -2992,7 +3011,7 @@ func (b *brain) steer(m *flight.Model, tick uint64) flight.Inputs {
 		// live — silenced the gun until a future decide happened to re-arm
 		// it. The offence instrument found the majority of every tier's
 		// gate-open moments spent in "saddle" with the gun safed by this.
-		return b.compose(m, aim, want, 1, 1, 0, false, tick)
+		return aim, want, 1, 1, 0, false
 	}
 
 	// The pipper takes the stick (#235): inside the gun envelope, with the
@@ -3127,12 +3146,16 @@ func (b *brain) steer(m *flight.Model, tick uint64) flight.Inputs {
 		}
 	}
 
-	// Aim wander: the skill's imprecision, as a pointing error.
+	return b.wandered(aim), want, b.throttle, b.reheat, b.brake, b.squeeze(m, tick)
+}
+
+// wandered lays the aim wander on an aim: the skill's imprecision, as a
+// pointing error. steer flies it, and so does the rehearsal's surrogate, which
+// takes its aim straight from the command and never passes through steer.
+func (b *brain) wandered(aim flight.Vec3) flight.Vec3 {
 	side := aim.Cross(flight.Vec3{Y: 1}).Normalize()
 	rise := side.Cross(aim).Normalize()
-	aim = aim.Add(side.Scale(b.offset[0])).Add(rise.Scale(b.offset[1])).Normalize()
-
-	return b.compose(m, aim, want, b.throttle, b.reheat, b.brake, b.squeeze(m, tick), tick)
+	return aim.Add(side.Scale(b.offset[0])).Add(rise.Scale(b.offset[1])).Normalize()
 }
 
 // squeeze is the trigger. The burst governor (#206): the magazine is 578
@@ -3184,9 +3207,9 @@ const (
 
 // deck reports the floor's recovery due: the height the current dive would
 // lose rolling the lift vector into the pull-out and pulling out, with a margin,
-// plus a hard 900 m gate.
-func deck(s *flight.State, environment flight.Environment) bool {
-	air := s.Velocity.Subtract(flight.Wind(s.Position, s.Time, environment)) // the pull-out is flown through the air
+// plus a hard 900 m gate. air is the jet's velocity through the air (airflow),
+// which the pull-out is flown through.
+func deck(s *flight.State, air flight.Vec3) bool {
 	speed := math.Max(air.Length(), 1)
 	path := air.Scale(1 / speed)
 	sink := -path.Y
@@ -3208,8 +3231,8 @@ func deck(s *flight.State, environment flight.Environment) bool {
 // the jet stops descending. Judged afresh each tick, the wings-level roll the
 // recovery flies could clear the predicate and the fight's roll back toward him
 // trip it again, an unloaded jet rolling to and fro down the dive.
-func (b *brain) recovers(s *flight.State, environment flight.Environment) bool {
-	if deck(s, environment) {
+func (b *brain) recovers(s *flight.State, air flight.Vec3) bool {
+	if deck(s, air) {
 		b.recovery = true
 	} else if s.Velocity.Y >= 0 {
 		b.recovery = false
@@ -3355,6 +3378,11 @@ func (b *brain) solution(m *flight.Model, tick uint64) bool {
 	return false
 }
 
+// settling is the time compose() takes to null a pointing error, in seconds.
+// The rehearsal's surrogate sizes its turn on the same rate, so the two fly
+// one law.
+const settling = 0.7
+
 // compose turns an aim direction and a g demand into stick, through the same
 // UA law a player flies: stick = (g − level)/(ceiling − level), rolled so the
 // lift vector carries the pull toward the aim.
@@ -3393,7 +3421,6 @@ func (b *brain) compose(m *flight.Model, aim flight.Vec3, want, throttle, reheat
 	// speed-aware (a fast jet needs more g for the same correction) and
 	// saturates at doctrine's ceiling once the error is big enough to want
 	// everything the airframe has — which is every real turning fight.
-	const settling = 0.7 // seconds to null a pointing error
 	turn := 0.0
 	lateral := aim.Subtract(vhat.Scale(aim.Dot(vhat)))
 	off := lateral.Length()                  // sin of the pointing error
