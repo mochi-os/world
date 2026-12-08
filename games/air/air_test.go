@@ -94,8 +94,9 @@ func felled(c *craft) bool { return c.model == nil || !c.alive }
 // notching a round holds a beam over the ground, and with the match's wind
 // along the line that beam carries it away from the round through the air at
 // the east end and toward it at the west: the east jet stays pinned longer.
-// Two experts held to their ends split 16-32 to the west over 48 seeds, 23-25
-// in still air, and 25-23 with the notch judged and flown through the air.
+// How much that decides moves with the bots and the fit: two experts held to
+// their ends once split 16-32 to the west over 48 seeds (23-25 in still air),
+// and on 2026-12-07 22-26. The swap keeps a ladder from depending on it.
 func ends(a, b *craft, seed uint64) {
 	if seed%2 == 0 {
 		return

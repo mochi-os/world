@@ -448,8 +448,9 @@ release-publish-check:
 	[ -z "$$refused" ] || { echo ">>> finish the release they belong to, or bring this tree back to the server's copy, then release world" >&2; exit 1; }
 
 # Publish into the shared packages tree beside core's artefacts; the apt/rpm
-# indexers are core's and scan the whole pool. Writes only
-# packages/world/versions.json. Never run a core and a world release together.
+# indexers are core's and scan the whole pool. Of the shared tree's own files
+# writes only packages/world/: the signed manifest and the signed checksums.
+# Never run a core and a world release together.
 release-publish: release-publish-check
 	# Not tagged here. This runs before the version bump is committed, so the
 	# tag landed on whatever HEAD happened to be - the commit declaring the
@@ -470,6 +471,17 @@ release-publish: release-publish-check
 	# appears can verify it. The script checks the signature against the key the
 	# server pins before it replaces the old one.
 	../core/build/scripts/sign-manifest $(key) ../packages/world/versions.json
+	# Checksums of every installer and package this release publishes, signed
+	# with the release key mochi.asc publishes: the installers carry no
+	# signature of their own (Authenticode, Developer ID) until the
+	# certificates are bought. In world's own directory, since each core
+	# release rewrites core's SHA256SUMS whole. Written after the rpm reindex,
+	# which signs the rpms and so changes their bytes; paths are from the
+	# packages root, as in core's file.
+	cd ../packages && sha256sum windows/mochi-world.msi macos/mochi-world-amd64.pkg macos/mochi-world-arm64.pkg \
+	    $(addprefix rpm/Packages/,$(notdir $(rpm_x86_64) $(rpm_aarch64) $(rpm_armv7hl))) \
+	    $(addprefix apt/pool/main/,$(notdir $(deb_amd64) $(deb_arm64) $(deb_armhf))) > world/SHA256SUMS
+	gpg --batch --yes --armor --detach-sign --local-user `cat ../core/local/gpg.txt | tr -d '\n'` -o ../packages/world/SHA256SUMS.asc ../packages/world/SHA256SUMS
 	$(MAKE) --no-print-directory release-publish-rsync
 	$(MAKE) --no-print-directory release-publish-docker
 
