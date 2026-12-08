@@ -458,6 +458,7 @@ type craft struct {
 	deaths     int
 	emitter    int         // radar emitter state (#30): 0 silent, 1 search, 2 STT — client-reported, relayed in every pose record
 	lock       int         // the STT'd slot when emitter is 2, -1 otherwise
+	guiding    bool        // that STT is guiding a radar round of its own in flight at the jet it holds (#241), set each snapshot by guidance: the pose flags' high bit, which the victim's RWR flashes for
 	starved    uint64      // a human's STT: the tick the notch or a jammer began starving it, 0 while it is fed (locks)
 	fix        echo        // the radar's last fed look at a jet (tracked): what a lock on memory hands a round
 	discharged bool        // the fire extinguisher bottle is spent this life (NATOPS 2.14.2): there is one
@@ -2918,6 +2919,9 @@ func pose(slot int, a *craft, origin flight.Vec3) []byte {
 	if a.loud {
 		flags |= 64 // the jammer is radiating (#31): victims draw the strobe and break their locks from this bit — additive, old clients ignore it
 	}
+	if a.guiding {
+		flags |= 128 // its STT is guiding a round at the slot byte 34 names (#241): that jet's RWR flashes the threat and sounds the fast warble
+	}
 	b[26] = flags
 	b[27] = byte(clamp(a.latest.Reheat, 0, 1) * 255)
 	b[28] = byte(clamp(a.model.State.Fcs.Speedbrake, 0, 1) * 255)
@@ -3176,7 +3180,27 @@ func (i *instance) span(a, b *flight.Model) float64 {
 	}.Length()
 }
 
+// guidance marks each craft whose STT is guiding a radar round of its own in
+// flight at the jet it holds (#241), for the pose flags' high bit. A round is
+// guided while the datalink can still correct it, in midcourse and while its
+// seeker hunts (round.Active); once the seeker holds the target (Pitbull) the
+// shooter is free, and a Loose round flies on with no one guiding it.
+func (i *instance) guidance() {
+	for _, a := range i.aircraft {
+		a.guiding = false
+	}
+	for _, m := range i.flying {
+		if m.radar == nil || m.radar.Phase > round.Active {
+			continue
+		}
+		if a := i.aircraft[m.shooter]; a != nil && a.alive && a.emitter == 2 && a.lock == m.target {
+			a.guiding = true
+		}
+	}
+}
+
 func (i *instance) Snapshot(tick uint64) map[string]any {
+	i.guidance()
 	cores := map[int]any{}
 	poses := map[int]any{}
 	order := i.slots()

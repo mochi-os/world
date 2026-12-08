@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"world/games/air/flight"
+	"world/games/air/round"
 )
 
 // A recipient's recording can only carry what the server chose to send it, and
@@ -190,5 +191,55 @@ func TestRecordsCarryTheDatum(t *testing.T) {
 	i.wrecks = append(i.wrecks, &wreck{model: a.model})
 	if got := read(i.derelicts(1, origin), 0); got.Subtract(want).Length() > 1e-3 {
 		t.Errorf("wreck at %+v, want the datum %+v", got, want)
+	}
+}
+
+// The flags' high bit says a jet's STT is guiding a radar round of its own at
+// the slot byte 34 names (#241): the victim's RWR flashes that threat and
+// sounds the fast warble, as the ALR-67 does for a threat actively engaging
+// it. It holds only while the shooter's lock is on the round's own target and
+// the round still takes the datalink - midcourse, or its seeker hunting.
+func TestPoseCarriesGuidance(t *testing.T) {
+	cases := []struct {
+		name    string
+		emitter int
+		lock    int
+		target  int
+		phase   int
+		radar   bool
+		want    bool
+	}{
+		{"midcourse", 2, 1, 1, round.Midcourse, true, true},
+		{"hunting", 2, 1, 1, round.Active, true, true},
+		{"pitbull frees the shooter", 2, 1, 1, round.Pitbull, true, false},
+		{"loose", 2, 1, 1, round.Loose, true, false},
+		{"lock on another jet", 2, 1, 0, round.Midcourse, true, false},
+		{"search", 1, -1, 1, round.Midcourse, true, false},
+		{"a heater guides itself", 2, 1, 1, round.Midcourse, false, false},
+	}
+	for _, c := range cases {
+		i := build(t, "furball", map[string]any{"missiles": true}, 3)
+		a := i.aircraft[2]
+		a.emitter, a.lock = c.emitter, c.lock
+		m := &missile{shooter: 2, target: c.target}
+		if c.radar {
+			m.radar = &round.Model{Phase: c.phase}
+		}
+		i.flying = append(i.flying, m)
+		i.Snapshot(1)
+		b := pose(2, a, flight.Vec3{})
+		if got := b[26]&128 != 0; got != c.want {
+			t.Errorf("%s: guiding bit = %v, want %v", c.name, got, c.want)
+		}
+	}
+	i := build(t, "furball", map[string]any{"missiles": true}, 3)
+	a := i.aircraft[2]
+	a.emitter, a.lock = 2, 1
+	i.flying = append(i.flying, &missile{shooter: 2, target: 1, radar: &round.Model{Phase: round.Midcourse}})
+	i.Snapshot(1)
+	i.flying = nil
+	i.Snapshot(2)
+	if pose(2, a, flight.Vec3{})[26]&128 != 0 {
+		t.Errorf("the guiding bit outlived the round it guided")
 	}
 }
