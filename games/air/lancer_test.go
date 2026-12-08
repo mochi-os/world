@@ -158,11 +158,12 @@ func (l *lancer) look(i *instance, seat, bandit int, tick uint64) {
 	inside := me.Attitude.Rotate(flight.Vec3{X: 1}).Dot(line) >= math.Cos(1.222) // radar.ts GIMBAL
 	reach := i.detection(a, b)
 	notched := round.Notched(me.Position, him.Position, him.Velocity)
+	jammed := b.loud && span > round.Burnthrough // radar.ts: a radiating jammer outside burnthrough starves a lock as the notch does, though the search still paints him (#246)
 	if l.locked {
 		switch {
 		case !inside || span > reach*radar_hold:
 			l.locked = false
-		case notched:
+		case notched || jammed:
 			if l.starved == 0 {
 				l.starved = tick + 1
 			}
@@ -250,8 +251,12 @@ func (l *lancer) fly(i *instance, seat, bandit int, tick uint64) (map[string]any
 	if seeker != nil {
 		window = l.zone.Max
 	}
+	// Against a jammer outside burnthrough the lock runs on memory, and the
+	// pilot shoots on it all the same, as the client lets him and the bots
+	// do: the round homes on the jamming (#246).
+	jammed := b.loud && span > round.Burnthrough
 	shoot := false
-	if l.locked && l.starved == 0 && !defending && !flying && a.amraams > 0 && a.release > 1.0 {
+	if l.locked && (l.starved == 0 || jammed) && !defending && !flying && a.amraams > 0 && a.release > 1.0 {
 		line, _ := i.bearing(me.Position, him.Position)
 		shoot = line.Dot(nose) >= math.Cos(15*math.Pi/180) && span <= window && span >= l.zone.Minimum
 		if shoot {
@@ -615,7 +620,13 @@ func TestLancerLadder(t *testing.T) {
 				t.Errorf("the intermediate won %d and lost %d: the user should lose most fights against it", lost[tier], won[tier])
 			}
 		default:
-			if won[tier] > fights[tier]/6 {
+			// One fight in five, not six (#246): the top tiers jam until a
+			// launch is called, and against a pilot who fires home-on-jam on
+			// the starved lock that costs them a few fights - the stand-in won
+			// 12 and 13 of 72 against the expert and the superhuman jamming, 7
+			// and 10 against them silent. Kept by the user's choice
+			// (2026-12-08) over silencing their jammers.
+			if won[tier] > fights[tier]/5 {
 				t.Errorf("the %s lost %d of %d: the user should lose all or almost all fights against it", tier, won[tier], fights[tier])
 			}
 		}
@@ -880,6 +891,34 @@ func TestLancerRadar(t *testing.T) {
 	}
 }
 
+// TestLancerJammed (#246): the stand-in's radar starves on a jammer as the
+// pilot's does (radar.ts): radiating from outside burnthrough, the lock coasts
+// its four seconds of memory unfed and drops, and the search, which still
+// paints him, lets it lock again - a fresh look only at each new lock. Inside
+// burnthrough the echo wins and every look is fed.
+func TestLancerJammed(t *testing.T) {
+	fed := func(span float64) int { // ticks of ten seconds the lock was fed
+		i, _, him := bench(flight.Vec3{X: span, Y: 6000}, flight.Vec3{X: -1})
+		him.model.State.Velocity = flight.Vec3{} // held where it is: the range is the case
+		l := &lancer{}
+		him.loud = true
+		count := 0
+		for tick := uint64(0); tick < 600; tick++ {
+			l.look(i, 0, 1, tick)
+			if l.locked && l.starved == 0 {
+				count++
+			}
+		}
+		return count
+	}
+	if n := fed(20000); n > 600/int(radar_memory)+1 {
+		t.Errorf("against a jammer radiating from 20 km, outside burnthrough, the lock was fed %d ticks of 600: want a fresh look only at each new lock", n)
+	}
+	if n := fed(6000); n != 600 {
+		t.Errorf("against a jammer radiating from 6 km, inside burnthrough, the lock was fed %d ticks of 600, want all", n)
+	}
+}
+
 // TestLancerShot: the stand-in shoots at its place in the zone with the nose on
 // him, answers the missile warning from anywhere inside the zone, and looks
 // before it shoots again.
@@ -921,6 +960,34 @@ func TestLancerShot(t *testing.T) {
 		if shot, _ := data["radar"].(bool); shot != c.shoots {
 			t.Errorf("%s (%.0f m, zone %.0f-%.0f): shoots %v, want %v", c.name, c.span, zone.Escape, zone.Max, shot, c.shoots)
 		}
+	}
+}
+
+// TestLancerJamShot (#246): with its lock starved by a jammer outside
+// burnthrough, the stand-in still shoots inside its window, as the client lets
+// a pilot shoot on a lock running on memory: the round homes on the jamming.
+func TestLancerJamShot(t *testing.T) {
+	_, me, him := bench(flight.Vec3{X: 40000, Y: 6000}, flight.Vec3{X: -1})
+	zone := round.Ladder(fired(me), round.Target{Position: him.model.State.Position, Velocity: him.model.State.Velocity}, flight.Environment{Frame: scene, Chart: scene}, 0)
+	where := flight.Vec3{X: 0.9 * zone.Escape, Y: 6000}
+	if where.X <= round.Burnthrough {
+		t.Fatalf("the no-escape range %.0f m sits inside burnthrough: no jammed shot to test", zone.Escape)
+	}
+	i, me, him := bench(where, flight.Vec3{X: -1})
+	l := &lancer{depth: 0, react: 1, fight: mimic(1)}
+	me.release = 0 // the first look locks him and ranges the zone; the rail is not ready yet
+	l.fly(i, 0, 1, 0)
+	if !l.locked {
+		t.Fatal("no lock to starve")
+	}
+	him.loud = true
+	me.release = 10
+	data, _, _ := l.fly(i, 0, 1, 1)
+	if l.starved == 0 {
+		t.Fatal("the lock is fed against a jammer outside burnthrough")
+	}
+	if shot, _ := data["radar"].(bool); !shot {
+		t.Error("the stand-in held its shot on a lock the jammer starved, inside its window")
 	}
 }
 

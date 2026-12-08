@@ -85,7 +85,7 @@ func TestMenaceBeatenDefence(t *testing.T) {
 
 		for tick := 0; tick < 60; tick++ {
 			player.State.Encode(words)
-			bandit.Mirror(words, false, true) // not firing: the tracer cue must not be what trips this
+			bandit.Mirror(words, false, true, false) // not firing: the tracer cue must not be what trips this
 			// One of the player's rounds, a kilometre from the bandit and
 			// closing — well inside the 4,500 m the evade logic watches.
 			bandit.Menace(menace(flight.Vec3{X: 1000, Y: 5000}, flight.Vec3{X: -300}, 0, phase))

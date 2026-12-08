@@ -475,45 +475,131 @@ func TestHuntSeam(t *testing.T) {
 	}
 }
 
-// TestNoBotJams: the superhuman flies the expert's doctrine, and no tier arms
-// the jammer - not under an inbound whose seeker is up, beyond or inside 6 km,
-// and not under a hostile STT with no round in the air. hunt.go's defend()
-// records why, with the measurements.
-func TestNoBotJams(t *testing.T) {
-	// Driven through the real defensive path, not by restating the condition.
-	armed := func(level string, span float64, inbound bool) bool {
-		b := NewBandit(level, 1, "", false, true, "open", 0, false)
-		b.Spawn(flight.Vec3{X: span, Y: 8000}, flight.Vec3{X: -240})
+// TestBotJams (#246): every tier sets its jammer to XMIT in a match with radar
+// rounds, so a hostile STT makes it radiate; once a launch at it is called -
+// the shooter's STT guiding a round at it, or a round's seeker on it - each
+// tier but the novice goes to REC after its own reaction delay, and back to
+// XMIT once no round still closes on it. The novice forgets, and radiates
+// through the launch. Driven through single player's bandit, the real path
+// from the mirror's lock and the menace words to the knob and the emission.
+func TestBotJams(t *testing.T) {
+	type outcome struct {
+		armed, loud bool // on the first tick
+		rec         int  // the tick the knob went to REC, -1 never
+	}
+	fly := func(level, weapons string, locked bool, rounds func(tick int) []float64) outcome {
+		b := NewBandit(level, 1, "", false, true, weapons, 0, false)
+		b.Spawn(flight.Vec3{X: 20000, Y: 8000}, flight.Vec3{X: -240})
+		b.craft.amraams = 0 // the knob alone: no shot of its own to change the picture
 		player := flight.New(b.craft.model.Airframe, b.arena.environment, flight.World{Sea: sea})
 		player.State = flight.Level(player, flight.Vec3{Y: 8000}, flight.Vec3{X: 1}, 260, fuel)
 		words := make([]float64, flight.Size)
 		player.State.Encode(words)
-		for tick := 0; tick < 90; tick++ {
-			b.Mirror(words, false, true)
-			if inbound {
-				b.Menace(menace(flight.Vec3{Y: 8000}, flight.Vec3{X: 900}, 0, float64(round.Pitbull)))
-			} else {
-				b.Menace(nil)
-				reflection := b.arena.aircraft[0]
-				reflection.emitter, reflection.lock = 2, b.craft.player.Slot // his STT on the bandit
-			}
+		got := outcome{rec: -1}
+		for tick := 0; tick < 120; tick++ {
+			b.Mirror(words, false, true, locked)
+			b.Menace(rounds(tick))
 			b.Step()
-			if b.craft.latest.Jammer {
-				return true
+			if tick == 0 {
+				got.armed, got.loud = b.craft.latest.Jammer, b.Loud()
+			}
+			if !b.craft.latest.Jammer && got.rec < 0 {
+				got.rec = tick
 			}
 		}
-		return false
+		return got
 	}
+	none := func(int) []float64 { return nil }
+	// A round 12 km off the bandit's nose flying at it at 900 m/s; one gone by
+	// flies away from it.
+	at := func(phase int) func(int) []float64 {
+		return func(int) []float64 {
+			return menace(flight.Vec3{X: 8000, Y: 8000}, flight.Vec3{X: 900}, 0, float64(phase))
+		}
+	}
+	by := func(int) []float64 {
+		return menace(flight.Vec3{X: 8000, Y: 8000}, flight.Vec3{X: -900}, 0, float64(round.Active))
+	}
+	delay := map[string]int{"intermediate": 60, "expert": 24, "superhuman": 0} // the tiers' react, s, at 60 ticks a second
 	for _, level := range []string{"novice", "intermediate", "expert", "superhuman"} {
-		if armed(level, 12000, true) {
-			t.Errorf("%s armed its jammer under a seeker 12 km out: home-on-jam overrides its beam and chaff", level)
+		if got := fly(level, "open", true, none); !got.armed || !got.loud || got.rec >= 0 {
+			t.Errorf("%s under a hostile STT, nothing in the air: armed %v, radiating %v, REC at tick %d; want XMIT, radiating, never REC", level, got.armed, got.loud, got.rec)
 		}
-		if armed(level, 3000, true) {
-			t.Errorf("%s armed its jammer under a seeker 3 km out", level)
+		if got := fly(level, "open", false, none); !got.armed || got.loud {
+			t.Errorf("%s with nothing painting it: armed %v, radiating %v; want XMIT and silent", level, got.armed, got.loud)
 		}
-		if armed(level, 20000, false) {
-			t.Errorf("%s armed its jammer under a hostile STT at 20 km", level)
+		if got := fly(level, "fox2", true, none); got.armed {
+			t.Errorf("%s in a heater match armed its jammer: no radar round to deny a lock to", level)
 		}
+		if got := fly(level, "open", true, by); got.rec >= 0 {
+			t.Errorf("%s went to REC for a round that has gone by", level)
+		}
+		if got := fly(level, "open", false, at(round.Midcourse)); got.rec >= 0 {
+			t.Errorf("%s went to REC for a round in midcourse that nobody guides: no warning called it", level)
+		}
+		for name, rounds := range map[string]func(int) []float64{"a seeker on it": at(round.Pitbull), "a guided round": at(round.Midcourse)} {
+			got := fly(level, "open", name == "a guided round", rounds)
+			want, ok := delay[level]
+			switch {
+			case !ok && got.rec >= 0:
+				t.Errorf("the novice went to REC at tick %d under %s: it forgets the set is armed", got.rec, name)
+			case ok && got.rec != want:
+				t.Errorf("%s went to REC at tick %d under %s, want %d (its reaction delay)", level, got.rec, name, want)
+			}
+		}
+	}
+	// Back to XMIT once nothing closes on it.
+	b := NewBandit("superhuman", 1, "", false, true, "open", 0, false)
+	b.Spawn(flight.Vec3{X: 20000, Y: 8000}, flight.Vec3{X: -240})
+	b.craft.amraams = 0
+	player := flight.New(b.craft.model.Airframe, b.arena.environment, flight.World{Sea: sea})
+	player.State = flight.Level(player, flight.Vec3{Y: 8000}, flight.Vec3{X: 1}, 260, fuel)
+	words := make([]float64, flight.Size)
+	player.State.Encode(words)
+	for tick := 0; tick < 10; tick++ {
+		b.Mirror(words, false, true, true)
+		b.Menace(at(round.Pitbull)(tick))
+		b.Step()
+	}
+	if b.craft.latest.Jammer {
+		t.Fatal("the superhuman stayed at XMIT under a seeker")
+	}
+	b.Mirror(words, false, true, true)
+	b.Menace(nil)
+	b.Step()
+	if !b.craft.latest.Jammer || !b.Loud() {
+		t.Errorf("the round gone, the superhuman under a hostile STT: armed %v, radiating %v; want XMIT again", b.craft.latest.Jammer, b.Loud())
+	}
+}
+
+// TestCrankOnTheJammer (#246): the expert and the superhuman crank on the
+// approach while spiked, and their own jammer radiating is a spike too: the
+// lock it starves drops off the warning receiver, and a bot that cranked only
+// on the STT it heard flew straight into the shooter's envelope.
+func TestCrankOnTheJammer(t *testing.T) {
+	cranked := func(loud bool) bool {
+		i, c, a, self := radar_pair(t) // the machine hunts the novice
+		slot := -1
+		for _, s := range i.slots() {
+			if i.aircraft[s] == c {
+				slot = s
+			}
+		}
+		b := a.brain
+		a.model.State.Position, a.model.State.Velocity, a.model.State.Attitude = flight.Vec3{Y: 3000}, flight.Vec3{X: 250}, flight.Quat{W: 1}
+		a.emitter, a.lock = 1, -1
+		park(c, flight.Vec3{X: 30000, Y: 300}, flight.Vec3{Z: 250}) // on the beam against the sea: in the notch, no lock, no shot
+		b.target = slot
+		b.known[slot] = &track{when: 0, position: flight.Vec3{X: 30000, Y: 3000}}
+		a.loud = loud
+		i.hunt(self, a, 120)
+		return b.cranked == 120
+	}
+	if !cranked(true) {
+		t.Error("no crank with its own jammer radiating on the approach: its jamming starved the spike it cranks on")
+	}
+	if cranked(false) {
+		t.Error("cranked with nothing painting it and no round of its own in the air")
 	}
 }
 
@@ -533,7 +619,7 @@ func TestBanditStarvesOnTheJammer(t *testing.T) {
 		for tick := 0; tick < 60*30; tick++ {
 			player.State.Position = player.State.Position.Add(player.State.Velocity.Scale(1.0 / 60))
 			player.State.Encode(words)
-			b.Mirror(words, false, true)
+			b.Mirror(words, false, true, false)
 			locked := b.craft.emitter == 2 && b.craft.lock == 0
 			if began < 0 && locked {
 				began = tick

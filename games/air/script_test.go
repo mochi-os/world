@@ -237,7 +237,7 @@ func TestScriptRecordsItsBranch(t *testing.T) {
 	for tick := 0; tick < 60*20; tick++ {
 		pm.State.Position = pm.State.Position.Add(pm.State.Velocity.Scale(1.0 / 60))
 		pm.State.Encode(words)
-		b.Mirror(words, false, true)
+		b.Mirror(words, false, true, false)
 		b.Step()
 		seen[b.Mode()] = true
 	}
@@ -311,7 +311,7 @@ func TestScriptFliesTheAir(t *testing.T) {
 			}
 			pm.State.Position = pm.State.Position.Add(pm.State.Velocity.Scale(1.0 / 60))
 			pm.State.Encode(words)
-			b.Mirror(words, false, true)
+			b.Mirror(words, false, true, false)
 			b.Step()
 		}
 		m := b.craft.model
@@ -401,7 +401,7 @@ func approached(t *testing.T, level string, seed uint64, entry, offset float64, 
 		}
 		pm.State.Position = pm.State.Position.Add(pm.State.Velocity.Scale(1.0 / 60))
 		pm.State.Encode(words)
-		b.Mirror(words, false, true)
+		b.Mirror(words, false, true, false)
 		b.Step()
 		line := pm.State.Position.Subtract(s.Position)
 		if passed >= 0 {
@@ -476,7 +476,7 @@ func TestScriptClearsTheCrossing(t *testing.T) {
 		for tick := 0; tick < int(60*(out+3)); tick++ {
 			pm.State.Position = pm.State.Position.Add(pm.State.Velocity.Scale(1.0 / 60))
 			pm.State.Encode(words)
-			b.Mirror(words, false, true)
+			b.Mirror(words, false, true, false)
 			b.Step()
 			least = math.Min(least, pm.State.Position.Subtract(b.State().Position).Length())
 		}
@@ -533,7 +533,7 @@ func TestScriptClearsTheHeadOn(t *testing.T) {
 					for tick := 0; tick < int(60*(out+3)); tick++ {
 						pm.State.Position = pm.State.Position.Add(pm.State.Velocity.Scale(1.0 / 60))
 						pm.State.Encode(words)
-						b.Mirror(words, false, true)
+						b.Mirror(words, false, true, false)
 						b.Step()
 						least = math.Min(least, pm.State.Position.Subtract(b.State().Position).Length())
 					}
@@ -660,7 +660,7 @@ func TestScriptClearsAPursuerAway(t *testing.T) {
 			pm.State.Attitude = flight.Look(v.Normalize())
 			pm.State.Position = pm.State.Position.Add(v.Scale(1.0 / 60))
 			pm.State.Encode(words)
-			b.Mirror(words, false, true)
+			b.Mirror(words, false, true, false)
 			b.Step()
 			line := b.State().Position.Subtract(pm.State.Position)
 			chasing := line.Y > 0 && v.Normalize().Dot(line.Normalize()) > math.Cos(30*math.Pi/180)
@@ -697,7 +697,7 @@ func TestOvertakeClears(t *testing.T) {
 		for tick := 0; tick < 60*15; tick++ {
 			pm.State.Position = pm.State.Position.Add(pm.State.Velocity.Scale(1.0 / 60))
 			pm.State.Encode(words)
-			b.Mirror(words, false, true)
+			b.Mirror(words, false, true, false)
 			b.Step()
 			least = math.Min(least, pm.State.Position.Subtract(b.State().Position).Length())
 		}
@@ -723,7 +723,7 @@ func TestScriptLowFight(t *testing.T) {
 	for tick := 0; tick < 60*3; tick++ {
 		pm.State.Position = pm.State.Position.Add(pm.State.Velocity.Scale(1.0 / 60))
 		pm.State.Encode(words)
-		b.Mirror(words, false, true)
+		b.Mirror(words, false, true, false)
 		b.Step()
 		least = math.Min(least, b.craft.latest.Pitch)
 	}
@@ -740,7 +740,7 @@ func TestScriptLowFight(t *testing.T) {
 	for tick := 0; tick < 30; tick++ {
 		pm.State.Position = pm.State.Position.Add(pm.State.Velocity.Scale(1.0 / 60))
 		pm.State.Encode(words)
-		low.Mirror(words, false, true)
+		low.Mirror(words, false, true, false)
 		low.Step()
 		if low.Mode() == "deck" {
 			recovered = true
@@ -786,7 +786,7 @@ func TestScriptStraight(t *testing.T) {
 	for frame := 0; frame < 240; frame++ {
 		player.Position = flight.Vec3{X: 300 + 200*float64(frame)/60, Y: 4572}
 		player.Encode(words)
-		b.Mirror(words, false, true)
+		b.Mirror(words, false, true, false)
 		if fire, _, _, _, _ := b.Step(); fire {
 			firing++
 		}
@@ -807,7 +807,7 @@ func TestScriptStraight(t *testing.T) {
 	for tick := 0; tick < 60*240; tick++ {
 		tow(target, flight.Inputs{Throttle: 0.45})
 		target.State.Encode(words)
-		c.Mirror(words, false, true)
+		c.Mirror(words, false, true, false)
 		c.Step()
 		if tick > 60*30 && c.State().Velocity.Length() < 100 {
 			slow++
@@ -978,7 +978,7 @@ func TestScriptTrailClearsAJetThatSlows(t *testing.T) {
 		him.Position = him.Position.Add(him.Velocity.Scale(1.0 / 60))
 		him.Time += 1.0 / 60
 		him.Encode(words)
-		b.Mirror(words, false, true)
+		b.Mirror(words, false, true, false)
 		b.Step()
 		least = math.Min(least, him.Position.Subtract(b.State().Position).Length())
 		cleared = cleared || b.Mode() == "clear"
@@ -1015,7 +1015,7 @@ func astern(level string, gap, closure float64, firing bool) (plays []string, li
 			pm.State.Attitude = flight.Axis((flight.Vec3{X: 1}).Cross(line).Normalize(), math.Acos(clamp(line.X, -1, 1)))
 		}
 		pm.State.Encode(words)
-		b.Mirror(words, firing, true)
+		b.Mirror(words, firing, true, false)
 		b.Step()
 		plays = append(plays, b.Mode())
 		lit = append(lit, b.craft.latest.Reheat > 0.5)
@@ -1068,7 +1068,7 @@ func TestScriptRegainsNoseLow(t *testing.T) {
 				pm.State = flight.Level(pm, his, ahead, me.Velocity.Length(), fuel)
 				pm.State.Velocity = ahead.Scale(me.Velocity.Length())
 				pm.State.Encode(words)
-				b.Mirror(words, false, true)
+				b.Mirror(words, false, true, false)
 				b.Step()
 				if b.Mode() != "regain" {
 					ended = tick
@@ -1167,7 +1167,7 @@ func TestScriptChaseReadsTheAir(t *testing.T) {
 			s.Attitude = flight.Look(off)
 			pm.State.Position = pm.State.Position.Add(pm.State.Velocity.Scale(1.0 / 60))
 			pm.State.Encode(words)
-			b.Mirror(words, false, true)
+			b.Mirror(words, false, true, false)
 			b.Step()
 		}
 		if got := b.craft.brain.routine.chasing; got != c.want {

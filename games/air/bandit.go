@@ -129,12 +129,19 @@ func (b *Bandit) Spawn(position, velocity flight.Vec3) {
 }
 
 // Mirror updates the player's reflection: encoded state words, whether the
-// player is firing (tracer perception), and whether the player still flies.
-func (b *Bandit) Mirror(words []float64, firing bool, alive bool) {
+// player is firing (tracer perception), whether the player still flies, and
+// whether his radar holds an STT on the bandit, fed or on memory. The brain
+// hears that lock as a server bot hears a player's: its warning receiver's
+// spike, which the crank reads, and the paint its own jammer answers (#246).
+func (b *Bandit) Mirror(words []float64, firing bool, alive bool, locked bool) {
 	reflection := b.arena.aircraft[0]
 	reflection.model.State = flight.Decode(words)
 	reflection.latest.Fire = firing
 	reflection.alive = alive
+	reflection.emitter, reflection.lock = 0, -1
+	if locked {
+		reflection.emitter, reflection.lock = 2, 1
+	}
 }
 
 // Radiate says whether the player's jammer is radiating this frame, armed and
@@ -200,6 +207,7 @@ func (b *Bandit) Step() (fire bool, flare bool, launch bool, heater bool, chaff 
 	b.arena.rehearsals = 0
 	b.arena.merge() // the mirror and the bandit, as they stand: the 3/9 crossing frees the brain's weapons before it thinks
 	b.arena.think(1, b.craft, b.tick)
+	b.arena.radiate(1, b.craft, b.tick) // its own jammer, after the brain has set the knob, as the server's tick settles it after minds()
 	for _, event := range b.arena.events {
 		if event["kind"] == "flare" {
 			flare = true
@@ -226,6 +234,15 @@ func (b *Bandit) Step() (fire bool, flare bool, launch bool, heater bool, chaff 
 	b.craft.release += 1.0 / 60
 	return b.craft.latest.Fire, flare, launch, heater, chaff
 }
+
+// Loud reports whether the bandit's jammer is radiating this frame (#246): the
+// client strobes the pilot's radar with it, starves his lock outside
+// burnthrough and lets his AMRAAM home on it, as it does a remote's.
+func (b *Bandit) Loud() bool { return b.craft.loud }
+
+// Armed reports the bandit's ECM knob (#246): at XMIT, or at REC once a launch
+// at it has been called. The recording writes it, so a debrief sees the switch.
+func (b *Bandit) Armed() bool { return b.craft.latest.Jammer }
 
 // Free reports whether the joust's weapons are free: the merge has been made,
 // or the match began without a hold. The client releases its own hold on it,

@@ -74,7 +74,7 @@ func TestBanditBvr(t *testing.T) {
 	for tick := uint64(1); tick <= 60*120 && launched == 0; tick++ {
 		player.State.Position = player.State.Position.Add(player.State.Velocity.Scale(1.0 / 60))
 		player.State.Encode(words)
-		b.Mirror(words, false, true)
+		b.Mirror(words, false, true, false)
 		b.Menace(nil)
 		_, _, launch, _, _ := b.Step()
 		if b.craft.emitter == 2 && stt == 0 {
@@ -114,7 +114,7 @@ func TestBanditBvr(t *testing.T) {
 	for tick := uint64(0); tick < 60*10; tick++ {
 		player.State.Position = player.State.Position.Add(player.State.Velocity.Scale(1.0 / 60))
 		player.State.Encode(words)
-		b.Mirror(words, false, true)
+		b.Mirror(words, false, true, false)
 		b.Menace(stub(0)) // Midcourse
 		if _, _, launch, _, _ := b.Step(); launch {
 			t.Fatal("a second round left the rail with the first still in midcourse: the look discipline is not reading the client's report")
@@ -124,7 +124,7 @@ func TestBanditBvr(t *testing.T) {
 	for tick := uint64(0); tick < 60*20 && !second; tick++ {
 		player.State.Position = player.State.Position.Add(player.State.Velocity.Scale(1.0 / 60))
 		player.State.Encode(words)
-		b.Mirror(words, false, true)
+		b.Mirror(words, false, true, false)
 		b.Menace(stub(2)) // Pitbull: the supporter is free
 		_, _, second, _, _ = b.Step()
 	}
@@ -137,7 +137,7 @@ func TestBanditBvr(t *testing.T) {
 	quiet.Spawn(flight.Vec3{X: 8000, Y: 3000}, flight.Vec3{X: -272})
 	for tick := 0; tick < 60*5; tick++ {
 		player.State.Encode(words)
-		quiet.Mirror(words, false, true)
+		quiet.Mirror(words, false, true, false)
 		quiet.Menace(nil)
 		quiet.Step()
 		if quiet.craft.emitter != 0 {
@@ -189,7 +189,7 @@ func TestBanditJoustHold(t *testing.T) {
 		for tick := uint64(1); tick <= 60*20; tick++ {
 			tow(player, flight.Inputs{Throttle: 1, Reheat: 1})
 			player.State.Encode(words)
-			b.Mirror(words, false, true)
+			b.Mirror(words, false, true, false)
 			b.Menace(nil)
 			if result.crossed == 0 && (behind(&player.State, b.State()) || behind(b.State(), &player.State)) {
 				result.crossed, result.stores = tick, b.craft.missiles
@@ -265,10 +265,10 @@ func TestMirrorShortFrame(t *testing.T) {
 	words := make([]float64, flight.Size)
 	reflection.model.State.Position = flight.Vec3{X: 40, Y: 6100}
 	reflection.model.State.Encode(words)
-	b.Mirror(words, false, true)
+	b.Mirror(words, false, true, false)
 	flown := reflection.model.State.Position
 
-	b.Mirror(nil, false, true)
+	b.Mirror(nil, false, true, false)
 	if reflection.model.State.Attitude != (flight.Quat{W: 1}) {
 		t.Fatalf("a nil frame left attitude %v, want the identity quaternion", reflection.model.State.Attitude)
 	}
@@ -281,7 +281,7 @@ func TestMirrorShortFrame(t *testing.T) {
 		b.Step()
 	}
 
-	b.Mirror(words, false, true)
+	b.Mirror(words, false, true, false)
 	if reflection.model.State.Position != flown {
 		t.Fatalf("a full frame after a refused one decoded to %v, want %v", reflection.model.State.Position, flown)
 	}

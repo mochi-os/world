@@ -84,14 +84,14 @@ func bandit_place(this js.Value, arguments []js.Value) any {
 
 // bandit_mirror updates the player's reflection: flight.Size encoded state
 // words plus one flags word (bit 1 firing, bit 2 alive, bit 3 the jammer
-// radiating).
+// radiating, bit 4 his radar's STT on the bandit).
 func bandit_mirror(this js.Value, arguments []js.Value) any {
 	if bandit == nil {
 		return "uninitialised"
 	}
 	receive(arguments[0], mirror[:])
 	flags := int(mirror[flight.Size])
-	bandit.Mirror(mirror[:flight.Size], flags&1 != 0, flags&2 != 0)
+	bandit.Mirror(mirror[:flight.Size], flags&1 != 0, flags&2 != 0, flags&8 != 0)
 	bandit.Radiate(flags&4 != 0)
 	return ""
 }
@@ -174,6 +174,12 @@ func bandit_step(this js.Value, arguments []js.Value) any {
 	}
 	if bandit.Free() {
 		flags |= 256 // the joust's weapons are free: the brain saw the merge, and the client's hold opens with it
+	}
+	if bandit.Loud() {
+		flags |= 1024 // its jammer radiates (#246): the pilot's radar strobes, his lock starves outside burnthrough, his AMRAAM homes on it
+	}
+	if bandit.Armed() {
+		flags |= 2048 // its ECM knob at XMIT, for the recording
 	}
 	return flags
 }

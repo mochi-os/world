@@ -126,7 +126,7 @@ func flier(place func(flight.Vec3) flight.Vec3, turn flight.Quat, ticks int) []f
 	for tick := 0; tick < ticks; tick++ {
 		tow(pm, flight.Inputs{Throttle: 0.8})
 		pm.State.Encode(words)
-		b.Mirror(words, false, true)
+		b.Mirror(words, false, true, false)
 		b.Step()
 		out = append(out, b.craft.latest)
 	}

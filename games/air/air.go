@@ -3105,32 +3105,39 @@ const jam_hold = 8 * 60
 // radiating() does. The armed state is the pilot's standing decision; whether
 // it radiates right now follows the threat picture, so forgetting it armed is
 // a carried risk rather than a constant beacon. Bots pass through the same
-// truth (settled 2026-08-13: same equipment, same trade-offs): their
-// latest.Jammer stays false until a brain arms it, and their radiation will
-// then cost them exactly what a human's costs.
+// truth (settled 2026-08-13: same equipment, same trade-offs): their brains
+// set latest.Jammer (hunt.go jam), and their radiation costs them exactly what
+// a human's costs.
 func (i *instance) radiating(tick uint64) {
 	for slot, a := range i.aircraft {
-		if !a.alive {
-			a.loud = false
-			continue
-		}
-		painted := false
-		for other, b := range i.aircraft {
-			if other != slot && b.alive && b.emitter == 2 && b.lock == slot {
-				painted = true
-				break
-			}
-		}
-		for _, m := range i.flying {
-			if !painted && m.radar != nil && m.target == slot && m.radar.Phase >= round.Active {
-				painted = true
-			}
-		}
-		if painted && !a.status.deaf {
-			a.painted = tick + 1 // the tick after, so zero stays "never"
-		}
-		a.loud = a.latest.Jammer && a.painted > 0 && tick+1-a.painted <= jam_hold
+		i.radiate(slot, a, tick)
 	}
+}
+
+// radiate settles one jet's jammer, as radiating does each one's: the
+// single-player bandit settles its own, beside a mirrored pilot whose jammer
+// the client judges.
+func (i *instance) radiate(slot int, a *craft, tick uint64) {
+	if !a.alive {
+		a.loud = false
+		return
+	}
+	painted := false
+	for other, b := range i.aircraft {
+		if other != slot && b.alive && b.emitter == 2 && b.lock == slot {
+			painted = true
+			break
+		}
+	}
+	for _, m := range i.flying {
+		if !painted && m.radar != nil && m.target == slot && m.radar.Phase >= round.Active {
+			painted = true
+		}
+	}
+	if painted && !a.status.deaf {
+		a.painted = tick + 1 // the tick after, so zero stays "never"
+	}
+	a.loud = a.latest.Jammer && a.painted > 0 && tick+1-a.painted <= jam_hold
 }
 
 // relay_cooldown is the fewest ticks between one slot's changes of status, and

@@ -106,7 +106,7 @@ func TestBanditLoad(t *testing.T) {
 		for frame := 0; frame < 240; frame++ {
 			player.Position = flight.Vec3{X: 300 + 200*float64(frame)/60, Y: 2000}
 			player.Encode(words)
-			b.Mirror(words, false, true)
+			b.Mirror(words, false, true, false)
 			b.Load(belt)
 			if fire, _, _, _, _ := b.Step(); fire {
 				firing++

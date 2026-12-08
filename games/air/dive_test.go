@@ -39,7 +39,7 @@ func TestDiveRecovery(t *testing.T) {
 			lowest := 4000.0
 			for tick := 0; tick < 60*40; tick++ {
 				pm.State.Encode(words)
-				b.Mirror(words, false, true)
+				b.Mirror(words, false, true, false)
 				b.Step()
 				y := b.craft.model.State.Position.Y
 				if y < lowest {

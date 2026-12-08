@@ -718,6 +718,40 @@ func TestBeacon(t *testing.T) {
 	}
 }
 
+// TestBeaconHandsOver (#246): a round homing on a jammer that breaks hard in
+// the endgame still fuses: inside terminal range the seeker takes the jet by
+// its own return through the jamming, and its track guides it where the angle
+// alone passed tens of metres wide.
+func TestBeaconHandsOver(t *testing.T) {
+	_, sound := atmosphere(8000)
+	fly := func(start float64) (bool, float64) {
+		target := Target{Position: flight.Vec3{X: 30000, Y: 8000}, Velocity: flight.Vec3{X: -0.8 * sound}}
+		m := New(flight.Vec3{Y: 8000}, flight.Vec3{X: 0.9 * sound}, &Target{Position: target.Position, Velocity: target.Velocity}, flight.Environment{Frame: scene, Chart: scene}, 0)
+		for m.Time < Battery {
+			m.Beacon = true // jamming throughout, and no datalink
+			if !m.Step(dt, nil, &target) {
+				break
+			}
+			if target.Position.Subtract(m.Position).Length() < start {
+				// A level break at about 7 g across the round's line.
+				speed := target.Velocity.Length()
+				side := flight.Vec3{X: -target.Velocity.Z, Z: target.Velocity.X}.Scale(1 / speed)
+				target.Velocity = target.Velocity.Add(side.Scale(7 * 9.80665 * dt)).Normalize().Scale(speed)
+			}
+			target.Position = target.Position.Add(target.Velocity.Scale(dt))
+			if fired, _ := m.Fused(dt, target); fired {
+				return true, m.Least
+			}
+		}
+		return false, m.Least
+	}
+	for _, at := range []float64{6000, 4000, 2500} {
+		if fused, least := fly(at); !fused {
+			t.Errorf("a jammer breaking at 7 g from %.0f m out beat the round, closest %.1f m: the seeker never took him", at, least)
+		}
+	}
+}
+
 // TestBeaconListens: a round homing on a jam far beyond its seeker's reach is
 // listening, not transmitting, so it stays in midcourse: the target's warning
 // receiver has no active seeker to hear, the shooter's doctrine still sees an

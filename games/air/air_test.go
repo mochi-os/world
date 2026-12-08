@@ -2269,7 +2269,7 @@ func TestBandit(t *testing.T) {
 	for tick := 0; tick < ticks; tick++ {
 		tow(player, flight.Inputs{Throttle: 0.45})
 		player.State.Encode(words)
-		b.Mirror(words, false, true)
+		b.Mirror(words, false, true, false)
 		b.Step()
 		if b.State().Position.Y < 100 {
 			t.Fatalf("tick %d: the bandit is in the sea", tick)

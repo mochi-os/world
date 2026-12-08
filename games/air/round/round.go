@@ -235,6 +235,22 @@ func Masked(environment flight.Environment, own flight.Vec3, target flight.Vec3,
 	return Notched(into.Point(own), into.Point(target), into.Vector(velocity))
 }
 
+// burns reports whether the seeker holds, or can take, the jet by its own
+// return through his jamming (#246): already on its own track, or inside
+// terminal range with him in its cone and out of the clutter notch - where an
+// ACTIVE seeker would go PITBULL on a quiet jet.
+func (m *Model) burns(truth *Target, forward flight.Vec3) bool {
+	if m.Phase == Pitbull {
+		return true
+	}
+	if m.Phase != Active {
+		return false
+	}
+	sight := m.relative(m.Position, truth.Position)
+	reach := sight.Length()
+	return reach <= Terminal && sight.Scale(1/math.Max(reach, 1)).Dot(forward) >= Gimbal && !Notched(m.Position, truth.Position, truth.Velocity)
+}
+
 func (m *Model) relative(from flight.Vec3, to flight.Vec3) flight.Vec3 {
 	return to.Subtract(from)
 }
@@ -322,9 +338,18 @@ func (m *Model) step(dt float64, support *Target, truth *Target) bool {
 
 	// HOME-ON-JAM (#31): the beacon overrides the chaff hold, the notch and
 	// the datalink, but gives angle only - pursuit, no lead, no loft. The
-	// toggle stays live for the whole flight.
+	// toggle stays live for the whole flight, until the seeker can take the
+	// jet itself: inside its terminal range it burns through the jamming as
+	// the fighter's radar does inside burnthrough, and its own track guides
+	// far tighter than the angle (#246). Flown on the angle all the way in,
+	// a round passed a jet turning in the endgame at 22-58 m, outside the
+	// fuse, every time. Where the seeker cannot take him - in the notch, or
+	// outside its cone - the angle still guides, so the beam and the chaff
+	// stay no defence against a round homing on a jammer.
 	if m.Beacon && truth != nil {
 		m.held = 0
+	}
+	if m.Beacon && truth != nil && !m.burns(truth, forward) {
 		sight := m.relative(m.Position, truth.Position)
 		reach := sight.Length()
 		unit := sight.Scale(1 / math.Max(reach, 1))

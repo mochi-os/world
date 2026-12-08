@@ -38,7 +38,7 @@ func skirmish(t *testing.T, tier string, journalled bool, seconds int, watch fun
 		player.State.Velocity = flight.Vec3{X: 220 * math.Cos(heading), Z: 220 * math.Sin(heading)}
 		player.State.Position = player.State.Position.Add(player.State.Velocity.Scale(1.0 / 60))
 		player.State.Encode(words)
-		b.Mirror(words, false, true)
+		b.Mirror(words, false, true, false)
 		b.Menace(nil)
 		b.Step()
 		if watch != nil {

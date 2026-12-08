@@ -31,7 +31,7 @@ func TestMergeRoll(t *testing.T) {
 			for tick := 0; tick < 60*30; tick++ {
 				pm.State.Position.X -= 220.0 / 60
 				pm.State.Encode(words)
-				b.Mirror(words, false, true)
+				b.Mirror(words, false, true, false)
 				b.Step()
 				s := &b.craft.model.State
 				up := s.Attitude.Rotate(flight.Vec3{Y: 1})

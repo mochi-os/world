@@ -58,7 +58,7 @@ func TestDeliveryProbe(t *testing.T) {
 			player.State.Velocity = flight.Vec3{X: 140 * math.Cos(heading), Z: 140 * math.Sin(heading)}
 			player.State.Position = player.State.Position.Add(player.State.Velocity.Scale(1.0 / 60))
 			player.State.Encode(words)
-			b.Mirror(words, false, true)
+			b.Mirror(words, false, true, false)
 			b.Menace(nil)
 			b.Step()
 			m := b.craft.model

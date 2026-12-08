@@ -174,7 +174,7 @@ func TestScriptDiveHoldsTheFight(t *testing.T) {
 		for tick := 0; tick < 60*8; tick++ {
 			pm.State.Position = pm.State.Position.Add(pm.State.Velocity.Scale(1.0 / 60))
 			pm.State.Encode(words)
-			b.Mirror(words, false, true)
+			b.Mirror(words, false, true, false)
 			b.Step()
 			if b.Mode() == "deck" {
 				deck++

@@ -1942,7 +1942,7 @@ func scripted(still bool, level string, missiles bool, ticks int, height float64
 		p := &pm.State
 		p.Position, p.Velocity, p.Attitude = carried.Add(offset), heading.Add(flight.Wind(carried.Add(offset), s.Time, air)), flight.Look(heading)
 		p.Encode(words)
-		b.Mirror(words, false, true)
+		b.Mirror(words, false, true, false)
 		b.Step()
 	}
 	r := &b.craft.brain.routine
@@ -2634,7 +2634,7 @@ func TestBreakReadsTheAir(t *testing.T) {
 			p := &pm.State
 			p.Position, p.Velocity = carried.Add(across.Scale(4000)), across.Scale(-200).Add(flight.Wind(carried, s.Time, air))
 			p.Encode(words)
-			b.Mirror(words, false, true)
+			b.Mirror(words, false, true, false)
 			round := carried.Add(from.Scale(2500))
 			v := from.Scale(-600).Add(flight.Wind(round, s.Time, air))
 			b.Menace([]float64{round.X, round.Y, round.Z, v.X, v.Y, v.Z, 0, -1})
