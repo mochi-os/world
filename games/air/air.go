@@ -565,8 +565,9 @@ func (a *craft) arm(flares, chaff int) {
 		Condition: &a.condition,
 	}
 	a.ammunition = rounds
-	a.spent = 0 // a fresh life, a fresh expenditure record
-	a.painted = 0
+	a.spent = 0                  // a fresh life, a fresh expenditure record
+	a.painted, a.loud = 0, false // a fresh life has heard no threat and radiates nothing until one paints it
+	a.fix = echo{}               // nor has its radar seen anything (#252)
 	a.splinter, a.shorn, a.due = 0, false, 0
 	a.charge = 0
 	// The magazine is the granted loadout's round count in the SMS firing
@@ -612,14 +613,30 @@ func (i *instance) dispenser() (flares, chaff int) { return load(i.weapons, i.be
 // fill is what a jet's dispenser is loaded with (#233): the split its player
 // chose for the flight, carried as "chaff" in the join's stores map beside the
 // fuel - that many whole chaff bundles of the sixty cartridges, the rest flares
-// - or, where the join names none (every bot's, and an older client's), the
-// match's own load.
+// - or, where the join names none (every bot's, and an older client's) or
+// names something that is not a number, the match's own load. A match where
+// nothing radar-guided can be fired loads every jet with flares alone, whatever
+// its player chose, as it clamps his stores to the class (#221).
 func (i *instance) fill(raw map[string]any) (flares, chaff int) {
-	if _, chosen := raw["chaff"]; !chosen {
+	if i.weapons != "open" || !numeral(raw["chaff"]) {
 		return i.dispenser()
 	}
 	chaff = int(math.Round(math.Max(0, math.Min(number(raw, "chaff"), cartridges))))
 	return cartridges - chaff, chaff
+}
+
+// numeral reports whether a wire value is a number that is not NaN or an
+// infinity, where number() reads anything else as zero.
+func numeral(value any) bool {
+	switch n := value.(type) {
+	case float64:
+		return !math.IsNaN(n) && !math.IsInf(n, 0)
+	case float32:
+		return !math.IsNaN(float64(n)) && !math.IsInf(float64(n), 0)
+	case uint64, int64:
+		return true
+	}
+	return false
 }
 
 type missile struct {
@@ -2282,9 +2299,15 @@ func (i *instance) fox3(slot int, a *craft, visual bool) bool {
 		}
 		target = a.lock
 		estimate = &round.Target{Position: b.model.State.Position, Velocity: b.model.State.Velocity}
-		if !a.fed() && a.fix.prey == b {
-			held := a.fix.at(b.model.State.Time) // a lock on memory hands the round its last echo, carried on, not where he is
-			estimate = &held
+		if !a.fed() {
+			// A lock on memory hands the round its last echo, carried on, not
+			// where he is; one starved since it formed has no echo of him, and
+			// the round leaves with its own seeker live and nothing to fly to,
+			// as a maddog (#252).
+			estimate = nil
+			if held, ok := a.fix.recent(b, b.model.State.Time); ok {
+				estimate = &held
+			}
 		}
 	}
 	i.launched++
@@ -2842,6 +2865,12 @@ const (
 	// wreck_record is the packed derelict: position, attitude, velocity, burn,
 	// then the slot whose pilot was lost and the wreck's number (derelicts).
 	wreck_record = 36
+	// dart_record is the packed missile: position from the recipient, velocity,
+	// the shooter with the round's kind in its high bit, the motor's burn, and
+	// the round's own number (its launch count, low 16 bits), which is what
+	// lets a client keep one RWR symbol per round (#253). The client's
+	// darts.ts DART_STRIDE must match, in the same release.
+	dart_record = 28
 	// pose_record is the packed aircraft. The uint16 at 35 is the gun
 	// expenditure, which is what lets a recipient's recording say how much
 	// anyone else shot: a client can see a neighbour's trigger flag at 20 Hz
@@ -3124,13 +3153,17 @@ func (i *instance) radiate(slot int, a *craft, tick uint64) {
 	}
 	painted := false
 	for other, b := range i.aircraft {
-		if other != slot && b.alive && b.emitter == 2 && b.lock == slot {
+		if other != slot && b.alive && b.emitter == 2 && b.lock == slot && hostile(a, b) { // a teammate's radar is no threat the set answers (#221)
 			painted = true
 			break
 		}
 	}
 	for _, m := range i.flying {
-		if !painted && m.radar != nil && m.target == slot && m.radar.Phase >= round.Active {
+		// A seeker looking for him or holding him paints him; a Loose round's
+		// has nothing and paints nothing. Counted, a round that had missed kept
+		// a jammer at XMIT radiating, and the beacon turned the round back onto
+		// it (#221).
+		if !painted && m.radar != nil && m.target == slot && (m.radar.Phase == round.Active || m.radar.Phase == round.Pitbull) {
 			painted = true
 		}
 	}
@@ -3200,7 +3233,7 @@ func (i *instance) guidance() {
 		if m.radar == nil || m.radar.Phase > round.Active {
 			continue
 		}
-		if a := i.aircraft[m.shooter]; a != nil && a.alive && a.emitter == 2 && a.lock == m.target {
+		if a := i.aircraft[m.shooter]; a != nil && a.alive && a.emitter == 2 && a.lock >= 0 && a.lock == m.target {
 			a.guiding = true
 		}
 	}
@@ -3305,7 +3338,7 @@ func (i *instance) Snapshot(tick uint64) map[string]any {
 		for _, slot := range picked {
 			blob = append(blob, pose(slot, i.aircraft[slot], origin)...)
 		}
-		// The recipient's nearest missiles, 26 bytes each, capped at 6.
+		// The recipient's nearest missiles, dart_record bytes each, capped at 6.
 		type shot struct {
 			m *missile
 			d float64
@@ -3323,9 +3356,9 @@ func (i *instance) Snapshot(tick uint64) map[string]any {
 		if len(shots) > 6 {
 			shots = shots[:6]
 		}
-		darts := make([]byte, 0, len(shots)*26)
+		darts := make([]byte, 0, len(shots)*dart_record)
 		for _, sh := range shots {
-			var d [26]byte
+			var d [dart_record]byte
 			offset := sh.m.position.Subtract(origin)
 			binary.LittleEndian.PutUint32(d[0:], math.Float32bits(float32(offset.X)))
 			binary.LittleEndian.PutUint32(d[4:], math.Float32bits(float32(offset.Y)))
@@ -3340,6 +3373,7 @@ func (i *instance) Snapshot(tick uint64) map[string]any {
 			if sh.m.burning() {
 				d[25] |= 1 // the motor still burns: the flame a client draws at its nozzle
 			}
+			binary.LittleEndian.PutUint16(d[26:], uint16(sh.m.number)) // the round's own name, so a symbol follows it rather than its range (#253)
 			darts = append(darts, d[:]...)
 		}
 		poses[self] = map[string]any{"blob": blob, "missiles": darts, "origin": []float64{origin.X, origin.Y, origin.Z}}

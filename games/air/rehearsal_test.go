@@ -98,6 +98,19 @@ func TestRehearsalFliesTheTiersOwnHand(t *testing.T) {
 	t.Logf("mean %.1f m apart; lateral novice %.1f m, superhuman %.1f m", apart, lateral["novice"], lateral["superhuman"])
 }
 
+// TestRehearsalDrawsTheHandAtDecisions (#221): the live jet draws its hand and
+// its aim wander at its decisions and holds them to the next, so the rollout
+// draws them there too. Two novice rollouts begun nine ticks apart inside the
+// same 90-tick wobble draw, with everything else the same, fly the same path;
+// drawn every rollout tick, the later one took the next draw at once, where
+// the jet waits for its next decision.
+func TestRehearsalDrawsTheHandAtDecisions(t *testing.T) {
+	early, late := rollout(t, "novice", 80), rollout(t, "novice", 89)
+	if apart := early.Subtract(late).Length(); apart > 1e-6 {
+		t.Errorf("novice rollouts begun at ticks 80 and 89 land %.3f m apart: the rehearsal draws its hand off the jet's decisions", apart)
+	}
+}
+
 // The rest of what polish lays on the live command reaches the rollout too.
 // Each case is `press` from 2 km behind a jet flying away at the same speed:
 // beyond 1,500 m the law orders full burner and aims straight at him, so

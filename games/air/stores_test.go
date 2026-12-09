@@ -449,6 +449,55 @@ func TestFox3OnMemory(t *testing.T) {
 	}
 }
 
+// TestFox3StarvedFromTheStart (#252): a human's lock on a jet in the notch or
+// behind a jammer starts starved, and was handed the jet's exact position for
+// lack of any echo; an echo older than the memory, or of an earlier life, was
+// carried on whatever its age. Each now leaves the round with nothing to fly
+// to, its own seeker live.
+func TestFox3StarvedFromTheStart(t *testing.T) {
+	maddog := func(fix func(target *craft) echo, deaths int) bool {
+		i, shooter, target := fox3_pair()
+		shooter.emitter, shooter.lock, shooter.starved = 2, 1, 1
+		shooter.fix = fix(target)
+		target.deaths = deaths
+		if !i.fox3(0, shooter, false) || len(i.flying) != 1 {
+			t.Fatalf("a starved lock could not launch")
+		}
+		m := i.flying[0].radar
+		if m.Phase == round.Active && m.Estimate != target.model.State.Position {
+			return true
+		}
+		if m.Estimate == target.model.State.Position {
+			t.Errorf("the round was handed the target's exact position")
+		}
+		return false
+	}
+	if !maddog(func(*craft) echo { return echo{} }, 0) {
+		t.Error("a lock starved since it formed handed its round an estimate")
+	}
+	old := func(target *craft) echo {
+		return echo{prey: target, position: flight.Vec3{X: 26000, Y: 8000}, velocity: flight.Vec3{X: -260}, time: target.model.State.Time - float64(radar_memory)/60 - 1}
+	}
+	if !maddog(old, 0) {
+		t.Error("an echo older than the memory was handed to the round")
+	}
+	earlier := func(target *craft) echo {
+		return echo{prey: target, deaths: 0, position: flight.Vec3{X: 26000, Y: 8000}, velocity: flight.Vec3{X: -260}, time: target.model.State.Time - 1}
+	}
+	if !maddog(earlier, 1) {
+		t.Error("an echo of the target's earlier life was handed to the round")
+	}
+	if maddog(earlier, 0) {
+		t.Error("a recent echo of this life was not handed to the round")
+	}
+	_, shooter, target := fox3_pair()
+	shooter.fix = echo{prey: target, time: 1}
+	shooter.arm(load("open", true))
+	if shooter.fix.prey != nil {
+		t.Error("a fresh life kept its radar's echo of an earlier one")
+	}
+}
+
 // TestFox3Kill: a supported AIM-120 kills a target that does nothing to defend
 // itself, from ahead, the beam and astern. Before the fuse waited for the
 // closest approach, sixty such shots fused fifty-six times and killed nothing.

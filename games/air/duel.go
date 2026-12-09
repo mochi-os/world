@@ -756,8 +756,14 @@ func (i *instance) rehearse(slot int, a *craft, b *brain, sim *flight.Model, cho
 		// plans the command the jet will fly, not the one the law ordered, on
 		// both paths - the surrogate drops the stick and the FCS, not the
 		// brain. Rollout tick k is flown from the state the jet holds at live
-		// tick tick+k-1, so that is the tick its hand and wander read.
+		// tick tick+k-1. Its hand and wander are drawn where the jet draws
+		// them, at its decisions - the last at or before that tick - since
+		// polish runs live only when the jet decides and its draw holds to the
+		// next: read every rollout tick, a novice's rollout took the next
+		// wobble draw up to a cadence early on a sixth of its ticks (#221).
 		now := tick + uint64(k-1)
+		cadence := uint64(max(b.skill.cadence, 1))
+		decided := tick + uint64(k-1)/cadence*cadence
 		if k > 1 && (k-1)%int(max(b.skill.cadence, 1)) == 0 {
 			// The decisions the jet would make on the way: the closure trend,
 			// the range the trigger's solution reads, and a fresh look at him.
@@ -774,7 +780,7 @@ func (i *instance) rehearse(slot int, a *craft, b *brain, sim *flight.Model, cho
 		shadow.aim, shadow.g, shadow.throttle, shadow.reheat, shadow.brake = o.aim, o.g, o.throttle, o.reheat, o.brake
 		air := rehearsal.through(sim, wind)
 		speed := flight.Equivalent(air.Length(), sim.State.Position.Y, sim.Environment)
-		i.polish(slot, &shadow, sim, now, speed, pace, m.distance, tail, &hisP)
+		i.polish(slot, &shadow, sim, decided, speed, pace, m.distance, tail, &hisP)
 		if rehearsal.reduced() {
 			// The point-mass surrogate flies what steer() would - the floor
 			// recovery, the jink and the gun's track on polish's command, with

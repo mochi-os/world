@@ -216,6 +216,7 @@ func TestPoseCarriesGuidance(t *testing.T) {
 		{"lock on another jet", 2, 1, 0, round.Midcourse, true, false},
 		{"search", 1, -1, 1, round.Midcourse, true, false},
 		{"a heater guides itself", 2, 1, 1, round.Midcourse, false, false},
+		{"an STT holding nothing and a visual shot at nothing", 2, -1, -1, round.Midcourse, true, false}, // #221: no slot for byte 34 to name
 	}
 	for _, c := range cases {
 		i := build(t, "furball", map[string]any{"missiles": true}, 3)

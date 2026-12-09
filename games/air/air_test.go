@@ -3161,10 +3161,10 @@ func TestDartsCarryTheMotor(t *testing.T) {
 		poses, _ := snapshot["poses"].(map[int]any)
 		mine, _ := poses[0].(map[string]any)
 		darts, _ := mine["missiles"].([]byte)
-		if len(darts) != 2*26 {
-			t.Fatalf("missile block %d bytes, want two 26-byte records", len(darts))
+		if len(darts) != 2*dart_record {
+			t.Fatalf("missile block %d bytes, want two %d-byte records", len(darts), dart_record)
 		}
-		return [][]byte{darts[:26], darts[26:]} // nearest first: the heater
+		return [][]byte{darts[:dart_record], darts[dart_record:]} // nearest first: the heater
 	}
 	for k, d := range read() {
 		if d[25]&1 == 0 {
@@ -3179,6 +3179,27 @@ func TestDartsCarryTheMotor(t *testing.T) {
 		if d[25]&1 != 0 {
 			t.Errorf("record %d: a burnt-out motor still reads lit", k)
 		}
+	}
+	// Each carries its round's own number (#253), whatever its range: the
+	// client keys a seeker's RWR symbol by it, and one keyed by range drew a
+	// trail of symbols down one round's approach.
+	heater.number, radar.number = 70007, 9
+	d := read()
+	if got := [2]uint16{binary.LittleEndian.Uint16(d[0][26:]), binary.LittleEndian.Uint16(d[1][26:])}; got != [2]uint16{70007 - 65536, 9} {
+		t.Errorf("numbers %v, want the rounds' own, low 16 bits", got)
+	}
+	radar.position = radar.position.Add(flight.Vec3{X: -1100}) // now the nearer of the two
+	for _, d := range read() {
+		if d[24]&0x80 != 0 && binary.LittleEndian.Uint16(d[26:]) != 9 {
+			t.Errorf("the AIM-120 closing 1,100 m reads number %d, want 9 still", binary.LittleEndian.Uint16(d[26:]))
+		}
+	}
+}
+
+// The stride is the contract with apps/air/web/src/game/darts.ts DART_STRIDE.
+func TestDartRecordStride(t *testing.T) {
+	if dart_record != 28 {
+		t.Errorf("dart_record = %d; darts.ts DART_STRIDE must be changed to match, in the same release", dart_record)
 	}
 }
 
@@ -3776,6 +3797,9 @@ func TestDispenserFill(t *testing.T) {
 		{map[string]any{"chaff": -4.0}, 60, 0},
 		{map[string]any{"chaff": 99.0}, 0, 60},
 		{map[string]any{"chaff": uint64(30)}, 30, 30},
+		{map[string]any{"chaff": math.NaN()}, 24, 36}, // not a number: the match's own, as the client's programme default (#221)
+		{map[string]any{"chaff": math.Inf(1)}, 24, 36},
+		{map[string]any{"chaff": "36"}, 24, 36},
 	} {
 		if flares, chaff := i.fill(c.raw); flares != c.flares || chaff != c.chaff {
 			t.Errorf("fill(%v) loads %d flares and %d chaff, want %d and %d", c.raw, flares, chaff, c.flares, c.chaff)
@@ -3818,6 +3842,21 @@ func TestDispenserFill(t *testing.T) {
 	i.Step(1, nil)
 	if !a.alive || a.flares != 52 || a.chaff != 8 {
 		t.Errorf("the furball respawn (alive %v) carries %d flares and %d chaff, want 52 and 8", a.alive, a.flares, a.chaff)
+	}
+	// A match where nothing radar-guided can be fired loads every jet with
+	// flares alone, whatever its player chose, as it clamps his stores to the
+	// class (#221): chaff there decoys nothing.
+	for _, weapons := range []string{"fox2", "guns"} {
+		made, err := New().Create(game.Session{Identifier: "fill" + weapons, Game: "air", Mode: "furball", Capacity: 4, Seed: 7,
+			Parameters: map[string]any{"weapons": weapons}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		heaters := made.(*instance)
+		if flares, chaff := heaters.fill(map[string]any{"chaff": 36.0}); flares != 60 || chaff != 0 {
+			t.Errorf("a %s match loads a join asking for 36 chaff with %d flares and %d chaff, want 60 and 0", weapons, flares, chaff)
+		}
+		heaters.Close()
 	}
 }
 

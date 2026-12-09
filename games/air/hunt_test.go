@@ -537,6 +537,9 @@ func TestBotJams(t *testing.T) {
 		if got := fly(level, "open", false, at(round.Midcourse)); got.rec >= 0 {
 			t.Errorf("%s went to REC for a round in midcourse that nobody guides: no warning called it", level)
 		}
+		if got := fly(level, "open", false, at(round.Loose)); got.rec >= 0 {
+			t.Errorf("%s went to REC for a Loose round: its seeker holds nothing, and no warning called it (#221)", level)
+		}
 		for name, rounds := range map[string]func(int) []float64{"a seeker on it": at(round.Pitbull), "a guided round": at(round.Midcourse)} {
 			got := fly(level, "open", name == "a guided round", rounds)
 			want, ok := delay[level]
@@ -569,6 +572,72 @@ func TestBotJams(t *testing.T) {
 	b.Step()
 	if !b.craft.latest.Jammer || !b.Loud() {
 		t.Errorf("the round gone, the superhuman under a hostile STT: armed %v, radiating %v; want XMIT again", b.craft.latest.Jammer, b.Loud())
+	}
+}
+
+// TestRadiatePaints (#221): a jet's jammer at XMIT answers a hostile STT and a
+// seeker that is looking for it or holding it, and nothing else. A Loose
+// round has nothing in its seeker: counted, a round that had missed kept a
+// bot's jammer radiating, and the beacon turned the round back onto it. A
+// teammate's radar is no threat. And a fresh life radiates nothing until a
+// threat paints it.
+// TestIncomingPaints (#221): a round is incoming only while its seeker paints
+// the jet, Active or Pitbull, and closing; a Loose round is ballistic, and the
+// bot that beamed and chaffed it while jam() called no launch for it held two
+// pictures of one round.
+func TestIncomingPaints(t *testing.T) {
+	i := build(t, "furball", map[string]any{"missiles": true}, 3)
+	position, velocity := flight.Vec3{Y: 3000}, flight.Vec3{X: 250}
+	for _, c := range []struct {
+		phase int
+		want  bool
+	}{{round.Midcourse, false}, {round.Active, true}, {round.Pitbull, true}, {round.Loose, false}} {
+		m := &missile{position: flight.Vec3{X: 9000, Y: 3000}, velocity: flight.Vec3{X: -900}, radar: &round.Model{Phase: c.phase}}
+		if got := i.incoming(m, position, velocity); got != c.want {
+			t.Errorf("a closing round at phase %d: incoming %v, want %v", c.phase, got, c.want)
+		}
+	}
+	gone := &missile{position: flight.Vec3{X: -2000, Y: 3000}, velocity: flight.Vec3{X: -900}, radar: &round.Model{Phase: round.Active}}
+	if i.incoming(gone, position, velocity) {
+		t.Error("a round gone by is incoming")
+	}
+}
+
+func TestRadiatePaints(t *testing.T) {
+	loud := func(team string, phase int, locked bool) bool {
+		i := build(t, "furball", map[string]any{"missiles": true}, 3)
+		a, b := i.aircraft[1], i.aircraft[2]
+		a.team, b.team = "blue", team
+		a.latest.Jammer = true
+		if locked {
+			b.emitter, b.lock = 2, 1
+		}
+		if phase >= 0 {
+			i.flying = append(i.flying, &missile{shooter: 2, target: 1, radar: &round.Model{Phase: phase}})
+		}
+		i.radiate(1, a, 100)
+		return a.loud
+	}
+	if !loud("red", -1, true) {
+		t.Error("a hostile STT did not make the jammer at XMIT radiate")
+	}
+	if loud("blue", -1, true) {
+		t.Error("a teammate's STT made the jammer radiate")
+	}
+	for _, c := range []struct {
+		phase int
+		want  bool
+	}{{round.Midcourse, false}, {round.Active, true}, {round.Pitbull, true}, {round.Loose, false}} {
+		if got := loud("red", c.phase, false); got != c.want {
+			t.Errorf("a round at phase %d: radiating %v, want %v", c.phase, got, c.want)
+		}
+	}
+	i := build(t, "furball", map[string]any{"missiles": true}, 3)
+	a := i.aircraft[1]
+	a.loud, a.painted = true, 50
+	a.arm(i.dispenser())
+	if a.loud || a.painted != 0 {
+		t.Errorf("a fresh life starts radiating %v, painted at %d: want silent and never painted", a.loud, a.painted)
 	}
 }
 

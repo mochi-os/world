@@ -210,18 +210,33 @@ func (i *instance) tracked(a, prey *craft, locked bool, tick uint64, notching *u
 		*notching = tick
 	}
 	if span <= reach && !starved {
-		a.fix = echo{prey: prey, position: prey.model.State.Position, velocity: prey.model.State.Velocity, time: prey.model.State.Time}
+		a.fix = echo{prey: prey, deaths: prey.deaths, position: prey.model.State.Position, velocity: prey.model.State.Velocity, time: prey.model.State.Time}
 	}
 	return span <= reach && (!starved || (*notching > 0 && tick-*notching <= radar_memory)) // a fresh lock never starts starved
 }
 
-// echo is a radar's last fed look at a jet: which, where it was, how it flew
-// and when (its model time). A lock the notch or a jammer starves coasts on it.
+// echo is a radar's last fed look at a jet: which, in which of its lives
+// (its deaths then), where it was, how it flew and when (its model time). A
+// lock the notch or a jammer starves coasts on it.
 type echo struct {
 	prey     *craft
+	deaths   int
 	position flight.Vec3
 	velocity flight.Vec3
 	time     float64
+}
+
+// recent is the echo of prey carried on to time, where it is one a lock now
+// held can have taken (#252): of this prey in its present life, and no older
+// than the memory a starved lock coasts on (the tick of its last fed look,
+// and radar_memory ticks starved after it). A lock starved since it formed
+// has none, and a look from before the lock, or before he last died, is not
+// what it saw of him.
+func (e echo) recent(prey *craft, time float64) (round.Target, bool) {
+	if e.prey != prey || e.deaths != prey.deaths || time-e.time > float64(radar_memory+1)/60 {
+		return round.Target{}, false
+	}
+	return e.at(time), true
 }
 
 // at is where the echo puts its jet at time, carried on by the velocity it
@@ -298,12 +313,13 @@ func (i *instance) gimballed(a, prey *craft) bool {
 }
 
 // incoming reports whether a radar round is a threat to a jet: its seeker
-// awake, as the RWR hears it, and the round still closing. One that has gone by
-// flies on until its battery dies, and defending against that held an expert in
-// the notch for 50 s, five rounds aboard, while the pilot who fired it closed
-// and shot again.
+// painting it, as the RWR hears it, and the round still closing. One that has
+// gone by flies on until its battery dies, and defending against that held an
+// expert in the notch for 50 s, five rounds aboard, while the pilot who fired it
+// closed and shot again. A Loose round has nothing in its seeker and flies
+// ballistic, so it paints no one, as radiate() and jam() judge it (#221).
 func (i *instance) incoming(m *missile, position, velocity flight.Vec3) bool {
-	if m.radar == nil || m.radar.Phase < round.Active {
+	if m.radar == nil || (m.radar.Phase != round.Active && m.radar.Phase != round.Pitbull) {
 		return false
 	}
 	line, _ := i.bearing(m.position, position)
@@ -828,8 +844,8 @@ func (i *instance) jam(slot int, a *craft, tick uint64) bool {
 			continue // gone by: it flies on until its battery dies, but not at him
 		}
 		closing = true
-		if m.radar.Phase >= round.Active {
-			called = true // its seeker on him, as the warning receiver hears it
+		if m.radar.Phase == round.Active || m.radar.Phase == round.Pitbull {
+			called = true // its seeker on him, as the warning receiver hears it; a Loose round's has nothing (#221)
 		} else if c := i.aircraft[m.shooter]; c != nil && c.alive && c.emitter == 2 && c.lock == slot {
 			called = true // its shooter's STT guiding it at him
 		}
