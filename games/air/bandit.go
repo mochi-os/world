@@ -24,7 +24,8 @@ type Bandit struct {
 	arena *instance
 	craft *craft
 	tick  uint64
-	tank  float64 // spawn fuel, kg: the player's own load, so the single-player joust is fought on equal tanks
+	tank  float64       // spawn fuel, kg: the player's own load, so the single-player joust is fought on equal tanks
+	aim   *round.Target // what the AMRAAM it launched this frame was handed of the player: nil for none, or a round sent with its seeker live
 }
 
 // NewBandit builds the harness. Unknown levels fly as expert. `missiles` says
@@ -208,6 +209,7 @@ func (b *Bandit) Step() (fire bool, flare bool, launch bool, heater bool, chaff 
 	b.arena.merge() // the mirror and the bandit, as they stand: the 3/9 crossing frees the brain's weapons before it thinks
 	b.arena.think(1, b.craft, b.tick)
 	b.arena.radiate(1, b.craft, b.tick) // its own jammer, after the brain has set the knob, as the server's tick settles it after minds()
+	b.aim = nil
 	for _, event := range b.arena.events {
 		if event["kind"] == "flare" {
 			flare = true
@@ -217,6 +219,11 @@ func (b *Bandit) Step() (fire bool, flare bool, launch bool, heater bool, chaff 
 		}
 		if event["kind"] == "fox3" {
 			launch = true
+			for _, m := range b.arena.flying {
+				if m.number == b.arena.launched && m.radar != nil && m.radar.Phase == round.Midcourse { // the round just launched, sent with an estimate
+					b.aim = &round.Target{Position: m.radar.Estimate, Velocity: m.radar.Drift}
+				}
+			}
 		}
 		if event["kind"] == "missile" {
 			heater = true
@@ -233,6 +240,18 @@ func (b *Bandit) Step() (fire bool, flare bool, launch bool, heater bool, chaff 
 	b.craft.clouded += 1.0 / 60
 	b.craft.release += 1.0 / 60
 	return b.craft.latest.Fire, flare, launch, heater, chaff
+}
+
+// Aim reports what the AMRAAM the bandit launched this frame was handed of the
+// player, which the client launches its round with: the STT's look at him, a
+// lock on memory's last echo carried on, or its search track when his jammer
+// denies the lock (#266). False when no round left, or one left with its
+// seeker live and nothing to fly to.
+func (b *Bandit) Aim() (round.Target, bool) {
+	if b.aim == nil {
+		return round.Target{}, false
+	}
+	return *b.aim, true
 }
 
 // Loud reports whether the bandit's jammer is radiating this frame (#246): the

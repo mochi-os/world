@@ -962,6 +962,79 @@ func TestJammerKeepsTheLockDown(t *testing.T) {
 	}
 }
 
+// TestJammedShot: a bot whose STT a jammer outside burnthrough denies shoots
+// from its search track, as the pilot shoots a jamming bot from his TWS
+// (#266): no lock lit for his RWR, and its round handed the track, not where
+// he is. Only on a jammer, outside burnthrough, on its own radar's track and
+// one a look has refreshed inside radar_track.
+func TestJammedShot(t *testing.T) {
+	setup := func(span float64) (*instance, *craft, *craft, int) {
+		i, a, c, slot := radar_pair(t)
+		i.merged = true
+		a.brain.target = slot
+		a.release = 100
+		c.latest.Jammer, c.loud = true, true
+		park(c, flight.Vec3{X: span, Y: 3000}, flight.Vec3{X: -250})
+		return i, a, c, slot
+	}
+	// searched: what the bot may shoot from
+	i, a, c, slot := setup(15000)
+	a.brain.known[slot] = &track{when: 100, position: c.model.State.Position, velocity: c.model.State.Velocity}
+	if track, ok := i.searched(a, slot, 100+60); !ok || track.Position.X != 15000-250 {
+		t.Errorf("a jammer 15 km off on a track a second old: searched %v at x %.0f, want the track carried on to x 14750", ok, track.Position.X)
+	}
+	if _, ok := i.searched(a, slot, 100+radar_track+1); ok {
+		t.Error("shot from a track no look has refreshed inside radar_track")
+	}
+	c.loud = false
+	if _, ok := i.searched(a, slot, 160); ok {
+		t.Error("shot from the search track at a jet not jamming: its STT is there to be had")
+	}
+	c.loud = true
+	a.brain.known[slot].heard = true
+	if _, ok := i.searched(a, slot, 160); ok {
+		t.Error("shot from a track heard on the radio: its own radar has not seen him")
+	}
+	a.brain.known[slot].heard = false
+	a.emitter = 0
+	if _, ok := i.searched(a, slot, 160); ok {
+		t.Error("shot from a silent radar's picture")
+	}
+	a.emitter = 1
+	park(c, flight.Vec3{X: 8000, Y: 3000}, flight.Vec3{X: -250})
+	if _, ok := i.searched(a, slot, 160); ok {
+		t.Error("shot from the search track inside burnthrough, where his echo beats the jamming and the STT holds")
+	}
+
+	// the shot: a track 400 m off where he is, refreshed each look
+	i, a, c, slot = setup(15000)
+	before := a.amraams
+	var shot *missile
+	for tick := uint64(1); tick <= 10*60 && shot == nil; tick++ {
+		park(c, flight.Vec3{X: 15000, Y: 3000}, flight.Vec3{X: -250})
+		c.loud = true
+		a.brain.known[slot] = &track{when: tick, position: c.model.State.Position.Add(flight.Vec3{Z: 400}), velocity: c.model.State.Velocity}
+		i.hunt(0, a, tick)
+		if a.emitter == 2 {
+			t.Fatalf("tick %d: an STT on a jammer 15 km off, which never forms", tick)
+		}
+		for _, m := range i.flying {
+			if m.shooter == 0 && m.radar != nil {
+				shot = m
+			}
+		}
+	}
+	if shot == nil {
+		t.Fatal("no shot in 10 s from the search track at a jammer 15 km off, inside the zone: the bot has no answer to his jamming")
+	}
+	if a.amraams != before-1 || shot.target != slot {
+		t.Errorf("the shot spent %d rounds at slot %d, want one at %d", before-a.amraams, shot.target, slot)
+	}
+	if shot.radar.Phase != 0 || math.Abs(shot.radar.Estimate.Z-400) > 1 {
+		t.Errorf("the round left in phase %d with its estimate %.0f m off his line, want a datalinked round handed the track 400 m off where he is", shot.radar.Phase, shot.radar.Estimate.Z)
+	}
+}
+
 // TestHuntFliesTheEcho: a bot whose lock the jammer starves fights from its
 // radar's last fed echo carried on, not from where the target is.
 func TestHuntFliesTheEcho(t *testing.T) {
@@ -1039,6 +1112,32 @@ func TestRadarCounterfire(t *testing.T) {
 	}
 	if !shot(flight.Vec3{X: 250}, 6000, 3000) {
 		t.Error("no counter-shot at a target running straight away at 6 km: out of the notch, inside the zone")
+	}
+	// A jammer outside burnthrough denies the lock the counter-shot would ride
+	// on: it goes from the search track (#266), and lights no STT.
+	i, c, a, self := radar_pair(t)
+	slot := -1
+	for _, s := range i.slots() {
+		if i.aircraft[s] == c {
+			slot = s
+		}
+	}
+	i.merged = true
+	a.model.State.Position, a.model.State.Velocity, a.model.State.Attitude = flight.Vec3{Y: 3000}, flight.Vec3{X: 250}, flight.Quat{W: 1}
+	a.emitter, a.lock = 1, -1
+	park(c, flight.Vec3{X: 12000, Y: 3000}, flight.Vec3{X: 250})
+	c.latest.Jammer, c.loud = true, true
+	a.brain.target, a.brain.alerted = slot, 1
+	a.brain.known[slot] = &track{when: 100, position: c.model.State.Position, velocity: c.model.State.Velocity}
+	inbound := round.New(flight.Vec3{X: -4000, Y: 3000}, flight.Vec3{X: 900}, nil, flight.Environment{Frame: scene, Chart: scene}, 0)
+	i.flying = append(i.flying, &missile{radar: inbound, shooter: slot, target: self, position: inbound.Position, velocity: inbound.Velocity, life: 60})
+	before := a.amraams
+	i.counterfire(self, a, 100)
+	if a.brain.countered != 100 || a.amraams >= before {
+		t.Error("no counter-shot at a jammer 12 km off running away: its search track was there to shoot from")
+	}
+	if a.emitter == 2 {
+		t.Error("the counter-shot on the jammer lit an STT, which his jamming denies")
 	}
 }
 
@@ -1416,6 +1515,114 @@ func TestHumanLockIsHeld(t *testing.T) {
 	i.Step(1, nil)
 	if a.emitter == 2 {
 		t.Error("a tick of the session kept a lock on a jet behind the radar")
+	}
+}
+
+// TestTwsShot: a human in a match fires a supported AMRAAM from TWS, as the
+// pilot does in single player (#270). The trigger names his L&S, and the
+// server takes the shot only where its own physics says his search paints the
+// jet: radiating in search, inside the gimbal and the detection range, out of
+// the notch. A jammer starves a lock, not a search. The round is handed the
+// server's look, and his trackfile supports it while he reports it and still
+// paints him.
+func TestTwsShot(t *testing.T) {
+	i, a, c, slot := radar_pair(t)
+	a.bot = false
+	own := -1
+	for s, k := range i.aircraft {
+		if k == a {
+			own = s
+		}
+	}
+	look := func(position, velocity flight.Vec3, mode int) bool {
+		park(c, position, velocity)
+		i.Radar(own, mode, -1, 0)
+		_, ok := i.scanned(a, slot)
+		return ok
+	}
+	if !look(flight.Vec3{X: 20000, Y: 3000}, flight.Vec3{Z: 250}, 1) {
+		t.Fatal("his search does not paint a jet 20 km ahead, the sky behind it")
+	}
+	if look(flight.Vec3{X: -20000, Y: 3000}, flight.Vec3{X: 250}, 1) {
+		t.Error("a TWS shot at a jet behind the radar")
+	}
+	if look(flight.Vec3{X: 200000, Y: 3000}, flight.Vec3{Z: 250}, 1) {
+		t.Error("a TWS shot at a jet 200 km off, past the radar's detection range")
+	}
+	if look(flight.Vec3{X: 20000, Y: 300}, flight.Vec3{Z: 250}, 1) {
+		t.Error("a TWS shot at a jet beaming in the notch, the sea behind it")
+	}
+	if look(flight.Vec3{X: 20000, Y: 3000}, flight.Vec3{Z: 250}, 0) {
+		t.Error("a TWS shot from a silent radar")
+	}
+	c.loud = true
+	if !look(flight.Vec3{X: 20000, Y: 3000}, flight.Vec3{Z: 250}, 1) {
+		t.Error("his jammer outside burnthrough denied the search: it starves a lock, not a search")
+	}
+	c.loud = false
+
+	// The trigger: an edge naming his L&S fires; one naming nothing does not.
+	i.merged = true
+	fire := func(data map[string]any) *missile {
+		park(c, flight.Vec3{X: 20000, Y: 3000}, flight.Vec3{Z: 250})
+		i.Radar(own, 1, -1, 0)
+		a.release = 100
+		before := len(i.flying)
+		i.Step(1, map[int][]game.Input{own: {{Data: map[string]any{"radar": false}}}})
+		i.Step(2, map[int][]game.Input{own: {{Data: data}}})
+		for _, m := range i.flying[before:] {
+			if m.shooter == own && m.radar != nil {
+				return m
+			}
+		}
+		return nil
+	}
+	if fire(map[string]any{"radar": true}) != nil {
+		t.Error("a radar trigger with no STT and no L&S named fired a supported round")
+	}
+	shot := fire(map[string]any{"radar": true, "track": float64(slot)})
+	if shot == nil {
+		t.Fatal("no round from a TWS shot at a jet his search paints, 20 km ahead")
+	}
+	if shot.target != slot || shot.radar.Phase != round.Midcourse || shot.radar.Estimate.Subtract(c.model.State.Position).Length() > 100 {
+		t.Errorf("the TWS round went at slot %d in phase %d, %.0f m off him: want a datalinked round at %d handed the server's look", shot.target, shot.radar.Phase, shot.radar.Estimate.Subtract(c.model.State.Position).Length(), slot)
+	}
+
+	// Support: his trackfile, while he reports it and his search paints him.
+	a.status.tracks = []int{slot}
+	park(c, flight.Vec3{X: 20000, Y: 3000}, flight.Vec3{Z: 250})
+	i.Radar(own, 1, -1, 0)
+	if !i.followed(a, slot) {
+		t.Error("his trackfile on a jet his search paints does not support his round")
+	}
+	a.status.tracks = nil
+	if i.followed(a, slot) {
+		t.Error("a round supported from a trackfile his client no longer reports")
+	}
+	a.status.tracks = []int{slot}
+	a.bot = true
+	if i.followed(a, slot) {
+		t.Error("a bot's round supported from a human's TWS rule")
+	}
+	a.bot = false
+	// The round in flight takes the support: his trackfile tells it where he
+	// went, and without the trackfile it flies on its last estimate.
+	moved := func(tracks []int) float64 {
+		m := fire(map[string]any{"radar": true, "track": float64(slot)})
+		if m == nil {
+			t.Fatal("no TWS round to support")
+		}
+		a.status.tracks = tracks
+		park(c, flight.Vec3{X: 20000, Y: 3000, Z: 3000}, flight.Vec3{Z: 250}) // he has gone 3 km south
+		i.Radar(own, 1, -1, 0)
+		i.fly_radar(m, 1.0/60, 3)
+		return m.radar.Estimate.Z
+	}
+	if z := moved([]int{slot}); z < 2900 {
+		t.Errorf("the supported round's estimate sits at z %.0f: his trackfile did not tell it he went 3 km south", z)
+	}
+	if z := moved(nil); z > 100 {
+		t.Errorf("the unsupported round's estimate moved to z %.0f: nothing told it where he went", z)
 	}
 }
 

@@ -26,6 +26,7 @@ var (
 	mirror [flight.Size + 1]float64     // player state + a flags word (1 firing, 2 alive, 4 the jammer radiating)
 	back   [flight.Size + extra]float64 // bandit state out, plus the instrument tail at the ownship's own indices: alpha, beta, nz, mach, cas, and the centre of mass (the three between and the rest after unused)
 	shots  [64]float64                  // up to eight rounds in the air, eight words each: position, velocity, shooter, phase
+	handed [6]float64                   // what the bandit's AMRAAM launched this frame was handed of the player: position, velocity
 )
 
 func bandits() map[string]any {
@@ -35,6 +36,7 @@ func bandits() map[string]any {
 		"bandit_mirror":  guard(bandit_mirror),
 		"bandit_menace":  guard(bandit_menace),
 		"bandit_step":    guard(bandit_step),
+		"bandit_aim":     guard(bandit_aim),
 		"bandit_coast":   guard(bandit_coast),
 		"bandit_mode":    guard(bandit_mode),
 		"bandit_journal": guard(bandit_journal),
@@ -182,6 +184,24 @@ func bandit_step(this js.Value, arguments []js.Value) any {
 		flags |= 2048 // its ECM knob at XMIT, for the recording
 	}
 	return flags
+}
+
+// bandit_aim writes what the AMRAAM the bandit launched in its last step was
+// handed of the player (#266) - position and velocity, six words - into the
+// given buffer, and returns 1; 0 when no round left that step with an
+// estimate, a round sent with its seeker live and nothing to fly to.
+func bandit_aim(this js.Value, arguments []js.Value) any {
+	if bandit == nil {
+		return -1
+	}
+	target, ok := bandit.Aim()
+	if !ok {
+		return 0
+	}
+	handed[0], handed[1], handed[2] = target.Position.X, target.Position.Y, target.Position.Z
+	handed[3], handed[4], handed[5] = target.Velocity.X, target.Velocity.Y, target.Velocity.Z
+	send(handed[:], arguments[0])
+	return 1
 }
 
 // bandit_mode reports the brain's current doctrine state — the flight

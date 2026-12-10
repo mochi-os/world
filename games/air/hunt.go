@@ -75,6 +75,7 @@ const (
 	radar_clutter = 0.35        // how much of its range a target seen against the sea loses
 	radar_hold    = 1.15        // an STT holds its lock out to this multiple of the detection range
 	radar_memory  = 4 * 60      // ticks a starved STT coasts on memory before the lock drops
+	radar_track   = 8 * 60      // ticks a search track stays good to shoot from without a fresh look, as a TWS trackfile does (radar.ts TRACK_AGE)
 	radar_beam    = 0.0576      // rad: one bar's height, the beam's (3.3°)
 	radar_bars    = 4           // the bars a bot's search stacks
 	radar_sweep   = 112         // ticks per bar, ±70° at 75°/s
@@ -254,6 +255,25 @@ func (a *craft) fed() bool {
 	return a.starved == 0
 }
 
+// searched is a bot's search track on a jammer it may shoot from (#266): his
+// jammer outside burnthrough starves its STT, and a fresh one never forms, but
+// its search still paints him, as the pilot's TWS paints a jamming bot and he
+// fires from that track. Its own radar's track, not a call on the radio, with
+// a look inside radar_track, carried on to now; false when he is not jamming,
+// is inside burnthrough, or the radar is silent.
+func (i *instance) searched(a *craft, target int, tick uint64) (round.Target, bool) {
+	prey := i.aircraft[target]
+	seen, found := a.brain.known[target]
+	if prey == nil || !prey.alive || prey.model == nil || !found || seen.heard || a.emitter < 1 || tick < seen.when || tick-seen.when > radar_track {
+		return round.Target{}, false
+	}
+	if !prey.loud || i.span(a.model, prey.model) <= round.Burnthrough {
+		return round.Target{}, false
+	}
+	age := float64(tick-seen.when) / 60
+	return round.Target{Position: seen.position.Add(seen.velocity.Scale(age)), Velocity: seen.velocity}, true
+}
+
 // radar_gimbal is the pilot's STT gimbal in azimuth off the nose (radar.ts
 // GIMBAL, ±70°): wider than the cone the bots scan, and what a human's own
 // radar breaks its lock at.
@@ -368,7 +388,8 @@ func (i *instance) counterfire(slot int, a *craft, tick uint64) {
 	if prey == nil || !prey.alive || prey.model == nil || !hostile(a, prey) {
 		return
 	}
-	if !i.trackable(a, prey, false, tick) {
+	track, jammed := i.searched(a, target, tick) // his jammer denies the lock: the answer is off the search track (#266)
+	if !jammed && !i.trackable(a, prey, false, tick) {
 		return
 	}
 	_, span := i.bearing(a.model.State.Position, prey.model.State.Position)
@@ -379,8 +400,14 @@ func (i *instance) counterfire(slot int, a *craft, tick uint64) {
 	if span > zone.Max || span < zone.Minimum {
 		return
 	}
-	a.emitter, a.lock = 2, target
-	if i.fox3(slot, a, false) {
+	launched := false
+	if jammed {
+		launched = i.fox3_track(slot, a, target, track)
+	} else {
+		a.emitter, a.lock = 2, target
+		launched = i.fox3(slot, a, false)
+	}
+	if launched {
 		if !i.cheat.ammunition {
 			a.amraams--
 			a.model.Stores(a.attach())
@@ -538,7 +565,17 @@ func (i *instance) hunt(slot int, a *craft, tick uint64) {
 	if b.volley >= d.salvo {
 		spaced = false
 	}
-	if a.amraams > 0 && a.emitter == 2 && a.lock == target && i.free() && spaced {
+	// Against a jammer outside burnthrough the STT starves on him and a fresh
+	// one never forms, so a bot that shot only on its lock got a lock, and a
+	// shot, for the four seconds of memory in each cycle of his jammer's hold
+	// (#266). It shoots from its search track then, as the pilot shoots a
+	// jamming bot from his TWS: the round is handed the track and homes on the
+	// jamming.
+	track, jammed := round.Target{}, false
+	if a.emitter == 1 {
+		track, jammed = i.searched(a, target, tick)
+	}
+	if a.amraams > 0 && ((a.emitter == 2 && a.lock == target) || jammed) && i.free() && spaced {
 		want := b.zone.Escape + d.depth*math.Max(b.zone.Max-b.zone.Escape, 0)
 		// THE SHOT HAS A HEADING, not just a range (#217). The window above is
 		// pure range, and fox3() checks the magazine, the emitter, the lock and
@@ -573,7 +610,15 @@ func (i *instance) hunt(slot int, a *craft, tick uint64) {
 				want = 0 // behind the wing there is no shot at all
 			}
 		}
-		if span <= want && span >= b.zone.Minimum && i.fox3(slot, a, false) {
+		launched := false
+		if span <= want && span >= b.zone.Minimum {
+			if jammed {
+				launched = i.fox3_track(slot, a, target, track)
+			} else {
+				launched = i.fox3(slot, a, false)
+			}
+		}
+		if launched {
 			if !i.cheat.ammunition {
 				a.amraams--
 				a.model.Stores(a.attach())
@@ -794,7 +839,9 @@ func (i *instance) defend(slot int, a *craft, tick uint64) bool {
 // starves that lock, as the Hornet's deception jammer breaks a tracking
 // radar's lock. A search or a TWS scan does not set it off and keeps his
 // range, so the jammer denies only the lock, and a round in the air at a
-// radiating jet homes on the jam (round.go), past the beam and the chaff.
+// radiating jet homes on the jam (round.go), past the beam and the chaff. A
+// bot whose lock a jammer denies shoots from its search track (searched,
+// #266), as the pilot shoots a jamming bot from his TWS.
 //
 // By tier (#256): the novice never jams, so a new pilot learns BVR against
 // locks that hold; the intermediate leaves the set at XMIT through every
@@ -811,6 +858,21 @@ func (i *instance) defend(slot int, a *craft, tick uint64) bool {
 // times it 18 and 14. Every rule that radiated lost fights to rounds homing on
 // it: an expert that jammed until the call flew 8-40 s of each fight radiating
 // with a home-on-jam round in the air at it.
+//
+// The rule reads the match, since the AMRAAM is the only radar round and it
+// homes on a jammer: a match with radar rounds is a match against home-on-jam
+// rounds, and one without has nothing the jammer would deny, its heater and
+// gun fights well inside burnthrough. A radar round that does not home on a
+// jammer, if one is added, takes the cost away, and the doctrine for it
+// (decided 2026-12-10) is: the novice never jams; the intermediate's mistake is
+// lateness, XMIT only once a launch at it is called, so the lock that guided
+// the shot held until then, and on from there; the expert and the superhuman
+// leave the set at XMIT all fight, since with nothing homing on the jamming it
+// costs nothing at any range: outside burnthrough it starves the lock, inside
+// it does nothing, and a radar close enough to lock them already has their
+// bearing that the strobe gives away. A jet facing both kinds jams by the
+// home-on-jam rule, so the rule then reads what each threat carries, not the
+// match.
 func (i *instance) jam(a *craft) bool {
 	return i.weapons == "open" && a.brain.skill.library == 2 // the intermediate's set at XMIT; a heater or gun match has no radar round to deny a lock to
 }

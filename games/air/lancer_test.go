@@ -437,6 +437,9 @@ func joust(t *testing.T, level string, seed uint64, pilot *lancer, seconds int, 
 	hit := map[*craft]struck{} // the last weapon to hit each jet
 	for tick := uint64(0); tick < uint64(seconds*60); tick++ {
 		data, mode, lock := pilot.fly(i, 0, bandit, tick)
+		if jamming {
+			data["jammer"] = true // its ECM knob at XMIT: it radiates while a radar locks it or a seeker looks at it, and for jam_hold after (radiate)
+		}
 		i.Radar(0, mode, lock, 0) // the report a client sends
 		before := append([]*missile{}, i.flying...)
 		standing := map[*craft]bool{me: !felled(me), him: !felled(him)} // a fallen jet's damage clock stops: it reads as hit on every later step
@@ -581,6 +584,10 @@ func lances(t *testing.T, tiers, variants []string, seeds, seconds int, traced u
 	return arms
 }
 
+// jamming sets the stand-in's ECM knob at XMIT for the probe (AIR_LANCE_JAM):
+// what the pilot's jammer buys him against each tier.
+var jamming = os.Getenv("AIR_LANCE_JAM") != ""
+
 // tiers are the bandit's levels, weakest first.
 var tiers = []string{"novice", "intermediate", "expert", "superhuman"}
 
@@ -647,7 +654,8 @@ func TestLancerLadder(t *testing.T) {
 // and AIR_LANCE_VARIANTS narrow the sweep (comma-separated), AIR_LANCE_SECONDS
 // caps a fight (default 600), AIR_LANCE_EACH prints every fight's line, and
 // AIR_LANCE_TRACE=<seed> prints that seed's fight every two seconds when the
-// sweep is narrowed to one arm.
+// sweep is narrowed to one arm. AIR_LANCE_JAM flies the stand-in with its
+// jammer at XMIT (#266).
 func TestLancerProbe(t *testing.T) {
 	heavy(t)
 	seeds := 8

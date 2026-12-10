@@ -12,6 +12,7 @@ import (
 	"world/games/air/aircraft"
 
 	"world/games/air/flight"
+	"world/games/air/round"
 )
 
 func TestBanditSpawnTrimmed(t *testing.T) {
@@ -53,6 +54,52 @@ func TestBanditFliesThePlayersAir(t *testing.T) {
 			t.Errorf("bandit heading %+.0f: %.0f kt against the player's %.0f kt at the joust's start", east, mine, his)
 		}
 	}
+}
+
+// TestBanditShootsTheJammer: a player jamming from the start denies the
+// single-player bandit its lock, and it shoots from its search track (#266),
+// reporting what its round was handed for the client to launch it with: close
+// to where he is, and no lock lit.
+func TestBanditShootsTheJammer(t *testing.T) {
+	b := NewBandit("expert", 3, "", false, true, "open", 0, false)
+	b.Spawn(flight.Vec3{X: 25000, Y: 6096}, flight.Vec3{X: -272})
+	environment := flight.Environment{Frame: scene, Chart: scene, Seed: 3}
+	player := flight.New(aircraft.Get("fa18c"), environment, flight.World{Sea: sea})
+	player.State = flight.Level(player, flight.Vec3{X: 0, Y: 6096}, flight.Vec3{X: 1}, 272, fuel)
+	words := make([]float64, flight.Size)
+	if _, ok := b.Aim(); ok {
+		t.Fatal("an aim before any launch")
+	}
+	for tick := 1; tick <= 60*120; tick++ {
+		player.State.Position = player.State.Position.Add(player.State.Velocity.Scale(1.0 / 60))
+		player.State.Encode(words)
+		b.Mirror(words, false, true, false)
+		b.Menace(nil)
+		b.Radiate(true) // his jammer at XMIT and painted throughout, outside burnthrough until well inside the zone
+		_, _, launch, _, _ := b.Step()
+		span := b.craft.model.State.Position.Subtract(player.State.Position).Length()
+		if b.Locked() && span > round.Burnthrough {
+			t.Fatalf("t=%.1f s: the bandit locked a jammer %.0f m off, outside burnthrough", float64(tick)/60, span)
+		}
+		if !launch {
+			if _, ok := b.Aim(); ok {
+				t.Fatalf("t=%.1f s: an aim on a step that launched nothing", float64(tick)/60)
+			}
+			continue
+		}
+		if span <= round.Burnthrough {
+			t.Fatalf("the bandit's first shot came %.0f m off, inside burnthrough where the jammer no longer denies its lock: none from its search track before", span)
+		}
+		aim, ok := b.Aim()
+		if !ok {
+			t.Fatal("the round left with nothing: its search track was the estimate to hand it")
+		}
+		if miss := aim.Position.Subtract(player.State.Position).Length(); miss > 2000 {
+			t.Errorf("the round was handed a point %.0f m from the player: not the search track's", miss)
+		}
+		return
+	}
+	t.Fatal("the bandit never shot a player jamming from the start: two minutes, closing from 25 km, and no answer to his jamming")
 }
 
 // TestBanditBvr: the SP bandit flies the same BVR brain the server does - the

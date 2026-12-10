@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -1276,10 +1277,22 @@ func input(data map[string]any) flight.Inputs {
 		Missile:    flag("missile"),
 		Radar:      flag("radar"),
 		Visual:     flag("visual"),   // an older client never sends it, and its VISUAL shot stays refused
+		Track:      designated(data), // an older client never sends it, and needs an STT for a supported shot
 		Uncooled:   flag("uncooled"), // the IR COOL switch at OFF: an older client never sends it, and its seeker stays cooled
 		Jammer:     flag("jammer"),
 		Sequence:   uint32(number(data, "sequence")),
 	}
+}
+
+// designated reads the slot a TWS shot names (#270), the "track" a radar
+// trigger edge carries, as one past it: 0 for none, or for anything that is
+// not a slot.
+func designated(data map[string]any) int {
+	slot, ok := whole(data["track"])
+	if !ok || slot < 0 || slot > slot_most {
+		return 0
+	}
+	return slot + 1
 }
 
 func clamp(v float64, low float64, high float64) float64 {
@@ -1397,7 +1410,19 @@ func (i *instance) Step(tick uint64, inputs map[int][]game.Input) {
 			// separate magazine, a separate edge, and a shot that needs the
 			// shooter's own radar rather than the 9M's rear-aspect cone.
 			if in.Radar && !previous.Radar && a.alive && i.missiles && i.free() && a.amraams > 0 && a.release > 1.0 {
-				if i.fox3(slot, a, in.Visual || a.cooking(next(a.sequence().amraams, a.amraams))) { // a burning round goes off as a visual shot, lock or none
+				visual := in.Visual || a.cooking(next(a.sequence().amraams, a.amraams)) // a burning round goes off as a visual shot, lock or none
+				fired := false
+				if !visual && !(a.emitter == 2 && a.lock >= 0) && in.Track > 0 {
+					// A TWS shot (#270): no STT, the L&S named. The server
+					// takes it only where its own physics says his search
+					// paints the jet, and hands the round its own look.
+					if look, ok := i.scanned(a, in.Track-1); ok {
+						fired = i.fox3_track(slot, a, in.Track-1, look)
+					}
+				} else {
+					fired = i.fox3(slot, a, visual)
+				}
+				if fired {
 					if !i.cheat.ammunition {
 						a.amraams--
 						a.model.Stores(a.attach())
@@ -2278,7 +2303,6 @@ func (i *instance) fox3(slot int, a *craft, visual bool) bool {
 	if len(i.flying) >= 256 {
 		return false
 	}
-	forward := a.model.State.Attitude.Rotate(flight.Vec3{X: 1, Y: 0, Z: 0})
 	var estimate *round.Target
 	target := -1
 	if visual {
@@ -2310,6 +2334,58 @@ func (i *instance) fox3(slot int, a *craft, visual bool) bool {
 			}
 		}
 	}
+	return i.release3(slot, a, target, estimate)
+}
+
+// fox3_track launches an AIM-120 on a bot's search track: its answer to a
+// jammer that starves its STT (#266), as a TWS shot is the pilot's. There is
+// no lock, so nothing his RWR hears as one, and the round is handed the
+// track's picture, which it flies on until the shooter's lock or its own
+// seeker finds him, or his jamming draws it home.
+func (i *instance) fox3_track(slot int, a *craft, target int, track round.Target) bool {
+	if len(i.flying) >= 256 {
+		return false
+	}
+	b := i.aircraft[target]
+	if b == nil || !b.alive || target == slot || (i.mode == "teams" && b.team != "" && b.team == a.team) {
+		return false
+	}
+	return i.release3(slot, a, target, &track)
+}
+
+// scanned reports whether a human's search radar can paint target now, the
+// TWS shot's check (#270) as locks() is the STT's: his radar searching, the jet
+// inside its gimbal and its detection range and out of the notch. A jammer
+// starves a lock, not a search. It returns the server's look at the jet,
+// which the round is handed.
+func (i *instance) scanned(a *craft, target int) (round.Target, bool) {
+	prey := i.aircraft[target]
+	if a.bot || a.emitter != 1 || prey == nil || !prey.alive || prey.model == nil || !i.gimballed(a, prey) {
+		return round.Target{}, false
+	}
+	_, span := i.bearing(a.model.State.Position, prey.model.State.Position)
+	if span > i.detection(a, prey) || round.Notched(a.model.State.Position, prey.model.State.Position, prey.model.State.Velocity) {
+		return round.Target{}, false
+	}
+	return round.Target{Position: prey.model.State.Position, Velocity: prey.model.State.Velocity}, true
+}
+
+// followed reports whether a human's TWS trackfile on target still supports a
+// round he fired at it (#270): his client still reports the track, and his
+// search can paint the jet, as the single player's trackfile supports his
+// round there.
+func (i *instance) followed(a *craft, target int) bool {
+	if !slices.Contains(a.status.tracks, target) {
+		return false
+	}
+	_, ok := i.scanned(a, target) // a bot's search is not a TWS: scanned refuses it
+	return ok
+}
+
+// release3 puts an AIM-120 in the air from a's rail after target, handed
+// estimate (nil: a VISUAL shot, its seeker live from the rail).
+func (i *instance) release3(slot int, a *craft, target int, estimate *round.Target) bool {
+	forward := a.model.State.Attitude.Rotate(flight.Vec3{X: 1, Y: 0, Z: 0})
 	i.launched++
 	m := &missile{
 		shooter: slot,
@@ -2375,7 +2451,7 @@ func (i *instance) fly_radar(m *missile, dt float64, tick uint64) bool {
 		// jets stepped and flies after they have (pursue reads the same way).
 		truth = &round.Target{Position: target.model.State.Position.Subtract(target.model.State.Velocity.Scale(dt)), Velocity: target.model.State.Velocity}
 	}
-	if shooter := i.aircraft[m.shooter]; shooter != nil && shooter.alive && shooter.emitter == 2 && shooter.lock == m.target && shooter.fed() && truth != nil { // a lock on memory paints nothing: the round flies on its last estimate
+	if shooter := i.aircraft[m.shooter]; shooter != nil && shooter.alive && truth != nil && ((shooter.emitter == 2 && shooter.lock == m.target && shooter.fed()) || i.followed(shooter, m.target)) { // a lock on memory paints nothing: the round flies on its last estimate; a human's TWS trackfile on him supports it as his STT would (#270)
 		// The datalink is only as good as the shooter's radar, and that
 		// radar has the same clutter notch the seeker does (#29): a beamed
 		// target seen against the sea has its return in the rejection gate
