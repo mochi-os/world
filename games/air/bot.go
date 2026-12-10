@@ -728,7 +728,6 @@ type brain struct {
 	phase     float64     // current jink roll phase
 	missiles  int
 	alert     uint64          // tick an inbound missile was first noticed (react delay runs from here)
-	called    uint64          // the tick after a launch at this jet was first called - his STT guiding a round at it, or a round's seeker on it - held while any radar round of his still closes on it; 0 none (hunt.go jam)
 	noticed   map[uint64]bool // inbound rounds already sighted (launch flash or the corner of the eye)
 	judged    map[uint64]bool // rounds whose one launch-sighting roll has been taken
 	plan      string          // the circle game plan chosen at the merge: "one" or "two" (held ~12 s; re-deciding every cadence is no plan at all)
@@ -774,7 +773,7 @@ func mind(level string) *brain {
 
 // reborn resets the per-life state after a respawn.
 func (b *brain) reborn() {
-	b.mode, b.target, b.alert, b.called = "cruise", -1, 0, 0 // b.missiles is the rails' count, which arm() sets before every reborn
+	b.mode, b.target, b.alert = "cruise", -1, 0 // b.missiles is the rails' count, which arm() sets before every reborn
 	b.lane = flight.Vec3{}
 	b.saddle, b.press = 0, 0
 	b.aimed, b.closing = 0, 0
@@ -1036,7 +1035,7 @@ func (i *instance) ponder(slot int, a *craft, tick uint64) {
 		i.overtake(a, b)
 		a.latest = b.steer(a.model, tick)
 	}
-	a.latest.Jammer = i.jam(slot, a, tick) // the ECM knob, which radiating() turns into emission when a threat paints the jet
+	a.latest.Jammer = i.jam(a) // the ECM knob, which radiating() turns into emission when a threat paints the jet
 	// The fire drill (#130, deferred from #78): engine fires feed on throttle
 	// and starve at idle (battle.Advance) — chopping the power IS the drill,
 	// and it overrides every plan except a live missile evade (twenty seconds

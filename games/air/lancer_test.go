@@ -304,7 +304,7 @@ func (l *lancer) fly(i *instance, seat, bandit int, tick uint64) (map[string]any
 		budget = 5
 		l.mode = "beam"
 		if (l.chaffed == 0 || tick+1-l.chaffed >= 84) && d > round.Resolve && a.chaff > 0 &&
-			round.Notched(seeker.position, me.Position, me.Velocity) {
+			round.Beaming(seeker.position, me.Position, me.Velocity.Subtract(round.Cloud(me.Position, me.Time, a.model.Environment))) { // the cloud takes a beaming jet whatever is behind it (#258)
 			data["chaff"] = true
 			l.chaffed = tick + 1
 		}
@@ -616,16 +616,20 @@ func TestLancerLadder(t *testing.T) {
 				t.Errorf("the novice lost %d and won %d: the user should win most fights against it", won[tier], lost[tier])
 			}
 		case "intermediate":
-			if lost[tier] <= won[tier] {
-				t.Errorf("the intermediate won %d and lost %d: the user should lose most fights against it", lost[tier], won[tier])
+			// About even (#256, the user's target since 2026-12-09): neither
+			// side takes more than three fights in five. Over 144 fights (48
+			// seeds) the stand-in won 73 and lost 64; these 72 read 41-28 and
+			// the next 72 32-36, so a narrower band would gate the seeds.
+			if won[tier]*5 > fights[tier]*3 || lost[tier]*5 > fights[tier]*3 {
+				t.Errorf("the stand-in won %d and lost %d of %d against the intermediate: the user and it should win about equally", won[tier], lost[tier], fights[tier])
 			}
 		default:
-			// One fight in five, not six (#246): the top tiers jam until a
-			// launch is called, and against a pilot who fires home-on-jam on
-			// the starved lock that costs them a few fights - the stand-in won
-			// 12 and 13 of 72 against the expert and the superhuman jamming, 7
-			// and 10 against them silent. Kept by the user's choice
-			// (2026-12-08) over silencing their jammers.
+			// One fight in five (#246, #256): the top tiers leave their
+			// jammers in standby, since against a pilot who shoots from TWS or
+			// on the starved lock a jammer only draws a home-on-jam round. The
+			// stand-in won 12 and 10 of 72 against the expert and the
+			// superhuman silent, and 14-27 against them jamming by every rule
+			// tried (2026-12-09).
 			if won[tier] > fights[tier]/5 {
 				t.Errorf("the %s lost %d of %d: the user should lose all or almost all fights against it", tier, won[tier], fights[tier])
 			}

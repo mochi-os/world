@@ -44,7 +44,7 @@ func NewBandit(level string, seed uint64, sky string, night bool, missiles bool,
 	environment := flight.Environment{Frame: setting.Frame, Chart: setting.Chart, Seed: seed}
 	flares, chaff := load(weapons, !hold) // no hold is the BVR start, free from spawn
 	mirror := &craft{player: game.Player{Name: "player", Slot: 0}, kind: "fa18c",
-		model: flight.New(aircraft.Get("fa18c"), environment, flight.World{Sea: sea}), alive: true, flared: 1e9}
+		model: flight.New(aircraft.Get("fa18c"), environment, flight.World{Sea: sea}), alive: true, flared: 1e9, clouded: 1e9}
 	mirror.arm(flares, chaff)
 	thought := mind(level)
 	if thought == nil {
@@ -53,7 +53,7 @@ func NewBandit(level string, seed uint64, sky string, night bool, missiles bool,
 	thought.journal = &journal{} // one bot, and the only place a journal is ever allocated: the server's rosters fly without one
 	thought.scripted = true      // single player's bandit flies the scripted doctrine; the server's rosters fly the planner
 	fighter := &craft{player: game.Player{Name: "bandit", Slot: 1}, kind: "fa18c",
-		model: flight.New(aircraft.Get("fa18c"), environment, flight.World{Sea: sea}), alive: true, flared: 1e9,
+		model: flight.New(aircraft.Get("fa18c"), environment, flight.World{Sea: sea}), alive: true, flared: 1e9, clouded: 1e9,
 		bot: true, brain: thought, lock: -1, loadout: bots_loadout(weapons)}
 	fighter.arm(flares, chaff)
 	if tank <= 0 {

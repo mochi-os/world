@@ -507,7 +507,7 @@ func TestFox3Kill(t *testing.T) {
 		for _, slot := range []int{0, 1} {
 			m := flight.New(aircraft.Get("fa18c"), i.environment, flight.World{Sea: 0})
 			m.State = flight.Level(m, flight.Vec3{Y: 7000}, flight.Vec3{X: 1}, 260, 2500)
-			a := &craft{model: m, alive: true, lock: -1, loadout: stores_grant(map[string]any{
+			a := &craft{model: m, alive: true, lock: -1, flared: 1e9, clouded: 1e9, loadout: stores_grant(map[string]any{ // never dispensed: no fresh flare or cloud to offer (air.go spawns every craft so)
 				"4": map[string]any{"fixture": "rail", "stores": []any{"120c"}},
 			}, "open")}
 			a.arm(load("open", true))
@@ -539,7 +539,7 @@ func TestFox3Notch(t *testing.T) {
 		for _, slot := range []int{0, 1} {
 			m := flight.New(aircraft.Get("fa18c"), i.environment, flight.World{Sea: 0})
 			m.State = flight.Level(m, flight.Vec3{Y: 8000}, flight.Vec3{X: 1}, 260, 2500)
-			a := &craft{model: m, alive: true, lock: -1, loadout: stores_grant(map[string]any{
+			a := &craft{model: m, alive: true, lock: -1, flared: 1e9, clouded: 1e9, loadout: stores_grant(map[string]any{ // never dispensed: no fresh flare or cloud to offer (air.go spawns every craft so)
 				"4": map[string]any{"fixture": "rail", "stores": []any{"120c"}},
 			}, "open")}
 			a.arm(load("open", true))

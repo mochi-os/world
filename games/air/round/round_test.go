@@ -488,10 +488,9 @@ func TestFrameRate(t *testing.T) {
 	}
 }
 
-// TestChaff (#29): a beaming defender's chaff takes the seeker when the sea is
-// behind him, a hot or cold defender's is rejected, and so is a beaming
-// defender's with the sky behind him; a seduced seeker that reaches its cloud
-// reacquires.
+// TestChaff (#29): a beaming defender's chaff takes the seeker with the sea or
+// the sky behind him (#258), and a hot or cold defender's is rejected; a
+// seduced seeker that reaches its cloud reacquires.
 func TestChaff(t *testing.T) {
 	_, sound := atmosphere(6000)
 	launch := func(beaming bool, height float64) (*Model, Target) {
@@ -523,11 +522,12 @@ func TestChaff(t *testing.T) {
 		t.Fatalf("a rejected bloom disturbed the track (phase %d)", m.Phase)
 	}
 
-	// Beaming with the sky behind him: nothing shares his doppler cell, so the
-	// cloud is rejected as a hot defender's is.
+	// Beaming with the sky behind him: the cloud shares his doppler cell all
+	// the same, so it seduces (#258). The sea is what hides him from a seeker
+	// still looking for him, not what lets the chaff work.
 	m, target = launch(true, 6000)
-	if m.Distract(target.Position, target) {
-		t.Fatalf("a beaming target's chaff seduced the seeker with the sky behind him")
+	if !m.Distract(target.Position, target) {
+		t.Fatalf("a beaming target's chaff failed to seduce the seeker with the sky behind him")
 	}
 
 	// In the notch, the sea behind him: seduced — the track becomes the
@@ -576,11 +576,12 @@ func TestChaff(t *testing.T) {
 
 // TestChaffDefeat (#29): flown end to end, the notch-and-chaff defence below
 // the round turns a killing shot into a miss. The same geometry without chaff
-// fuses, and so does the same defence flown level with the round, the sky
-// behind the defender.
+// fuses, and so does the same defence flown level with the round: the cloud
+// takes the seeker there too (#258), but with the sky behind the defender
+// nothing hides him when the hold lets go, and the seeker takes him back.
 func TestChaffDefeat(t *testing.T) {
 	_, sound := atmosphere(6000)
-	fly := func(dispensing bool, height float64) (bool, float64) {
+	fly := func(dispensing bool, height float64) (bool, float64, bool) {
 		// The defender starts HOT (so the seeker can build its track), then
 		// breaks into the beam and dispenses as the seeker goes terminal —
 		// the notch-and-chaff defence flown as briefed.
@@ -613,24 +614,24 @@ func TestChaffDefeat(t *testing.T) {
 				offered = m.Distract(target.Position, target)
 			}
 			if fired, _ := m.Fused(dt, target); fired {
-				return true, m.Least
+				return true, m.Least, offered
 			}
 		}
-		return false, m.Least
+		return false, m.Least, offered
 	}
-	fused, _ := fly(false, 2000)
+	fused, _, _ := fly(false, 2000)
 	if !fused {
 		t.Fatalf("the control shot (no chaff) never fused — the test geometry is broken")
 	}
-	fused, closest := fly(true, 2000)
-	if fused {
-		t.Fatalf("the chaff-in-the-notch shot still fused (closest %.0f m)", closest)
+	fused, closest, took := fly(true, 2000)
+	if fused || !took {
+		t.Fatalf("the chaff-in-the-notch shot fused %v, the cloud taken %v (closest %.0f m)", fused, took, closest)
 	}
 	if closest < 100 {
 		t.Fatalf("the deceived round still passed within %.0f m", closest)
 	}
-	if fused, closest := fly(true, 6000); !fused {
-		t.Fatalf("beam and chaff level with the round, the sky behind the defender, still defeated it (closest %.0f m)", closest)
+	if fused, closest, took := fly(true, 6000); !fused || !took {
+		t.Fatalf("beam and chaff level with the round, the sky behind the defender: fused %v, the cloud taken %v (closest %.0f m); want the cloud taken and the defender taken back", fused, took, closest)
 	}
 }
 

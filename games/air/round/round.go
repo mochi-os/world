@@ -34,12 +34,14 @@ const (
 	Warhead    = 22.0         // kg — blast-fragmentation class, consumed by battle
 )
 
-// Chaff (#29). A bloomed cloud stops within seconds, so a pulse-doppler seeker
-// rejects it on velocity unless the defender is beaming against the sea:
-// inside the clutter notch, jet, cloud and sea share a range-doppler cell and
-// the gate cannot discriminate.
+// Chaff (#29). A bloomed cloud stops within seconds and then rides the air, so
+// a pulse-doppler seeker rejects it on velocity unless the defender is beaming
+// it: a jet crossing the line of sight at the cloud's own speed along it shares
+// the cloud's range-doppler cell, and the gate cannot tell them apart, whether
+// the sea or the sky is behind him (#258). The sea behind him is what hides him
+// from a seeker still looking for him (Notched); the cloud needs only the beam.
 const (
-	Notch   = 60.0   // m/s — the defender's radial speed in the seeker's frame must sit inside this
+	Notch   = 60.0   // m/s — the defender's radial speed against the sea's (the notch) or the cloud's (chaff) must sit inside this
 	Hold    = 2.5    // s — how long the seeker stares at the cloud before the velocity gate shakes it off
 	Window  = 2.0    // s — a bloom older than this has dispersed below a useful cell (callers stop offering it)
 	Resolve = 2500.0 // m — inside this the seeker RESOLVES the jet from its cloud: the skin return dominates the cell and no bloom seduces, however perfect the beam. Chaff is a mid-game defence (the historical record shows no close-range chaff defeats of active seekers); the endgame belongs to the notch and geometry.
@@ -144,8 +146,10 @@ func (m *Model) carry(r flight.Rigid) {
 }
 
 // Distract offers the seeker a chaff bloom, taken only when the seeker is
-// looking, not already deceived, and the defender is in the notch. On seduction
-// the cloud becomes the track until the hold releases.
+// looking, not already deceived, and the defender is beaming the cloud: his
+// speed along the line of sight within Notch of the cloud's, with the sea or
+// the sky behind him (#258). On seduction the cloud becomes the track until the
+// hold releases.
 func (m *Model) Distract(bloom flight.Vec3, truth Target) bool {
 	if m.Phase != Active && m.Phase != Pitbull {
 		return false
@@ -158,19 +162,22 @@ func (m *Model) Distract(bloom flight.Vec3, truth Target) bool {
 	if reach < Resolve || reach > Activation {
 		return false // too close: the seeker resolves the jet from the cloud — burn-through, chaff's version
 	}
-	frame := m.Environment.Frame
-	out := m.lay(&truth) // the notch is read level under the round
-	notched := Notched(m.Position, truth.Position, truth.Velocity)
-	m.unlay(out, frame)
-	if !notched {
-		return false // out of the notch: the velocity gate rejects the cloud outright
+	drift := Cloud(bloom, m.Clock+m.Time, m.Environment)
+	if !Beaming(m.Position, truth.Position, truth.Velocity.Subtract(drift)) {
+		return false // not crossing the line at the cloud's speed: the velocity gate rejects the cloud outright
 	}
 	m.Phase = Active
 	m.held = Hold
 	m.Estimate = bloom
-	m.Drift = flight.Wind(bloom, m.Clock+m.Time, m.Environment).Subtract(m.Environment.Theatre().Up(bloom)) // the cloud hangs in the air, sinking, and goes where the wind takes it
+	m.Drift = drift
 	m.Stale = 0
 	return true
+}
+
+// Cloud is how a chaff cloud bloomed at `at` moves at time: it hangs in the
+// air, sinking, and goes where the wind takes it.
+func Cloud(at flight.Vec3, time float64, environment flight.Environment) flight.Vec3 {
+	return flight.Wind(at, time, environment).Subtract(environment.Theatre().Up(at))
 }
 
 // New launches a round from the shooter's position and velocity (launch
@@ -219,9 +226,14 @@ func Clutter(own flight.Vec3, target flight.Vec3) float64 {
 // the line of sight inside Notch. The pilot's radar has the same (radar.ts
 // notched).
 func Notched(own flight.Vec3, target flight.Vec3, velocity flight.Vec3) bool {
-	if Clutter(own, target) <= 0.5 {
-		return false
-	}
+	return Clutter(own, target) > 0.5 && Beaming(own, target, velocity)
+}
+
+// Beaming reports a target crossing the line of sight from a radar or seeker
+// at own: velocity, against whatever its return is to be told from (the sea's
+// stillness for the notch, a chaff cloud's drift for chaff), inside Notch
+// along the line. Any frame will do: it is one rigid motion away from another.
+func Beaming(own flight.Vec3, target flight.Vec3, velocity flight.Vec3) bool {
 	sight := target.Subtract(own)
 	reach := sight.Length()
 	return reach < 1 || math.Abs(velocity.Dot(sight.Scale(1/reach))) <= Notch

@@ -129,6 +129,35 @@ func TestChaffDrifts(t *testing.T) {
 	}
 }
 
+// TestChaffBeamsTheCloud (#258): chaff takes a jet beaming the cloud, which
+// rides the air, not one beaming the sea. In a wind blowing down the line of
+// sight, a jet square to the line over the ground moves along it against the
+// cloud and is rejected; the same jet carried with the air, square to the line
+// through it, seduces.
+func TestChaffBeamsTheCloud(t *testing.T) {
+	_, sound := atmosphere(6000)
+	storm := flight.Environment{Frame: scene, Chart: scene, Seed: 1, Wind: flight.Vec3{X: 40}}
+	at := flight.Vec3{X: 14000, Y: 6000}
+	bloom := at.Add(flight.Vec3{X: -20})
+	drift := Cloud(bloom, 30, storm)
+	if drift.X < 1.5*Notch {
+		t.Fatalf("the cloud drifts %v down the line: too slow for the test to tell the sea from the cloud", drift)
+	}
+	offer := func(velocity flight.Vec3) bool {
+		truth := Target{Position: at, Velocity: velocity}
+		m := New(flight.Vec3{Y: 6000}, flight.Vec3{X: 0.9 * sound}, &Target{Position: truth.Position, Velocity: truth.Velocity}, storm, 30)
+		m.Phase = Pitbull
+		return m.Distract(bloom, truth)
+	}
+	beam := flight.Vec3{Z: 0.9 * sound}
+	if offer(beam) {
+		t.Error("a jet square to the line over the ground, the cloud blowing down it, seduced the seeker")
+	}
+	if !offer(beam.Add(drift)) {
+		t.Error("a jet square to the line through the air, carried with the cloud, did not seduce the seeker")
+	}
+}
+
 // TestMachThroughTheAir: the round's Mach is its speed through the air.
 func TestMachThroughTheAir(t *testing.T) {
 	_, sound := atmosphere(6000)

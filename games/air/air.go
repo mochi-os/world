@@ -2390,8 +2390,9 @@ func (i *instance) fly_radar(m *missile, dt float64, tick uint64) bool {
 		}
 	}
 	// A fresh chaff bloom from the target is offered to the seeker (#29):
-	// the round package's doppler gate decides — in the notch it seduces,
-	// out of it the velocity gate rejects it, exactly as briefed.
+	// the round package's doppler gate decides — a jet beaming the cloud
+	// seduces it, with the sea or the sky behind him (#258), and any other
+	// the velocity gate rejects.
 	if truth != nil && target.clouded < round.Window {
 		bloom := target.cloud.Add(flight.Wind(target.cloud, target.model.State.Time, i.environment).Scale(math.Max(target.clouded-dt, 0))) // the cloud hangs in the air, so the wind has carried it since it bloomed, up to the round's epoch
 		if m.radar.Distract(bloom, *truth) {

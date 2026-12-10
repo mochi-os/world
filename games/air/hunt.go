@@ -603,18 +603,11 @@ func (i *instance) hunt(slot int, a *craft, tick uint64) {
 		}
 		if !overlay && b.skill.library >= 3 {
 			// Spiked on the approach: fly the offset, deny him the clean
-			// geometry. Its own jammer radiating is as good a cue as the STT
-			// it hears: the set transmits only while a threat paints the jet,
-			// and the lock it starves drops off the warning receiver, so a bot
-			// that read only the STT stopped cranking the moment its jamming
-			// worked, flew straight in and lost (#246).
-			overlay = a.loud
+			// geometry.
 			for other, c := range i.aircraft {
-				if overlay {
-					break
-				}
 				if other != slot && c.alive && hostile(a, c) && c.emitter == 2 && c.lock == slot {
 					overlay = true
+					break
 				}
 			}
 		}
@@ -783,81 +776,41 @@ func (i *instance) defend(slot int, a *craft, tick uint64) bool {
 	b.throttle, b.reheat = 1, 0
 	b.mode = "notch"
 	// A bloom is worth dispensing only outside the seeker's Resolve range, while
-	// the jet is in the seeker's notch - judged level under the round, as the
-	// seeker judges it, not level under this jet: 20 km off the two frames' ups
-	// are 3 milliradians apart, a third of the clutter's edge - and never into the five cartridges each
-	// other inbound round will want. The 1.4 s cadence is measured: waiting for
-	// the seeker's Hold to expire leaves half-second gaps with no fresh cloud.
-	if a.clouded > 1.4 && span > round.Resolve && round.Masked(i.environment, threat.position, a.model.State.Position, a.model.State.Velocity) && a.chaff > 5*(inbound-1) {
+	// the jet crosses the round's line of sight at the speed of the cloud it
+	// would leave, with the sea or the sky behind it (#258), and never into the
+	// five cartridges each other inbound round will want. The 1.4 s cadence is
+	// measured: waiting for the seeker's Hold to expire leaves half-second gaps
+	// with no fresh cloud.
+	cloud := round.Cloud(a.model.State.Position, a.model.State.Time, a.model.Environment)
+	if a.clouded > 1.4 && span > round.Resolve && round.Beaming(threat.position, a.model.State.Position, a.model.State.Velocity.Subtract(cloud)) && a.chaff > 5*(inbound-1) {
 		b.bloom = true
 	}
 	return true
 }
 
-// jam is a bot's ECM knob (#246), set every tick: XMIT in a match with radar
-// rounds, REC once a launch at the jet has been called. At XMIT the set
-// radiates only while a threat paints the jet and for jam_hold after
-// (radiating), so the standing choice costs nothing until a radar locks it,
-// and then starves that lock from outside burnthrough. A round in the air at a
-// radiating jet homes on the jam (round.go), past the beam and the chaff, so a
-// pilot who hears a launch called - the shooter's STT guiding a round at him
-// (#241), or a round's own seeker on him - goes to REC after the tier's
-// reaction delay, and stays there while any radar round still closes on him.
-// The novice forgets: it leaves the set at XMIT through every launch, and the
-// rounds fired at it home on its jamming.
+// jam is a bot's ECM knob (#246), set every tick. At XMIT the set radiates
+// only while a threat paints the jet - a hostile STT or a round's own seeker
+// on it - and for jam_hold after (radiating), and from outside burnthrough it
+// starves that lock, as the Hornet's deception jammer breaks a tracking
+// radar's lock. A search or a TWS scan does not set it off and keeps his
+// range, so the jammer denies only the lock, and a round in the air at a
+// radiating jet homes on the jam (round.go), past the beam and the chaff.
 //
-// Measured at superhuman v expert from a BVR start (2026-12-07, world 9fd1d3e,
-// only the superhuman's switch varied): never jamming 51-41 over 96 seeds;
-// XMIT until a seeker came up 6-83 (11-35 in 2026-10), home-on-jam beating the
-// beam and the chaff; XMIT unless a round was in the air 24-56. That loss was
-// the crank, not the jamming: the bot cranked only on a hostile STT it could
-// see, its jamming starved that STT away, and it flew straight into the
-// expert's envelope, cranking 32 s before its first shot against 123 s, so the
-// crank now keys on its own jammer radiating too (hunt). With that cue the
-// same policy went 26-13 over 48 seeds against 25-20 never jamming: the
-// expert's launches fell from 103 to 73 and its deaths rose from 28 to 35.
-// The expert closing inside burnthrough to shoot through the jamming was
-// looked for and not found: 2 of 119 launches inside 4.9 nm.
+// By tier (#256): the novice never jams, so a new pilot learns BVR against
+// locks that hold; the intermediate leaves the set at XMIT through every
+// launch, so the rounds fired at it home on its jamming; the expert and the
+// superhuman leave it in standby, since a pilot who shoots from TWS, or on the
+// starved lock's memory, loses nothing to it and his round gains the jammer's
+// exact position.
 //
-// What punishes the careless novice is the home-on-jam shot on a starved lock,
-// which every shooter takes, and a round that hands over to its own seeker
-// inside terminal range (round.go): flown on the angle alone, the rounds
-// passed it at 22-58 m and it beat the stand-in pilot 63-7. With both, over
-// 72 fights a tier (2026-12-08), the stand-in beat the novice 45-11 (43-14
-// before any bot jammed), lost to the intermediate 18-49 (25-38), the expert
-// 12-60 (7-61) and the superhuman 13-58 (10-60); bot against bot the
-// superhuman beat the novice 4-1 with a trade, and the expert 28-17 over 48
-// seeds (25-20).
-func (i *instance) jam(slot int, a *craft, tick uint64) bool {
-	b := a.brain
-	if i.weapons != "open" {
-		return false // no radar round to deny a lock to, and none to draw
-	}
-	position, velocity := a.model.State.Position, a.model.State.Velocity
-	called, closing := false, false
-	for _, m := range i.flying {
-		if m.target != slot || m.radar == nil {
-			continue
-		}
-		line, _ := i.bearing(m.position, position)
-		if m.velocity.Subtract(velocity).Dot(line) <= 0 {
-			continue // gone by: it flies on until its battery dies, but not at him
-		}
-		closing = true
-		if m.radar.Phase == round.Active || m.radar.Phase == round.Pitbull {
-			called = true // its seeker on him, as the warning receiver hears it; a Loose round's has nothing (#221)
-		} else if c := i.aircraft[m.shooter]; c != nil && c.alive && c.emitter == 2 && c.lock == slot {
-			called = true // its shooter's STT guiding it at him
-		}
-	}
-	switch {
-	case !closing:
-		b.called = 0
-	case called && b.called == 0:
-		b.called = tick + 1
-	}
-	if b.skill.library <= 1 {
-		return true // the novice forgets the set is armed
-	}
-	return b.called == 0 || float64(tick+1-b.called)/60 < b.skill.react
+// Measured over 72 fights a tier against the stand-in pilot (2026-12-09,
+// world 23c8da8 with #256-#258), the stand-in's wins against the expert and
+// the superhuman: never jamming 12 and 10; XMIT until a launch was called, then
+// REC after the tier's reaction and hand, 27 and 21; XMIT only while every
+// radar locked on it stood beyond its own maximum range 19 and 17, beyond 1.25
+// times it 18 and 14. Every rule that radiated lost fights to rounds homing on
+// it: an expert that jammed until the call flew 8-40 s of each fight radiating
+// with a home-on-jam round in the air at it.
+func (i *instance) jam(a *craft) bool {
+	return i.weapons == "open" && a.brain.skill.library == 2 // the intermediate's set at XMIT; a heater or gun match has no radar round to deny a lock to
 }

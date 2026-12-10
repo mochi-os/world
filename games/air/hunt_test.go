@@ -475,17 +475,17 @@ func TestHuntSeam(t *testing.T) {
 	}
 }
 
-// TestBotJams (#246): every tier sets its jammer to XMIT in a match with radar
-// rounds, so a hostile STT makes it radiate; once a launch at it is called -
-// the shooter's STT guiding a round at it, or a round's seeker on it - each
-// tier but the novice goes to REC after its own reaction delay, and back to
-// XMIT once no round still closes on it. The novice forgets, and radiates
-// through the launch. Driven through single player's bandit, the real path
-// from the mirror's lock and the menace words to the knob and the emission.
+// TestBotJams (#246, #256): only the intermediate sets its jammer to XMIT, in
+// a match with radar rounds, so a hostile STT makes it radiate; it forgets the
+// set is armed and radiates through every launch at it. The novice, the
+// expert and the superhuman leave the set in standby whatever paints them or
+// flies at them. Driven through single player's bandit, the real path from the
+// mirror's lock and the menace words to the knob and the emission.
 func TestBotJams(t *testing.T) {
 	type outcome struct {
 		armed, loud bool // on the first tick
 		rec         int  // the tick the knob went to REC, -1 never
+		radiated    bool // on any tick
 	}
 	fly := func(level, weapons string, locked bool, rounds func(tick int) []float64) outcome {
 		b := NewBandit(level, 1, "", false, true, weapons, 0, false)
@@ -506,72 +506,38 @@ func TestBotJams(t *testing.T) {
 			if !b.craft.latest.Jammer && got.rec < 0 {
 				got.rec = tick
 			}
+			got.radiated = got.radiated || b.Loud()
 		}
 		return got
 	}
 	none := func(int) []float64 { return nil }
-	// A round 12 km off the bandit's nose flying at it at 900 m/s; one gone by
-	// flies away from it.
+	// A round 12 km off the bandit's nose flying at it at 900 m/s.
 	at := func(phase int) func(int) []float64 {
 		return func(int) []float64 {
 			return menace(flight.Vec3{X: 8000, Y: 8000}, flight.Vec3{X: 900}, 0, float64(phase))
 		}
 	}
-	by := func(int) []float64 {
-		return menace(flight.Vec3{X: 8000, Y: 8000}, flight.Vec3{X: -900}, 0, float64(round.Active))
-	}
-	delay := map[string]int{"intermediate": 60, "expert": 24, "superhuman": 0} // the tiers' react, s, at 60 ticks a second
-	for _, level := range []string{"novice", "intermediate", "expert", "superhuman"} {
-		if got := fly(level, "open", true, none); !got.armed || !got.loud || got.rec >= 0 {
-			t.Errorf("%s under a hostile STT, nothing in the air: armed %v, radiating %v, REC at tick %d; want XMIT, radiating, never REC", level, got.armed, got.loud, got.rec)
-		}
-		if got := fly(level, "open", false, none); !got.armed || got.loud {
-			t.Errorf("%s with nothing painting it: armed %v, radiating %v; want XMIT and silent", level, got.armed, got.loud)
-		}
-		if got := fly(level, "fox2", true, none); got.armed {
-			t.Errorf("%s in a heater match armed its jammer: no radar round to deny a lock to", level)
-		}
-		if got := fly(level, "open", true, by); got.rec >= 0 {
-			t.Errorf("%s went to REC for a round that has gone by", level)
-		}
-		if got := fly(level, "open", false, at(round.Midcourse)); got.rec >= 0 {
-			t.Errorf("%s went to REC for a round in midcourse that nobody guides: no warning called it", level)
-		}
-		if got := fly(level, "open", false, at(round.Loose)); got.rec >= 0 {
-			t.Errorf("%s went to REC for a Loose round: its seeker holds nothing, and no warning called it (#221)", level)
-		}
-		for name, rounds := range map[string]func(int) []float64{"a seeker on it": at(round.Pitbull), "a guided round": at(round.Midcourse)} {
-			got := fly(level, "open", name == "a guided round", rounds)
-			want, ok := delay[level]
-			switch {
-			case !ok && got.rec >= 0:
-				t.Errorf("the novice went to REC at tick %d under %s: it forgets the set is armed", got.rec, name)
-			case ok && got.rec != want:
-				t.Errorf("%s went to REC at tick %d under %s, want %d (its reaction delay)", level, got.rec, name, want)
+	threats := map[string]func(int) []float64{"nothing in the air": none, "a seeker on it": at(round.Pitbull), "a guided round": at(round.Midcourse)}
+	for _, level := range []string{"novice", "expert", "superhuman"} {
+		for name, rounds := range threats {
+			if got := fly(level, "open", true, rounds); got.armed || got.radiated {
+				t.Errorf("the %s under a hostile STT, %s: armed %v, radiated %v; it never jams", level, name, got.armed, got.radiated)
 			}
 		}
 	}
-	// Back to XMIT once nothing closes on it.
-	b := NewBandit("superhuman", 1, "", false, true, "open", 0, false)
-	b.Spawn(flight.Vec3{X: 20000, Y: 8000}, flight.Vec3{X: -240})
-	b.craft.amraams = 0
-	player := flight.New(b.craft.model.Airframe, b.arena.environment, flight.World{Sea: sea})
-	player.State = flight.Level(player, flight.Vec3{Y: 8000}, flight.Vec3{X: 1}, 260, fuel)
-	words := make([]float64, flight.Size)
-	player.State.Encode(words)
-	for tick := 0; tick < 10; tick++ {
-		b.Mirror(words, false, true, true)
-		b.Menace(at(round.Pitbull)(tick))
-		b.Step()
+	if got := fly("intermediate", "open", true, none); !got.armed || !got.loud || got.rec >= 0 {
+		t.Errorf("the intermediate under a hostile STT, nothing in the air: armed %v, radiating %v, REC at tick %d; want XMIT, radiating, never REC", got.armed, got.loud, got.rec)
 	}
-	if b.craft.latest.Jammer {
-		t.Fatal("the superhuman stayed at XMIT under a seeker")
+	if got := fly("intermediate", "open", false, none); !got.armed || got.loud {
+		t.Errorf("the intermediate with nothing painting it: armed %v, radiating %v; want XMIT and silent", got.armed, got.loud)
 	}
-	b.Mirror(words, false, true, true)
-	b.Menace(nil)
-	b.Step()
-	if !b.craft.latest.Jammer || !b.Loud() {
-		t.Errorf("the round gone, the superhuman under a hostile STT: armed %v, radiating %v; want XMIT again", b.craft.latest.Jammer, b.Loud())
+	if got := fly("intermediate", "fox2", true, none); got.armed {
+		t.Error("the intermediate armed its jammer in a heater match: no radar round to deny a lock to")
+	}
+	for name, rounds := range map[string]func(int) []float64{"a seeker on it": at(round.Pitbull), "a guided round": at(round.Midcourse)} {
+		if got := fly("intermediate", "open", name == "a guided round", rounds); got.rec >= 0 || !got.radiated {
+			t.Errorf("the intermediate under %s: REC at tick %d, radiated %v; it forgets the set is armed and radiates through the launch", name, got.rec, got.radiated)
+		}
 	}
 }
 
@@ -638,37 +604,6 @@ func TestRadiatePaints(t *testing.T) {
 	a.arm(i.dispenser())
 	if a.loud || a.painted != 0 {
 		t.Errorf("a fresh life starts radiating %v, painted at %d: want silent and never painted", a.loud, a.painted)
-	}
-}
-
-// TestCrankOnTheJammer (#246): the expert and the superhuman crank on the
-// approach while spiked, and their own jammer radiating is a spike too: the
-// lock it starves drops off the warning receiver, and a bot that cranked only
-// on the STT it heard flew straight into the shooter's envelope.
-func TestCrankOnTheJammer(t *testing.T) {
-	cranked := func(loud bool) bool {
-		i, c, a, self := radar_pair(t) // the machine hunts the novice
-		slot := -1
-		for _, s := range i.slots() {
-			if i.aircraft[s] == c {
-				slot = s
-			}
-		}
-		b := a.brain
-		a.model.State.Position, a.model.State.Velocity, a.model.State.Attitude = flight.Vec3{Y: 3000}, flight.Vec3{X: 250}, flight.Quat{W: 1}
-		a.emitter, a.lock = 1, -1
-		park(c, flight.Vec3{X: 30000, Y: 300}, flight.Vec3{Z: 250}) // on the beam against the sea: in the notch, no lock, no shot
-		b.target = slot
-		b.known[slot] = &track{when: 0, position: flight.Vec3{X: 30000, Y: 3000}}
-		a.loud = loud
-		i.hunt(self, a, 120)
-		return b.cranked == 120
-	}
-	if !cranked(true) {
-		t.Error("no crank with its own jammer radiating on the approach: its jamming starved the spike it cranks on")
-	}
-	if cranked(false) {
-		t.Error("cranked with nothing painting it and no round of its own in the air")
 	}
 }
 
@@ -1107,12 +1042,13 @@ func TestRadarCounterfire(t *testing.T) {
 	}
 }
 
-// TestDefendChaff: a bot beaming an inbound radar round blooms its chaff only
-// where the round's seeker has it in the notch - below the round, the sea
-// behind it. Level with the round the sky is behind it, nothing shares its
-// doppler, and a bloom would be wasted.
+// TestDefendChaff: a bot beaming an inbound radar round blooms its chaff where
+// the round's seeker will take it: crossing the line of sight, with the sea or
+// the sky behind it (#258). Flying at the round it keeps the chaff, which the
+// velocity gate would reject, and in a wind down the line it beams the cloud,
+// which rides the air, not the sea.
 func TestDefendChaff(t *testing.T) {
-	bloom := func(height float64) (bool, string) {
+	bloom := func(height float64, velocity flight.Vec3, wind flight.Vec3, carried bool) (bool, string) {
 		i, c, a, self := radar_pair(t) // the machine defends; the novice is far off
 		slot := -1
 		for _, s := range i.slots() {
@@ -1121,7 +1057,11 @@ func TestDefendChaff(t *testing.T) {
 			}
 		}
 		park(c, flight.Vec3{X: 60000, Y: 3000}, flight.Vec3{X: 250})
-		a.model.State.Position, a.model.State.Velocity, a.model.State.Attitude = flight.Vec3{Y: height}, flight.Vec3{Z: 250}, flight.Quat{W: 1}
+		a.model.Environment.Wind = wind
+		a.model.State.Position, a.model.State.Velocity, a.model.State.Attitude = flight.Vec3{Y: height}, velocity, flight.Quat{W: 1}
+		if carried {
+			a.model.State.Velocity = velocity.Add(round.Cloud(a.model.State.Position, a.model.State.Time, a.model.Environment))
+		}
 		a.clouded, a.chaff = 10, 20
 		a.brain.alerted = 1
 		inbound := round.New(flight.Vec3{X: -8000, Y: 3000}, flight.Vec3{X: 900}, nil, flight.Environment{Frame: scene, Chart: scene}, 0) // an active round closing on the beam
@@ -1130,11 +1070,21 @@ func TestDefendChaff(t *testing.T) {
 		i.defend(self, a, 600)
 		return a.brain.bloom, a.brain.mode
 	}
-	if dispensed, mode := bloom(300); !dispensed || mode != "notch" {
+	beam, still, storm := flight.Vec3{Z: 250}, flight.Vec3{}, flight.Vec3{X: 40}
+	if dispensed, mode := bloom(300, beam, still, false); !dispensed || mode != "notch" {
 		t.Errorf("beaming below the round, the sea behind it: bloom %v in %q, want a bloom on the beam", dispensed, mode)
 	}
-	if dispensed, mode := bloom(3000); dispensed || mode != "notch" {
-		t.Errorf("beaming level with the round, the sky behind it: bloom %v in %q, want the beam flown and the chaff kept", dispensed, mode)
+	if dispensed, mode := bloom(3000, beam, still, false); !dispensed || mode != "notch" {
+		t.Errorf("beaming level with the round, the sky behind it: bloom %v in %q, want a bloom on the beam", dispensed, mode)
+	}
+	if dispensed, mode := bloom(3000, flight.Vec3{X: -250}, still, false); dispensed || mode != "notch" {
+		t.Errorf("flying at the round, about to turn onto the beam: bloom %v in %q, want the beam flown and the chaff kept", dispensed, mode)
+	}
+	if dispensed, _ := bloom(3000, beam, storm, false); dispensed {
+		t.Error("square to the line over the ground, the wind blowing the cloud down it: bloomed chaff the seeker would reject")
+	}
+	if dispensed, _ := bloom(3000, beam, storm, true); !dispensed {
+		t.Error("square to the line through the air, carried with the cloud: kept the chaff the seeker would take")
 	}
 }
 
@@ -1221,48 +1171,6 @@ func TestDefendFlinch(t *testing.T) {
 	}
 	if !i.defend(other, machine, 600+2*flinch) {
 		t.Error("a lapsed drag above the novice gave up while the round still closed: only the novice flinches")
-	}
-}
-
-// TestDefendChaffFrame: the bot dispenses chaff when the seeker will take it, and the
-// seeker judges the notch level under the round. 20 km off, the up under the
-// round leans 3 milliradians from the up under the jet, and the clutter's edge
-// is 10 milliradians wide, so over a band of heights the jet's own frame reads
-// it against the sky while the seeker has it against the sea.
-func TestDefendChaffFrame(t *testing.T) {
-	round_at := flight.Vec3{X: -20000, Y: 7000}
-	beam := flight.Vec3{Z: 250} // across the line: no radial speed
-	cover := flight.Environment{Frame: scene, Chart: scene}
-	height := 0.0 // the lowest height at which the seeker level under the round has the jet in the notch and the jet's own frame does not
-	for h := 5000.0; h < 7000; h++ {
-		if round.Masked(cover, round_at, flight.Vec3{Y: h}, beam) && !round.Notched(round_at, flight.Vec3{Y: h}, beam) {
-			height = h
-			break
-		}
-	}
-	if height == 0 {
-		t.Fatal("no height where the frames disagree: the scenario no longer tests the frame")
-	}
-	i, c, a, self := radar_pair(t) // the machine defends; the novice shoots
-	slot := -1
-	for _, s := range i.slots() {
-		if i.aircraft[s] == c {
-			slot = s
-		}
-	}
-	park(c, flight.Vec3{X: -60000, Y: 7000}, flight.Vec3{X: 250})
-	a.model.State.Position, a.model.State.Velocity, a.model.State.Attitude = flight.Vec3{Y: height}, beam, flight.Quat{W: 1}
-	a.brain.alerted, a.clouded, a.chaff, a.brain.bloom = 1, 10, 30, false
-	number := uint64(1)
-	for chance(i.environment.Seed, self, number, 1) < 0.5 { // an engagement that holds the beam, not the drag
-		number++
-	}
-	inbound := round.New(round_at, flight.Vec3{X: 900}, nil, cover, 0)
-	inbound.Phase = round.Active
-	i.flying = append(i.flying, &missile{radar: inbound, shooter: slot, target: self, position: round_at, velocity: flight.Vec3{X: 900}, life: 60, number: number})
-	i.defend(self, a, 600)
-	if !a.brain.bloom {
-		t.Errorf("holding the chaff at %.0f m, where the seeker level under the round has the jet in the notch and takes the cloud", height)
 	}
 }
 
