@@ -100,6 +100,40 @@ func TestRebaseCarriesMemories(t *testing.T) {
 	near("the traced path", b.journal.path[0], r.Point(p(24)))
 }
 
+// TestEchoFollowsTheFrame: a radar's last fed echo is a point and a velocity
+// in the frame it was taken in, which a lock on memory hands its round. A
+// bot's is taken in the frame it thinks in and goes with it when that frame is
+// laid again under it, and a human's, and the looks his search keeps, go with
+// the session's when single player's arena follows the client's frame.
+func TestEchoFollowsTheFrame(t *testing.T) {
+	i, a, c, slot := radar_pair(t)
+	home := i.environment.Theatre()
+	near := func(name string, got, want flight.Vec3) {
+		if got.Subtract(want).Length() > 1e-6 {
+			t.Errorf("%s at %v, want %v", name, got, want)
+		}
+	}
+	p, v := flight.Vec3{X: 20000, Y: 3000, Z: 400}, flight.Vec3{X: -250, Z: 30}
+	old := flight.Tangent(0.6, -2.9) // a frame far from the bot: the next turn lays one under it
+	a.brain.frame = old
+	a.fix = echo{prey: c, deaths: c.deaths, position: p, velocity: v}
+	i.visit(a, home, func() {})
+	r := flight.Between(old, a.brain.frame)
+	near("the bot's echo", a.fix.position, r.Point(p))
+	near("the bot's echo's velocity", a.fix.velocity, r.Vector(v))
+	i.carry(home)
+
+	a.bot, a.brain = false, nil
+	a.fix = echo{prey: c, deaths: c.deaths, position: p, velocity: v}
+	a.looks = map[int]echo{slot: {prey: c, deaths: c.deaths, position: p, velocity: v}}
+	moved := flight.Tangent(0.4, -3.1)
+	i.reframe(moved)
+	r = flight.Between(home, moved)
+	near("a human's echo", a.fix.position, r.Point(p))
+	near("a human's look", a.looks[slot].position, r.Point(p))
+	near("a human's look's velocity", a.looks[slot].velocity, r.Vector(v))
+}
+
 // recall carries a brain's memory into the session's frame, where a test
 // writes into it and reads it. The brain carries it back into the frame it
 // thinks in when it next thinks, as it does a memory from before it ever

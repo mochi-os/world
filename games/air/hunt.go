@@ -252,6 +252,15 @@ func (e echo) within(prey *craft, time float64, limit uint64) (round.Target, boo
 	return e.at(time), true
 }
 
+// carry moves the echo through a motion of the frame it was taken in: a
+// bot's radar looks in the frame the bot thinks in, which is laid again as it
+// flies on.
+func (e *echo) carry(r flight.Rigid) {
+	if e.prey != nil {
+		e.position, e.velocity = r.Point(e.position), r.Vector(e.velocity)
+	}
+}
+
 // at is where the echo puts its jet at time, carried on by the velocity it
 // had then: what a lock on memory hands a round, never the jet itself.
 func (e echo) at(time float64) round.Target {
@@ -300,7 +309,8 @@ func (i *instance) searched(a *craft, target int, tick uint64) (round.Target, bo
 const radar_gimbal = 1.222
 
 // locks holds every human's reported STT to what the radar the client flies
-// can hold - inside its gimbal, inside its range, and out of the notch and a
+// can hold - inside its gimbal in azimuth and in elevation off the jet's own
+// nose, inside its range, and out of the notch and a
 // jammer's starvation past the memory - by the physics the bots' locks are
 // held to. The lock was whatever the client said, so a modified client locked
 // and fired on a jet behind it, far outside its scan or beaming in the notch,
@@ -324,7 +334,7 @@ func (i *instance) locks(tick uint64) {
 		}
 		if a.emitter == 2 && a.lock >= 0 {
 			prey := i.aircraft[a.lock]
-			if !a.alive || a.model == nil || prey == nil || !prey.alive || prey.model == nil || !i.gimballed(a, prey) || !i.tracked(a, prey, true, tick, &a.starved) {
+			if !a.alive || a.model == nil || prey == nil || !prey.alive || prey.model == nil || !i.gimballed(a, prey) || i.tilted(a, prey) || !i.tracked(a, prey, true, tick, &a.starved) {
 				a.due, a.broken = a.lock+1, a.reported
 				a.emitter, a.lock, a.starved = 1, -1, 0
 			} else if a.due == a.lock+1 {
@@ -355,6 +365,16 @@ func (i *instance) sweep(a *craft) {
 			a.looks[target] = echo{prey: prey, deaths: prey.deaths, position: prey.model.State.Position, velocity: prey.model.State.Velocity, time: prey.model.State.Time}
 		}
 	}
+}
+
+// tilted reports whether the prey lies past the antenna's elevation gimbal,
+// radar_tilt above or below the pilot's own nose: a lock's antenna points from
+// the airframe, so a jet overhead holds while the nose is on him, and one
+// straight above a level jet, or behind a jet pitched away, does not.
+func (i *instance) tilted(a, prey *craft) bool {
+	line, _ := i.bearing(a.model.State.Position, prey.model.State.Position)
+	body := a.model.State.Attitude.Unrotate(line)
+	return math.Abs(math.Atan2(body.Y, body.X)) > radar_tilt
 }
 
 // gimballed reports whether the prey sits inside the pilot's radar gimbal: its

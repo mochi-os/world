@@ -102,7 +102,9 @@ func (i *instance) visit(a *craft, home flight.Frame, turn func()) {
 			was = home
 		}
 		if !was.Same(frame) {
-			b.rebase(flight.Between(was, frame))
+			r := flight.Between(was, frame)
+			b.rebase(r)
+			a.fix.carry(r) // its radar's last echo, taken in the frame it thought in
 		}
 		b.frame = frame
 	}
@@ -143,8 +145,9 @@ func (i *instance) carry(frame flight.Frame) {
 
 // reframe moves the whole session into another frame for good: every model,
 // missile, round, wreck and bloom, the environment, and the memory of every
-// brain that thought in the old frame. Single player's arena follows the
-// client's frame with it; the server's stays Earth-centred.
+// brain that thought in the old frame and every radar echo taken in it.
+// Single player's arena follows the client's frame with it; the server's
+// stays Earth-centred.
 func (i *instance) reframe(frame flight.Frame) {
 	was := i.environment.Theatre()
 	r := flight.Between(was, frame)
@@ -166,7 +169,14 @@ func (i *instance) reframe(frame flight.Frame) {
 	for _, a := range i.aircraft {
 		if b := a.brain; b != nil && (!b.frame.Set() || b.frame.Same(was)) {
 			b.rebase(r)
+			a.fix.carry(r)
 			b.frame = frame
+		} else if b == nil {
+			a.fix.carry(r) // a human's radar keeps its echo and its looks in the session's frame
+			for slot, look := range a.looks {
+				look.carry(r)
+				a.looks[slot] = look
+			}
 		}
 	}
 }

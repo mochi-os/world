@@ -1527,6 +1527,31 @@ func TestHumanLockIsHeld(t *testing.T) {
 	if held(flight.Vec3{X: 200000, Y: 3000}, flight.Vec3{Z: 250}, 1) {
 		t.Error("a lock 200 km away, past any range the radar holds, was kept")
 	}
+	// The antenna's elevation gimbal, off the jet's own nose: a jet 75
+	// degrees above a level one is past it, one 45 degrees above is not, and
+	// one 75 degrees above holds while the nose is pitched up 70 degrees at
+	// him, and not while it is pitched 70 degrees down, away from him.
+	above := func(degrees float64) flight.Vec3 {
+		return flight.Vec3{X: 5000, Y: 3000 + 5000*math.Tan(degrees*math.Pi/180)}
+	}
+	if held(above(75), flight.Vec3{X: -250}, 1) {
+		t.Error("a lock 75 degrees above a level jet, past the antenna's 60 degree gimbal, was kept")
+	}
+	if !held(above(45), flight.Vec3{X: -250}, 1) {
+		t.Error("a lock 45 degrees above a level jet, inside the antenna's gimbal, was dropped")
+	}
+	a.model.State.Attitude = flight.Axis(flight.Vec3{Z: 1}, 70*math.Pi/180)
+	if up := a.model.State.Attitude.Rotate(flight.Vec3{X: 1}).Y; up < 0.9 {
+		t.Fatalf("the pitched jet's nose points %.2f up, want 70 degrees up", up)
+	}
+	if !held(above(75), flight.Vec3{X: -250}, 1) {
+		t.Error("a lock 75 degrees up with the nose pitched up 70 degrees at him was dropped")
+	}
+	a.model.State.Attitude = flight.Axis(flight.Vec3{Z: 1}, -70*math.Pi/180)
+	if held(above(75), flight.Vec3{X: -250}, 1) {
+		t.Error("a lock 75 degrees up with the nose pitched 70 degrees down, away from him, was kept")
+	}
+	a.model.State.Attitude = flight.Quat{W: 1}
 	if !held(flight.Vec3{X: 20000, Y: 300}, flight.Vec3{Z: 250}, radar_memory) {
 		t.Error("a lock in the notch dropped inside the radar's memory")
 	}
