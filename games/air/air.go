@@ -457,22 +457,23 @@ type craft struct {
 	team       string      // "red"/"blue" in the teams mode, "" otherwise
 	kills      int
 	deaths     int
-	emitter    int         // radar emitter state (#30): 0 silent, 1 search, 2 STT — client-reported, relayed in every pose record
-	lock       int         // the STT'd slot when emitter is 2, -1 otherwise
-	guiding    bool        // that STT is guiding a radar round of its own in flight at the jet it holds (#241), set each snapshot by guidance: the pose flags' high bit, which the victim's RWR flashes for
-	starved    uint64      // a human's STT: the tick the notch or a jammer began starving it, 0 while it is fed (locks)
-	fix        echo        // the radar's last fed look at a jet (tracked): what a lock on memory hands a round
-	discharged bool        // the fire extinguisher bottle is spent this life (NATOPS 2.14.2): there is one
-	status     status      // what this craft's side needs of its IFF and Link 16, as it last reported
-	reporting  bool        // it has reported one: an older client never does
-	told       status      // the status the session last sent out for it: none yet has no antenna, which no status has
-	relayed    uint64      // the tick after a change of its status last went out, 0 never (statuses)
-	due        int         // the slot after the target whose broken lock is yet to be told, 0 none (locks)
-	unlocked   uint64      // the tick after its last "unlock" went out, 0 never
-	reported   uint64      // the sequence of the last radar report applied (Radar)
-	broken     uint64      // the sequence of the report whose lock the unlock due was broken under
-	sight      flight.Vec3 // the 9M seeker's line, world frame, as the client last reported it (#103, #143)
-	slaved     bool        // it reported one: acquire searches along sight, not the nose cone
+	emitter    int          // radar emitter state (#30): 0 silent, 1 search, 2 STT — client-reported, relayed in every pose record
+	lock       int          // the STT'd slot when emitter is 2, -1 otherwise
+	guiding    bool         // that STT is guiding a radar round of its own in flight at the jet it holds (#241), set each snapshot by guidance: the pose flags' high bit, which the victim's RWR flashes for
+	starved    uint64       // a human's STT: the tick the notch or a jammer began starving it, 0 while it is fed (locks)
+	fix        echo         // the radar's last fed look at a jet (tracked): what a lock on memory hands a round
+	looks      map[int]echo // a human's search: its last look at each jet his client reports as a track, where the server says it paints him (sweep), which a TWS shot on a coasting trackfile is taken on
+	discharged bool         // the fire extinguisher bottle is spent this life (NATOPS 2.14.2): there is one
+	status     status       // what this craft's side needs of its IFF and Link 16, as it last reported
+	reporting  bool         // it has reported one: an older client never does
+	told       status       // the status the session last sent out for it: none yet has no antenna, which no status has
+	relayed    uint64       // the tick after a change of its status last went out, 0 never (statuses)
+	due        int          // the slot after the target whose broken lock is yet to be told, 0 none (locks)
+	unlocked   uint64       // the tick after its last "unlock" went out, 0 never
+	reported   uint64       // the sequence of the last radar report applied (Radar)
+	broken     uint64       // the sequence of the report whose lock the unlock due was broken under
+	sight      flight.Vec3  // the 9M seeker's line, world frame, as the client last reported it (#103, #143)
+	slaved     bool         // it reported one: acquire searches along sight, not the nose cone
 }
 
 // hostile reports whether two craft may engage each other: everyone in the
@@ -569,6 +570,7 @@ func (a *craft) arm(flares, chaff int) {
 	a.spent = 0                  // a fresh life, a fresh expenditure record
 	a.painted, a.loud = 0, false // a fresh life has heard no threat and radiates nothing until one paints it
 	a.fix = echo{}               // nor has its radar seen anything (#252)
+	clear(a.looks)
 	a.splinter, a.shorn, a.due = 0, false, 0
 	a.charge = 0
 	// The magazine is the granted loadout's round count in the SMS firing
@@ -648,6 +650,8 @@ type missile struct {
 	blind    float64     // seconds left chasing the lure (then ballistic)
 	loose    bool        // lock broken (gimbal/track/energy): ballistic, fuse still live
 	shooter  int
+	launcher *craft // the craft that fired it, and the life it fired in: a slot a newcomer has since taken, and a life since lost, support nothing of it (fly_radar)
+	deaths   int
 	target   int
 	position flight.Vec3
 	velocity flight.Vec3
@@ -1415,8 +1419,11 @@ func (i *instance) Step(tick uint64, inputs map[int][]game.Input) {
 				if !visual && !(a.emitter == 2 && a.lock >= 0) && in.Track > 0 {
 					// A TWS shot (#270): no STT, the L&S named. The server
 					// takes it only where its own physics says his search
-					// paints the jet, and hands the round its own look.
+					// paints the jet, or painted him inside radar_track, and
+					// hands the round its own look, carried on.
 					if look, ok := i.scanned(a, in.Track-1); ok {
+						fired = i.fox3_track(slot, a, in.Track-1, look)
+					} else if look, ok := i.remembered(a, in.Track-1); ok {
 						fired = i.fox3_track(slot, a, in.Track-1, look)
 					}
 				} else {
@@ -2355,15 +2362,19 @@ func (i *instance) fox3_track(slot int, a *craft, target int, track round.Target
 
 // scanned reports whether a human's search radar can paint target now, the
 // TWS shot's check (#270) as locks() is the STT's: his radar searching, the jet
-// inside its gimbal and its detection range and out of the notch. A jammer
-// starves a lock, not a search. It returns the server's look at the jet,
-// which the round is handed.
+// inside its gimbal in azimuth, inside what its scan can reach in elevation,
+// inside its detection range and out of the notch. A jammer starves a lock,
+// not a search. It returns the server's look at the jet, which the round is
+// handed.
 func (i *instance) scanned(a *craft, target int) (round.Target, bool) {
 	prey := i.aircraft[target]
 	if a.bot || a.emitter != 1 || prey == nil || !prey.alive || prey.model == nil || !i.gimballed(a, prey) {
 		return round.Target{}, false
 	}
-	_, span := i.bearing(a.model.State.Position, prey.model.State.Position)
+	line, span := i.bearing(a.model.State.Position, prey.model.State.Position)
+	if math.Abs(math.Asin(clamp(line.Dot(a.model.Up()), -1, 1))) > radar_reach {
+		return round.Target{}, false // above or below anything the antenna's tilt and six bars reach
+	}
 	if span > i.detection(a, prey) || round.Notched(a.model.State.Position, prey.model.State.Position, prey.model.State.Velocity) {
 		return round.Target{}, false
 	}
@@ -2373,13 +2384,33 @@ func (i *instance) scanned(a *craft, target int) (round.Target, bool) {
 // followed reports whether a human's TWS trackfile on target still supports a
 // round he fired at it (#270): his client still reports the track, and his
 // search can paint the jet, as the single player's trackfile supports his
-// round there.
+// round there. Never a teammate's: a VISUAL round takes whatever jet is in its
+// field, and a datalink would steer it onto him.
 func (i *instance) followed(a *craft, target int) bool {
-	if !slices.Contains(a.status.tracks, target) {
+	if b := i.aircraft[target]; b == nil || !hostile(a, b) || !slices.Contains(a.status.tracks, target) {
 		return false
 	}
 	_, ok := i.scanned(a, target) // a bot's search is not a TWS: scanned refuses it
 	return ok
+}
+
+// remembered is a human's search's last look at target carried on to now
+// (#270): his client coasts its trackfile radar_track past the last paint,
+// through a notch or beyond the detection edge, and single player and the bots
+// (searched) shoot from theirs so. Of this jet in his present life, the radar
+// still searching, and the jet still inside the gimbal: no round goes at a jet
+// behind the wing.
+func (i *instance) remembered(a *craft, target int) (round.Target, bool) {
+	prey := i.aircraft[target]
+	if a.bot || a.emitter != 1 || prey == nil || !prey.alive || prey.model == nil || !i.gimballed(a, prey) {
+		return round.Target{}, false
+	}
+	now := prey.model.State.Time
+	look, ok := a.looks[target].within(prey, now, radar_track)
+	if held, fed := a.fix.within(prey, now, radar_track); fed && (!ok || a.fix.time > a.looks[target].time) {
+		return held, true // his STT's last fed look, the newer: he stepped down from a lock on him, and his trackfile coasts on from it
+	}
+	return look, ok
 }
 
 // release3 puts an AIM-120 in the air from a's rail after target, handed
@@ -2388,10 +2419,12 @@ func (i *instance) release3(slot int, a *craft, target int, estimate *round.Targ
 	forward := a.model.State.Attitude.Rotate(flight.Vec3{X: 1, Y: 0, Z: 0})
 	i.launched++
 	m := &missile{
-		shooter: slot,
-		target:  target,
-		number:  i.launched,
-		life:    round.Battery,
+		shooter:  slot,
+		launcher: a,
+		deaths:   a.deaths,
+		target:   target,
+		number:   i.launched,
+		life:     round.Battery,
 	}
 	m.radar = round.New(
 		a.model.State.Position.Add(forward.Scale(3)),
@@ -2402,7 +2435,7 @@ func (i *instance) release3(slot int, a *craft, target int, estimate *round.Targ
 	)
 	m.position, m.velocity = m.radar.Position, m.radar.Velocity
 	i.flying = append(i.flying, m)
-	i.events = append(i.events, map[string]any{"kind": "fox3", "slot": slot, "target": target})
+	i.events = append(i.events, map[string]any{"kind": "fox3", "slot": slot, "target": target, "number": m.number}) // its number names the round: a heater launched later in the same think counts on past it (Bandit.Step)
 	return true
 }
 
@@ -2451,7 +2484,7 @@ func (i *instance) fly_radar(m *missile, dt float64, tick uint64) bool {
 		// jets stepped and flies after they have (pursue reads the same way).
 		truth = &round.Target{Position: target.model.State.Position.Subtract(target.model.State.Velocity.Scale(dt)), Velocity: target.model.State.Velocity}
 	}
-	if shooter := i.aircraft[m.shooter]; shooter != nil && shooter.alive && truth != nil && ((shooter.emitter == 2 && shooter.lock == m.target && shooter.fed()) || i.followed(shooter, m.target)) { // a lock on memory paints nothing: the round flies on its last estimate; a human's TWS trackfile on him supports it as his STT would (#270)
+	if shooter := i.aircraft[m.shooter]; shooter == m.launcher && shooter.alive && shooter.deaths == m.deaths && truth != nil && ((shooter.emitter == 2 && shooter.lock == m.target && shooter.fed()) || i.followed(shooter, m.target)) { // a lock on memory paints nothing: the round flies on its last estimate; a human's TWS trackfile on him supports it as his STT would (#270); and a shooter respawned supports nothing he fired before he died
 		// The datalink is only as good as the shooter's radar, and that
 		// radar has the same clutter notch the seeker does (#29): a beamed
 		// target seen against the sea has its return in the rejection gate
@@ -3310,7 +3343,7 @@ func (i *instance) guidance() {
 		if m.radar == nil || m.radar.Phase > round.Active {
 			continue
 		}
-		if a := i.aircraft[m.shooter]; a != nil && a.alive && a.emitter == 2 && a.lock >= 0 && a.lock == m.target {
+		if a := i.aircraft[m.shooter]; a != nil && a == m.launcher && a.alive && a.deaths == m.deaths && a.emitter == 2 && a.lock >= 0 && a.lock == m.target { // a round of his previous life is none of this one's to guide (fly_radar)
 			a.guiding = true
 		}
 	}
@@ -3415,10 +3448,15 @@ func (i *instance) Snapshot(tick uint64) map[string]any {
 		for _, slot := range picked {
 			blob = append(blob, pose(slot, i.aircraft[slot], origin)...)
 		}
-		// The recipient's nearest missiles, dart_record bytes each, capped at 6.
+		// The recipient's missiles, dart_record bytes each, capped at 6 as the
+		// client's darts.ts DART_MOST is: the rounds after him first, then his
+		// own AIM-120s, which his client draws and rides, then the rest, each
+		// nearest first. By range alone his own round in flight dropped out
+		// mid-flight once six others were nearer.
 		type shot struct {
-			m *missile
-			d float64
+			m    *missile
+			d    float64
+			rank int
 		}
 		shots := make([]shot, 0, len(i.flying))
 		for _, m := range i.flying {
@@ -3427,9 +3465,20 @@ func (i *instance) Snapshot(tick uint64) map[string]any {
 				Y: m.position.Y - me.model.State.Position.Y,
 				Z: (m.position.Z - me.model.State.Position.Z),
 			}.Length()
-			shots = append(shots, shot{m, d})
+			rank := 2
+			if m.target == self {
+				rank = 0
+			} else if m.radar != nil && m.shooter == self {
+				rank = 1
+			}
+			shots = append(shots, shot{m, d, rank})
 		}
-		sort.Slice(shots, func(x, y int) bool { return shots[x].d < shots[y].d })
+		sort.Slice(shots, func(x, y int) bool {
+			if shots[x].rank != shots[y].rank {
+				return shots[x].rank < shots[y].rank
+			}
+			return shots[x].d < shots[y].d
+		})
 		if len(shots) > 6 {
 			shots = shots[:6]
 		}
@@ -3443,7 +3492,7 @@ func (i *instance) Snapshot(tick uint64) map[string]any {
 			binary.LittleEndian.PutUint32(d[12:], math.Float32bits(float32(sh.m.velocity.X)))
 			binary.LittleEndian.PutUint32(d[16:], math.Float32bits(float32(sh.m.velocity.Y)))
 			binary.LittleEndian.PutUint32(d[20:], math.Float32bits(float32(sh.m.velocity.Z)))
-			d[24] = byte(sh.m.shooter) // the client hides its OWN darts (it already flies the launch visual) and shows everyone else's
+			d[24] = byte(sh.m.shooter) // the client hides its own heaters' darts (it flies a launch visual for those) and draws its own AIM-120s and everyone else's
 			if sh.m.radar != nil {
 				d[24] |= 0x80 // the round's KIND rides the shooter byte's high bit (#27): slot_most keeps every slot inside seven bits, so the bit is free
 			}

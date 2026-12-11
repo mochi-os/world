@@ -542,6 +542,7 @@ type track struct {
 	wobble   float64     // jerk estimate, m/s^3: how fast his acceleration has been CHANGING. This is the target's unpredictability — a steady circle carries a small constant jerk (the acceleration vector rotates with the turn), a reversal spikes it an order of magnitude. The trigger prices its shot against it: a predictable target rewards waiting for a converged solution, an erratic one never converges and the snapshot is the only shot there is (#235).
 	heard    bool        // the picture came over the radio (#146), not my own eyes — replaced by a real sighting, which is the TALLY moment
 	blown    flight.Vec3 // the steady wind where he was seen: his velocity through the air is velocity less it
+	painted  uint64      // the tick after my own radar last painted him, carried between looks as wobble is: 0 never. A sighting by eye or a call on the radio does not set it, and a search-track shot (searched) needs it
 }
 
 // orbit is the opponent's estimated turning circle — the object BFM is flown
@@ -1216,7 +1217,8 @@ func (i *instance) decide(slot int, a *craft, tick uint64) {
 			continue
 		}
 		seen := i.visible(a, c, tick)
-		if !seen && i.painted(a, c, tick) {
+		radar := (!seen || other == b.target) && i.painted(a, c, tick) // asked of the target in sight too: the search-track shot at him needs the radar's own look (searched), and only he is shot at
+		if !seen && radar {
 			// The radar picture (hunt.go): a BVR-armed bot's search radar
 			// extends its perception far past the canopy's twelve
 			// kilometres, feeding the same track table vision feeds — so
@@ -1252,7 +1254,8 @@ func (i *instance) decide(slot int, a *craft, tick uint64) {
 			fresh := &track{when: tick, position: c.model.State.Position, velocity: c.model.State.Velocity, wobble: 45,
 				nose: c.model.State.Attitude.Rotate(flight.Vec3{X: 1}), blown: flight.Wind(c.model.State.Position, c.model.State.Time, a.model.Environment)}
 			if t, found := b.known[other]; found {
-				fresh.wobble = t.wobble // carried between looks; a fresh contact starts at 45 — treat the unknown as manoeuvring until watched
+				fresh.wobble = t.wobble   // carried between looks; a fresh contact starts at 45 — treat the unknown as manoeuvring until watched
+				fresh.painted = t.painted // and so is the radar's last look, through looks by eye alone
 				least := 0.05
 				if b.skill.machine {
 					least = 0 // perfect perception includes the acceleration a human infers from spaced looks
@@ -1275,6 +1278,9 @@ func (i *instance) decide(slot int, a *craft, tick uint64) {
 					i.events = append(i.events, map[string]any{"kind": "call", "slot": slot, "call": "tally"})
 				}
 			}
+			if radar {
+				fresh.painted = tick + 1 // the tick after, so zero stays "never"
+			}
 			b.known[other] = fresh
 		}
 	}
@@ -1288,6 +1294,10 @@ func (i *instance) decide(slot int, a *craft, tick uint64) {
 				if mine, exists := b.known[mate.brain.target]; !exists || called.when > mine.when {
 					word := *called
 					word.heard = true // the radio's picture, not my eyes — a real sighting replacing it is the TALLY moment (#146)
+					word.painted = 0  // nor my radar's: his radar's look is his
+					if exists {
+						word.painted = mine.painted
+					}
 					b.known[mate.brain.target] = &word
 				}
 			}

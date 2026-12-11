@@ -88,6 +88,11 @@ const (
 // each target in the volume per frame.
 const radar_frame = radar_bars * radar_sweep
 
+// radar_reach is the most a pilot's search reaches off the horizontal, rad: the
+// antenna tilted to its gimbal and the widest scan, six bars, half above it
+// (radar.ts: TILT and count*BEAM/2).
+const radar_reach = radar_tilt + 6*radar_beam/2
+
 // aspect scales detection by the target's aspect: a beam-on fighter is the
 // biggest reflector (1), nose or tail the smallest (0.8), and a near-stationary
 // target has no meaningful aspect - the middle value.
@@ -234,7 +239,14 @@ type echo struct {
 // has none, and a look from before the lock, or before he last died, is not
 // what it saw of him.
 func (e echo) recent(prey *craft, time float64) (round.Target, bool) {
-	if e.prey != prey || e.deaths != prey.deaths || time-e.time > float64(radar_memory+1)/60 {
+	return e.within(prey, time, radar_memory)
+}
+
+// within is the echo of prey carried on to time, where it is of this prey in
+// his present life and no more than limit ticks older than the tick it was
+// taken on.
+func (e echo) within(prey *craft, time float64, limit uint64) (round.Target, bool) {
+	if e.prey != prey || e.deaths != prey.deaths || time-e.time > float64(limit+1)/60 {
 		return round.Target{}, false
 	}
 	return e.at(time), true
@@ -258,17 +270,25 @@ func (a *craft) fed() bool {
 // searched is a bot's search track on a jammer it may shoot from (#266): his
 // jammer outside burnthrough starves its STT, and a fresh one never forms, but
 // its search still paints him, as the pilot's TWS paints a jamming bot and he
-// fires from that track. Its own radar's track, not a call on the radio, with
-// a look inside radar_track, carried on to now; false when he is not jamming,
-// is inside burnthrough, or the radar is silent.
+// fires from that track. Its own radar's track, not a call on the radio or a
+// sighting alone: its radar painted him inside radar_track, and the latest
+// look, by eye or radar, is carried on to now. False when he is not jamming, is
+// inside burnthrough or outside the scan cone, or the radar is silent: no
+// round goes at a jet abeam or behind.
 func (i *instance) searched(a *craft, target int, tick uint64) (round.Target, bool) {
 	prey := i.aircraft[target]
 	seen, found := a.brain.known[target]
 	if prey == nil || !prey.alive || prey.model == nil || !found || seen.heard || a.emitter < 1 || tick < seen.when || tick-seen.when > radar_track {
 		return round.Target{}, false
 	}
+	if seen.painted == 0 || tick+1-seen.painted > radar_track {
+		return round.Target{}, false // seen, but not by its radar, or not lately
+	}
 	if !prey.loud || i.span(a.model, prey.model) <= round.Burnthrough {
 		return round.Target{}, false
+	}
+	if line, _ := i.bearing(a.model.State.Position, prey.model.State.Position); a.model.State.Attitude.Rotate(flight.Vec3{X: 1}).Dot(line) < round.Gimbal {
+		return round.Target{}, false // outside the cone its search scans, as painted judges it
 	}
 	age := float64(tick-seen.when) / 60
 	return round.Target{Position: seen.position.Add(seen.velocity.Scale(age)), Velocity: seen.velocity}, true
@@ -314,6 +334,25 @@ func (i *instance) locks(tick uint64) {
 		if a.due > 0 && !cooling(a.unlocked, tick) {
 			i.events = append(i.events, map[string]any{"kind": "unlock", "slot": slot, "target": a.due - 1, "sequence": a.broken})
 			a.due, a.unlocked = 0, tick+1
+		}
+		if a.alive && a.model != nil && a.emitter == 1 {
+			i.sweep(a)
+		}
+	}
+}
+
+// sweep keeps a human's search's last look at each jet his client reports as a
+// track, where the server's physics says the search paints it (scanned): what a
+// TWS shot on a trackfile coasting through a notch or past the detection edge
+// is taken on (remembered).
+func (i *instance) sweep(a *craft) {
+	for _, target := range a.status.tracks {
+		if _, ok := i.scanned(a, target); ok {
+			prey := i.aircraft[target]
+			if a.looks == nil {
+				a.looks = map[int]echo{}
+			}
+			a.looks[target] = echo{prey: prey, deaths: prey.deaths, position: prey.model.State.Position, velocity: prey.model.State.Velocity, time: prey.model.State.Time}
 		}
 	}
 }

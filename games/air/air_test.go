@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -2061,11 +2062,17 @@ func TestTeamsFlavour(t *testing.T) {
 	}
 	for tick := uint64(0); tick < 90; tick++ { // the lead sees at 5.5 km (night eyes reach 6), the wing at 7 cannot: the radio call
 		pin(7000)
+		if seen, found := lead.brain.known[enemy.player.Slot]; found && seen.painted == 0 {
+			seen.painted = tick + 1 // as if the lead's radar had painted him: his look, not the wing's
+		}
 		i.Step(tick, nil)
 	}
 	drain()
 	if wing.brain.target != enemy.player.Slot || !wing.brain.known[enemy.player.Slot].heard {
 		t.Fatal("the wing is not fighting off the radio picture")
+	}
+	if lead.brain.known[enemy.player.Slot].painted == 0 || wing.brain.known[enemy.player.Slot].painted != 0 {
+		t.Error("the radio call carried the lead's radar look into the wing's picture: a search-track shot needs the wing's own radar")
 	}
 	if calls["tally"] != 0 {
 		t.Fatal("TALLY before the wing's own eyes had the contact")
@@ -3193,6 +3200,26 @@ func TestDartsCarryTheMotor(t *testing.T) {
 		if d[24]&0x80 != 0 && binary.LittleEndian.Uint16(d[26:]) != 9 {
 			t.Errorf("the AIM-120 closing 1,100 m reads number %d, want 9 still", binary.LittleEndian.Uint16(d[26:]))
 		}
+	}
+	// Six go, as the client draws six: the rounds after him first, then his
+	// own AIM-120, which his client draws and rides, and only then the
+	// nearest of the rest. By range alone six nearer rounds dropped his own.
+	threat := &missile{shooter: 1, target: 0, number: 2, position: me.Add(flight.Vec3{X: 9000}), life: 10}
+	mine := &missile{shooter: 0, target: 1, number: 1, position: me.Add(flight.Vec3{X: 20000}), life: 10, radar: &round.Model{}}
+	i.flying = []*missile{mine, threat}
+	for k := range 6 {
+		i.flying = append(i.flying, &missile{shooter: 1, target: -1, number: uint64(11 + k), position: me.Add(flight.Vec3{Z: float64(1000 * (k + 1))}), life: 10})
+	}
+	snapshot := i.Snapshot(1)
+	poses, _ := snapshot["poses"].(map[int]any)
+	own, _ := poses[0].(map[string]any)
+	darts, _ := own["missiles"].([]byte)
+	var numbers []uint16
+	for at := 0; at+dart_record <= len(darts); at += dart_record {
+		numbers = append(numbers, binary.LittleEndian.Uint16(darts[at+26:]))
+	}
+	if !slices.Equal(numbers, []uint16{2, 1, 11, 12, 13, 14}) {
+		t.Errorf("darts numbered %v, want the round after him, his own AIM-120, then the four nearest others: [2 1 11 12 13 14]", numbers)
 	}
 }
 

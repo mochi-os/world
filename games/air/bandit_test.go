@@ -97,6 +97,20 @@ func TestBanditShootsTheJammer(t *testing.T) {
 		if miss := aim.Position.Subtract(player.State.Position).Length(); miss > 2000 {
 			t.Errorf("the round was handed a point %.0f m from the player: not the search track's", miss)
 		}
+		// A think that fires an AMRAAM and then a heater (douse fires a
+		// burning one off after hunt) counts the launches on past the AMRAAM: its aim is still the
+		// one reported.
+		handed := round.Target{Position: player.State.Position.Add(flight.Vec3{Z: 300}), Velocity: player.State.Velocity}
+		b.arena.release3(1, b.craft, 0, &handed)
+		b.arena.launched++
+		b.arena.flying = append(b.arena.flying, &missile{shooter: 1, target: 0, number: b.arena.launched, position: b.craft.model.State.Position, life: 10})
+		b.arena.events = append(b.arena.events, map[string]any{"kind": "missile", "slot": 1})
+		if _, _, launch, heater, _ := b.Step(); !launch || !heater {
+			t.Fatalf("the step reported launch %v and heater %v: want both", launch, heater)
+		}
+		if aim, ok := b.Aim(); !ok || aim.Position.Subtract(handed.Position).Length() > 1 {
+			t.Errorf("the AMRAAM fired with a heater after it reported aim %v %+v, want the %+v it was handed", ok, aim.Position, handed.Position)
+		}
 		return
 	}
 	t.Fatal("the bandit never shot a player jamming from the start: two minutes, closing from 25 km, and no answer to his jamming")

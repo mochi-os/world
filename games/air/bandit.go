@@ -219,8 +219,9 @@ func (b *Bandit) Step() (fire bool, flare bool, launch bool, heater bool, chaff 
 		}
 		if event["kind"] == "fox3" {
 			launch = true
+			number, _ := event["number"].(uint64) // the event's own round: a heater the same think launched after it has counted on past it
 			for _, m := range b.arena.flying {
-				if m.number == b.arena.launched && m.radar != nil && m.radar.Phase == round.Midcourse { // the round just launched, sent with an estimate
+				if m.number == number && m.radar != nil && m.radar.Phase == round.Midcourse { // the round just launched, sent with an estimate
 					b.aim = &round.Target{Position: m.radar.Estimate, Velocity: m.radar.Drift}
 				}
 			}
