@@ -3221,6 +3221,48 @@ func TestDartsCarryTheMotor(t *testing.T) {
 	if !slices.Equal(numbers, []uint16{2, 1, 11, 12, 13, 14}) {
 		t.Errorf("darts numbered %v, want the round after him, his own AIM-120, then the four nearest others: [2 1 11 12 13 14]", numbers)
 	}
+	// The AIM-120 his weapon view rides goes first whatever else is aloft
+	// (#285): with six of his own nearer, the farthest - the oldest - stays
+	// while the view rides it. A number naming another's round buys nothing.
+	sent := func() []uint16 {
+		poses, _ := i.Snapshot(1)["poses"].(map[int]any)
+		own, _ := poses[0].(map[string]any)
+		darts, _ := own["missiles"].([]byte)
+		var numbers []uint16
+		for at := 0; at+dart_record <= len(darts); at += dart_record {
+			numbers = append(numbers, binary.LittleEndian.Uint16(darts[at+26:]))
+		}
+		return numbers
+	}
+	i.flying = []*missile{mine}
+	for k := range 6 {
+		i.flying = append(i.flying, &missile{shooter: 0, target: 1, number: uint64(21 + k), position: me.Add(flight.Vec3{Z: float64(1000 * (k + 1))}), life: 10, radar: &round.Model{}})
+	}
+	if got := sent(); slices.Contains(got, 1) {
+		t.Fatalf("darts %v carry the farthest of seven own rounds unwatched: the test needs it dropped", got)
+	}
+	i.aircraft[0].watched = 1 + 1
+	if got := sent(); len(got) != 6 || got[0] != 1 {
+		t.Errorf("darts %v, want the watched round 1 first and six in all", got)
+	}
+	i.aircraft[0].watched = 11 + 1 // another's round: no rank of its own
+	i.flying = append(i.flying, &missile{shooter: 1, target: -1, number: 11, position: me.Add(flight.Vec3{X: 90000}), life: 10, radar: &round.Model{}})
+	if got := sent(); slices.Contains(got, 11) {
+		t.Errorf("darts %v carry another's far round because the client named it", got)
+	}
+}
+
+// watching reads the weapon view's dart from a sample: one past its number,
+// and 0 for none or for anything that is not a dart's number (#285).
+func TestWatching(t *testing.T) {
+	for _, c := range []struct {
+		value any
+		want  int
+	}{{float64(7), 8}, {uint64(0), 1}, {int64(65535), 65536}, {float64(-1), 0}, {float64(65536), 0}, {"7", 0}, {nil, 0}} {
+		if got := watching(map[string]any{"watched": c.value}); got != c.want {
+			t.Errorf("watching(%v) = %d, want %d", c.value, got, c.want)
+		}
+	}
 }
 
 // The stride is the contract with apps/air/web/src/game/darts.ts DART_STRIDE.

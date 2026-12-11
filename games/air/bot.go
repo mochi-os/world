@@ -164,10 +164,7 @@ func (s skill) capped(g, speed, stall float64) float64 {
 	return math.Min(g, math.Max(s.cap*(speed/stall)*(speed/stall), 1.1))
 }
 
-// capped is the skill's aero cap as this brain flies it. At stage 6 the jet
-// delivers the g it commands, where it used to deliver about five sixths of
-// it, so a cap fitted to the old delivery is a different cap; tactics.truth.cap
-// scales it there, and only there, for the retune to find where it belongs.
+// capped is the skill's aero cap as this brain flies it.
 func (b *brain) capped(g, speed, stall float64) float64 {
 	return b.skill.capped(g, speed, stall)
 }
@@ -3540,38 +3537,25 @@ func (b *brain) compose(m *flight.Model, aim flight.Vec3, want, throttle, reheat
 	// of the rounds previously landed on it). Slow fights keep the original
 	// normalisation and the plane gate's roll-first sequencing instead.
 	limited := clamp((equivalent(m)-0.9*corner(m))/math.Max(0.25*corner(m), 1), 0, 1)
-	// MEASURED AND DECLINED (2026-09-18): normalising this stick against the pitch
-	// law's REAL command range (flight.Model.Envelope) instead of cos γ and the
-	// bare placard. The law's range is neither: its ceiling schedules down with
-	// gross weight (6.7 g on a combat-loaded jet) and its centre is backed off
-	// above 0.15 rad of alpha, to 0.55 g at the 14 degrees a slow fight is flown
-	// at. So every partial g command arrives short - on the expert below corner a
-	// 2.62 g command becomes a 2.11 g turn, 71% of the wing where its aero cap
-	// asks for 85%, flat across every play (TestDeliveryProbe; the human who beat
-	// it in recording 01a0b090 used 89%). Inverting the real law fixed exactly
-	// that: the stick then asked for the capped g to 0.997 and 94% of it arrived.
-	//
-	// And three of the five quick gates went red, against a baseline and an
-	// override-repair run that were both five for five on the same day:
-	//
-	//   expert tracked in the attacker's rear quarter   19% -> 32%   (bar 20%)
-	//   missiles, superhuman v expert                   inverted, lost 10-6
-	//   intermediate kills on the jinker                    11/12 -> 4/12, and a jinker
-	//                                                flew into the sea unhit
-	//
-	// The doctrine is tuned around the shortfall. The 0.85 cap, corner discipline
-	// and the aim loop's gains were all fitted to a jet that delivers 71%, so
-	// handing it 79% is the cap experiment again by another door (capped():
-	// seven gates at 1.2 and 1.5), and the same stick-per-g change stiffens the
-	// fine-tracking loop this function's damper comments describe. It cannot land
-	// alone: it wants the cap and the tracking gains re-swept WITH it, which is a
-	// doctrine ruling and not a repair. The law's range stays shared and exported
-	// for that day, and so the probe can say what a stick fraction means.
-	ceiling := m.Airframe.Limit.Positive * (1 - 0.2*limited*clamp((math.Abs(rolled)-0.25)/0.75, 0, 1))
+	// Both ends of the stick's range are the pitch law's own (flight.Model.Envelope),
+	// so the g asked for is the g the law commands: its centre backed off above
+	// 0.15 rad of alpha and its ceiling scheduled down with gross weight. Read
+	// against cos γ and the bare placard instead, every partial pull arrives
+	// short. Measured in BVR duels, the stick asked the law for a
+	// median 0.85 of the g intended and 0.79 arrived half a second later; read
+	// against the law it asks for 1.00 and 0.88 arrives, the rest the law's own
+	// lag. The caps and the tracking gains were fitted to the short stick and
+	// were kept: with them the doctrine gates all pass on the ten-AMRAAM fit
+	// (TestLancerLadder's stand-in record novice 52-9, intermediate 33-36,
+	// expert 10-60, superhuman 11-60; TestBvrLadder, TestBvrWide and the five
+	// quick gates), where the short stick read 41-19, 41-28, 11-60 and 10-61
+	// on the same tree. Under a crude tail-chase the fuller pull
+	// spends more of the fight below 250 kt (31% against 15%). The rolling tax
+	// keeps its above-corner gating (`limited`).
+	neutral, top := m.Envelope(0, false)
+	ceiling := top * (1 - 0.2*limited*clamp((math.Abs(rolled)-0.25)/0.75, 0, 1))
 	// The load the demanded lift vector actually represents: gravity support
-	// and the turn, at right angles. Aligned and settled it falls to `level` —
-	// stick centred, wings level, no self-inflicted nose excursion to chase.
-	neutral := level
+	// and the turn, at right angles. Aligned and settled it falls to `level`.
 	pitch := clamp((math.Hypot(level, turn)*plane-neutral)/math.Max(ceiling-neutral, 0.5), -1, 1)
 	if want < 0.5 {
 		pitch = clamp((want-level)/3.5, -1, 0) // pushes bypass the lift-plane gate: recovery, not pursuit

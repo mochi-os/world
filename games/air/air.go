@@ -474,6 +474,7 @@ type craft struct {
 	broken     uint64       // the sequence of the report whose lock the unlock due was broken under
 	sight      flight.Vec3  // the 9M seeker's line, world frame, as the client last reported it (#103, #143)
 	slaved     bool         // it reported one: acquire searches along sight, not the nose cone
+	watched    int          // one past the low 16 bits of the AIM-120 his weapon view rides, as the client last reported it; 0 for none (#285)
 }
 
 // hostile reports whether two craft may engage each other: everyone in the
@@ -1299,6 +1300,16 @@ func designated(data map[string]any) int {
 	return slot + 1
 }
 
+// watching reads the dart number the pilot's weapon view rides (#285), one
+// past it: 0 for none, or for anything that is not a dart's number.
+func watching(data map[string]any) int {
+	number, ok := whole(data["watched"])
+	if !ok || number < 0 || number > 65535 {
+		return 0
+	}
+	return number + 1
+}
+
 func clamp(v float64, low float64, high float64) float64 {
 	return math.Max(low, math.Min(high, v))
 }
@@ -1357,6 +1368,7 @@ func (i *instance) Step(tick uint64, inputs map[int][]game.Input) {
 		}
 		previous := a.latest                                // edges span the batch boundary: a held button is one press, not one per sample
 		a.sight, a.slaved = sighted(list[len(list)-1].Data) // the newest sample carries it, as it does the status
+		a.watched = watching(list[len(list)-1].Data)
 		for _, sample := range list {
 			if waiting {
 				break
@@ -2484,7 +2496,7 @@ func (i *instance) fly_radar(m *missile, dt float64, tick uint64) bool {
 		// jets stepped and flies after they have (pursue reads the same way).
 		truth = &round.Target{Position: target.model.State.Position.Subtract(target.model.State.Velocity.Scale(dt)), Velocity: target.model.State.Velocity}
 	}
-	if shooter := i.aircraft[m.shooter]; shooter == m.launcher && shooter.alive && shooter.deaths == m.deaths && truth != nil && ((shooter.emitter == 2 && shooter.lock == m.target && shooter.fed()) || i.followed(shooter, m.target)) { // a lock on memory paints nothing: the round flies on its last estimate; a human's TWS trackfile on him supports it as his STT would (#270); and a shooter respawned supports nothing he fired before he died
+	if shooter := i.aircraft[m.shooter]; shooter == m.launcher && shooter.alive && shooter.deaths == m.deaths && truth != nil && hostile(shooter, target) && ((shooter.emitter == 2 && shooter.lock == m.target && shooter.fed()) || i.followed(shooter, m.target)) { // a lock on memory paints nothing: the round flies on its last estimate; a human's TWS trackfile on him supports it as his STT would (#270); and a shooter respawned supports nothing he fired before he died
 		// The datalink is only as good as the shooter's radar, and that
 		// radar has the same clutter notch the seeker does (#29): a beamed
 		// target seen against the sea has its return in the rejection gate
@@ -3343,7 +3355,7 @@ func (i *instance) guidance() {
 		if m.radar == nil || m.radar.Phase > round.Active {
 			continue
 		}
-		if a := i.aircraft[m.shooter]; a != nil && a == m.launcher && a.alive && a.deaths == m.deaths && a.emitter == 2 && a.lock >= 0 && a.lock == m.target { // a round of his previous life is none of this one's to guide (fly_radar)
+		if a := i.aircraft[m.shooter]; a != nil && a == m.launcher && a.alive && a.deaths == m.deaths && a.emitter == 2 && a.lock >= 0 && a.lock == m.target && i.aircraft[m.target] != nil && hostile(a, i.aircraft[m.target]) { // a round of his previous life is none of this one's to guide, nor one a teammate's VISUAL seeker took (fly_radar)
 			a.guiding = true
 		}
 	}
@@ -3449,10 +3461,12 @@ func (i *instance) Snapshot(tick uint64) map[string]any {
 			blob = append(blob, pose(slot, i.aircraft[slot], origin)...)
 		}
 		// The recipient's missiles, dart_record bytes each, capped at 6 as the
-		// client's darts.ts DART_MOST is: the rounds after him first, then his
-		// own AIM-120s, which his client draws and rides, then the rest, each
-		// nearest first. By range alone his own round in flight dropped out
-		// mid-flight once six others were nearer.
+		// client's darts.ts DART_MOST is: the AIM-120 of his own his weapon
+		// view rides (#285), then the rounds after him, then his other
+		// AIM-120s, which his client draws, then the rest, each nearest first.
+		// By range alone his own round in flight dropped out mid-flight once
+		// six others were nearer, and with seven of his own aloft the oldest,
+		// the farthest, went first. The datagram has no room for more.
 		type shot struct {
 			m    *missile
 			d    float64
@@ -3466,7 +3480,9 @@ func (i *instance) Snapshot(tick uint64) map[string]any {
 				Z: (m.position.Z - me.model.State.Position.Z),
 			}.Length()
 			rank := 2
-			if m.target == self {
+			if m.radar != nil && m.shooter == self && me.watched > 0 && int(uint16(m.number)) == me.watched-1 {
+				rank = -1 // his own round only: a number naming another's would hand a modified client a far round's track
+			} else if m.target == self {
 				rank = 0
 			} else if m.radar != nil && m.shooter == self {
 				rank = 1

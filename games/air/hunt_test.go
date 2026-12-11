@@ -1705,6 +1705,24 @@ func TestTwsShot(t *testing.T) {
 		t.Error("his STT is shown guiding rounds he fired in his previous life")
 	}
 	a.emitter, a.lock = 1, -1
+	// Nor onto a teammate (#281): a VISUAL round takes whatever jet is in its
+	// field, and a deliberate STT on him would datalink it there.
+	mate := fire(map[string]any{"radar": true, "track": float64(slot)})
+	if mate == nil {
+		t.Fatal("no round to steer at a teammate")
+	}
+	a.team, c.team = "blue", "blue"
+	a.emitter, a.lock = 2, slot
+	park(c, flight.Vec3{X: 20000, Y: 3000, Z: 3000}, flight.Vec3{Z: 250})
+	i.fly_radar(mate, 1.0/60, 3)
+	if mate.radar.Estimate.Z > 100 {
+		t.Errorf("an STT on a teammate datalinked a round onto him: its estimate moved to z %.0f", mate.radar.Estimate.Z)
+	}
+	if i.guidance(); a.guiding {
+		t.Error("his STT on a teammate is shown guiding a round at him")
+	}
+	a.team, c.team = "", ""
+	a.emitter, a.lock = 1, -1
 
 	// A coasting trackfile: his client keeps the L&S radar_track past its
 	// last paint, through a notch or beyond the detection edge, and he fires

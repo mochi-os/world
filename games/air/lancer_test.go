@@ -339,13 +339,18 @@ func (l *lancer) fly(i *instance, seat, bandit int, tick uint64) (map[string]any
 }
 
 // quiver is the join request of a pilot who pressed the client's Fox 3 preset
-// (stores.ts PRESETS and FUEL): six AMRAAMs, the wingtip heaters and the
-// centreline tank, on 10,800 lb.
+// (stores.ts PRESETS and FUEL): ten AMRAAMs on the cheeks and four twins, the
+// wingtip heaters and no tank, on 10,800 lb - the fit the bandit flies
+// (bots_loadout "open").
 func quiver() map[string]any {
 	fit := map[string]any{"fuel": 10800.0}
-	for station, store := range map[string][2]string{"1": {"rail", "9m"}, "2": {"rail", "120c"}, "3": {"pylon", "120c"}, "4": {"rail", "120c"},
-		"5": {"pylon", "tank"}, "6": {"rail", "120c"}, "7": {"pylon", "120c"}, "8": {"rail", "120c"}, "9": {"rail", "9m"}} {
-		fit[station] = map[string]any{"fixture": store[0], "stores": []any{store[1]}}
+	for station, store := range map[string][]string{"1": {"rail", "9m"}, "2": {"twin", "120c", "120c"}, "3": {"twin", "120c", "120c"},
+		"4": {"rail", "120c"}, "6": {"rail", "120c"}, "7": {"twin", "120c", "120c"}, "8": {"twin", "120c", "120c"}, "9": {"rail", "9m"}} {
+		stores := []any{}
+		for _, name := range store[1:] {
+			stores = append(stores, name)
+		}
+		fit[station] = map[string]any{"fixture": store[0], "stores": stores}
 	}
 	return fit
 }
@@ -596,7 +601,9 @@ var tiers = []string{"novice", "intermediate", "expert", "superhuman"}
 // most against the intermediate, and loses all or almost all against the
 // expert and the superhuman. 24 seeds of each of its three variants a tier.
 // Measured 2026-10-21: novice 68-3, intermediate 20-52, expert 7-65,
-// superhuman 9-63, from the stand-in's side.
+// superhuman 9-63, from the stand-in's side; 2026-12-11, both jets on the
+// ten-AMRAAM fit and the bandit's stick read against the pitch law's own
+// range: 43-17, 35-31, 14-56, 12-57.
 func TestLancerLadder(t *testing.T) {
 	heavy(t)
 	names := []string{}

@@ -1,6 +1,7 @@
 package air
 
 import (
+	"math"
 	"testing"
 	"world/games/air/flight"
 )
@@ -130,5 +131,42 @@ func TestNoHeaterZoneWithoutMissiles(t *testing.T) {
 			t.Errorf("a guns-only match built the heater zone %d times in 60 s", built)
 		}
 		t.Logf("missiles %v: heater zone built %d times in 60 s", missiles, built)
+	}
+}
+
+// TestStickAsksForTheIntendedLoad: compose() normalises its pull against the
+// pitch law's own command range (flight.Model.Envelope), so the stick it sends
+// asks the law for the load it intends. Banked into a level turn at 17 degrees
+// of alpha below corner, where the law's centre is backed off to a quarter of
+// a g and its ceiling scheduled down with the stores aboard, the turn sized at
+// its 3 g ceiling wants the lift vector's whole hypot(1, 3) g. Read against
+// cos γ and the bare placard, as it was, the stick asked the law for 2.14 g, 0.68
+// of it (#104 step 5).
+func TestStickAsksForTheIntendedLoad(t *testing.T) {
+	c, done := alone(true)
+	defer done()
+	c.loadout, c.order = bots_loadout("open"), nil // the Fox 3 fit: ten AMRAAMs over the weight the placard is written at
+	c.amraams, c.missiles = len(stores_amraams(c.loadout)), 2
+	m := c.model
+	m.Stores(c.attach())
+	s := &m.State
+	path := flight.Vec3{X: 1}
+	aim := flight.Vec3{Z: 1}
+	want := 3.0
+	*s = flight.Level(m, flight.Vec3{Y: 3000}, path, 150, 4900) // weighed with full internal fuel and the rack aboard
+	flown(c, 3000, 0.6*corner(m), path)
+	alpha := 0.3
+	lift := flight.Vec3{Y: 1}.Add(aim.Scale(want)).Normalize() // the lift vector the turn wants: gravity support and the pull toward the aim
+	nose := path.Scale(math.Cos(alpha)).Add(lift.Scale(math.Sin(alpha)))
+	s.Attitude = flight.Basis(nose, lift.Scale(math.Cos(alpha)).Subtract(path.Scale(math.Sin(alpha))))
+	s.Omega = flight.Vec3{}
+	in := c.brain.compose(m, aim, want, 1, 0, 0, false, 0)
+	level, ceiling := m.Envelope(in.Roll, false)
+	if math.Abs(m.Alpha()-alpha) > 0.01 || level > 0.3 || ceiling > m.Airframe.Limit.Positive-0.1 || math.Abs(in.Roll) > 0.01 {
+		t.Fatalf("not the case meant: alpha %.3f, the law's centre %.2f g and ceiling %.2f g, roll stick %.3f", m.Alpha(), level, ceiling, in.Roll)
+	}
+	intended := math.Hypot(1, want)
+	if asked := level + in.Pitch*(ceiling-level); math.Abs(asked-intended) > 0.02 {
+		t.Errorf("stick %.3f asks the law for %.2f g where compose() intends %.2f g", in.Pitch, asked, intended)
 	}
 }

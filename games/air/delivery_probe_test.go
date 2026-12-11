@@ -19,10 +19,9 @@
 // inverting a simpler law than the one flying - level as cos γ and the bare
 // 7.5 g placard, where the law's centre is backed off above 0.15 rad of alpha
 // and its ceiling schedules down with weight. With compose() reading the law's
-// own range (flight.Model.Envelope) the stick asks for the capped g exactly and
-// 94% of it arrives, 79% of the wing; the rest is the law's own lag. That repair
-// was DECLINED by the doctrine gates the same day (three of five red: see
-// compose() in bot.go), so this probe reads the shortfall again, on purpose.
+// own range (flight.Model.Envelope), as it does, the stick asks for the capped
+// g exactly and 94% of it arrives, 79% of the wing; the rest is the law's own
+// lag.
 
 package air
 

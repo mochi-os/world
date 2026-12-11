@@ -222,7 +222,7 @@ func TestPoseCarriesGuidance(t *testing.T) {
 		i := build(t, "furball", map[string]any{"missiles": true}, 3)
 		a := i.aircraft[2]
 		a.emitter, a.lock = c.emitter, c.lock
-		m := &missile{shooter: 2, target: c.target}
+		m := &missile{shooter: 2, launcher: a, target: c.target}
 		if c.radar {
 			m.radar = &round.Model{Phase: c.phase}
 		}
@@ -236,7 +236,7 @@ func TestPoseCarriesGuidance(t *testing.T) {
 	i := build(t, "furball", map[string]any{"missiles": true}, 3)
 	a := i.aircraft[2]
 	a.emitter, a.lock = 2, 1
-	i.flying = append(i.flying, &missile{shooter: 2, target: 1, radar: &round.Model{Phase: round.Midcourse}})
+	i.flying = append(i.flying, &missile{shooter: 2, launcher: a, target: 1, radar: &round.Model{Phase: round.Midcourse}})
 	i.Snapshot(1)
 	i.flying = nil
 	i.Snapshot(2)
