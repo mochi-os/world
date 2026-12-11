@@ -12,7 +12,9 @@
 package air
 
 import (
+	"maps"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -735,6 +737,28 @@ func (a *craft) lead(name string) {
 	order := a.sequence()
 	order.heaters = promote(order.heaters, max(0, len(order.heaters)-a.heaters()), name)
 	order.amraams = promote(order.amraams, max(0, len(order.amraams)-a.amraams), name)
+}
+
+// regrant gives a human's jet back the loadout he was granted at join, for a
+// new life: his clamped request, as Join made it. A jettison sheds stores for
+// the life it was made in, and every spawn is a fresh, full grant (#17), so a
+// loadout that changed goes on the roster again for the other clients to hang.
+// A bot never jettisons and keeps its standard fit.
+func (i *instance) regrant(slot int, a *craft) {
+	if a.bot {
+		return
+	}
+	grant := stores_grant(a.player.Stores, i.weapons)
+	if alike(grant, a.loadout) {
+		return
+	}
+	a.loadout = grant
+	i.events = append(i.events, map[string]any{"kind": "roster", "slot": slot, "name": a.player.Name, "team": a.team, "stores": a.loadout})
+}
+
+// alike reports whether two loadouts hang the same fixtures and stores.
+func alike(x, y loadout) bool {
+	return maps.EqualFunc(x, y, func(p, q slot) bool { return p.Fixture == q.Fixture && slices.Equal(p.Stores, q.Stores) })
 }
 
 // rearm re-asserts the full loadout on the model, cycling through zero so

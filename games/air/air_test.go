@@ -2580,6 +2580,9 @@ func TestMissiles(t *testing.T) {
 	if len(allowed.flying) != 1 {
 		t.Fatal("missile did not launch")
 	}
+	if m := allowed.flying[0]; m.launcher != allowed.aircraft[0] || m.deaths != allowed.aircraft[0].deaths {
+		t.Error("the heater does not name the jet and the life that fired it, as an AIM-120 does: its dart would read as a stray")
+	}
 	for tick := 0; tick < 60*12; tick++ {
 		allowed.Step(uint64(tick), nil)
 		// (no per-tick re-pin: teleporting the target reads as impossible LOS
@@ -3252,6 +3255,49 @@ func TestDartsCarryTheMotor(t *testing.T) {
 	}
 }
 
+// TestStrayDarts: a round the slot's present jet did not fire - its pilot
+// left, and a newcomer holds the slot - is flagged a stray in its dart, so no
+// client takes it for his own, and it gets no own round's rank, whatever the
+// newcomer's weapon view names (#290). A round his own jet fired is his.
+func TestStrayDarts(t *testing.T) {
+	i := build(t, "furball", map[string]any{"missiles": true}, 2)
+	me := i.aircraft[0]
+	at := me.model.State.Position
+	gone := &craft{} // the jet of a pilot who held this slot before him
+	stray := &missile{shooter: 0, launcher: gone, target: 1, number: 31, position: at.Add(flight.Vec3{X: 50000}), life: 10, radar: &round.Model{}}
+	own := &missile{shooter: 0, launcher: me, target: 1, number: 32, position: at.Add(flight.Vec3{X: 60000}), life: 10, radar: &round.Model{}}
+	i.flying = []*missile{stray, own}
+	for k := range 5 {
+		i.flying = append(i.flying, &missile{shooter: 1, target: -1, number: uint64(41 + k), position: at.Add(flight.Vec3{Z: float64(1000 * (k + 1))}), life: 10})
+	}
+	sent := func() map[uint16]byte {
+		poses, _ := i.Snapshot(1)["poses"].(map[int]any)
+		mine, _ := poses[0].(map[string]any)
+		darts, _ := mine["missiles"].([]byte)
+		flags := map[uint16]byte{}
+		for k := 0; k+dart_record <= len(darts); k += dart_record {
+			flags[binary.LittleEndian.Uint16(darts[k+26:])] = darts[k+25]
+		}
+		return flags
+	}
+	got := sent()
+	if f, ok := got[32]; !ok || f&2 != 0 {
+		t.Errorf("his own round: sent %v, flags %08b; want it sent and not a stray", ok, f)
+	}
+	if _, ok := got[31]; ok {
+		t.Errorf("darts %v carry the stray ahead of nearer rounds: it was ranked as his own", got)
+	}
+	me.watched = 31 + 1
+	if _, ok := sent()[31]; ok {
+		t.Error("the newcomer's weapon view named the stray up the list")
+	}
+	me.watched = 0
+	i.flying = []*missile{stray}
+	if f := sent()[31]; f&2 == 0 {
+		t.Errorf("the stray's flags %08b, want the stray bit set", f)
+	}
+}
+
 // watching reads the weapon view's dart from a sample: one past its number,
 // and 0 for none or for anything that is not a dart's number (#285).
 func TestWatching(t *testing.T) {
@@ -3259,8 +3305,25 @@ func TestWatching(t *testing.T) {
 		value any
 		want  int
 	}{{float64(7), 8}, {uint64(0), 1}, {int64(65535), 65536}, {float64(-1), 0}, {float64(65536), 0}, {"7", 0}, {nil, 0}} {
-		if got := watching(map[string]any{"watched": c.value}); got != c.want {
+		if got := watching(map[string]any{"watched": c.value}, 5); got != c.want {
 			t.Errorf("watching(%v) = %d, want %d", c.value, got, c.want)
+		}
+	}
+	// Only a datagram's newest sample carries it: an older one, flown first
+	// after a lost datagram, keeps the round being ridden.
+	if got := watching(map[string]any{"status": 1.0}, 5); got != 5 {
+		t.Errorf("a sample without the field read %d, want the 5 before it", got)
+	}
+	// Through the tick: the round named by one tick's newest sample outlives a
+	// tick whose newest carries none, and an explicit -1 lets it go.
+	i := build(t, "furball", map[string]any{"missiles": true}, 1)
+	for tick, c := range []struct {
+		data map[string]any
+		want int
+	}{{map[string]any{"watched": 4.0}, 5}, {map[string]any{}, 5}, {map[string]any{"watched": -1.0}, 0}} {
+		i.Step(uint64(tick), map[int][]game.Input{0: {{Sequence: uint32(tick + 1), Data: c.data}}})
+		if got := i.aircraft[0].watched; got != c.want {
+			t.Errorf("tick %d with %v: watched %d, want %d", tick, c.data, got, c.want)
 		}
 	}
 }

@@ -1301,9 +1301,17 @@ func designated(data map[string]any) int {
 }
 
 // watching reads the dart number the pilot's weapon view rides (#285), one
-// past it: 0 for none, or for anything that is not a dart's number.
-func watching(data map[string]any) int {
-	number, ok := whole(data["watched"])
+// past it: 0 for none (-1), or for anything that is not a dart's number. A
+// sample without the field keeps the one before: only the newest sample of a
+// datagram carries it, and after a lost datagram the next one's older samples
+// are flown first, so reading their silence as none dropped the ridden round
+// from the six darts for a tick, which ends the client's watch.
+func watching(data map[string]any, previous int) int {
+	value, present := data["watched"]
+	if !present {
+		return previous
+	}
+	number, ok := whole(value)
 	if !ok || number < 0 || number > 65535 {
 		return 0
 	}
@@ -1368,7 +1376,7 @@ func (i *instance) Step(tick uint64, inputs map[int][]game.Input) {
 		}
 		previous := a.latest                                // edges span the batch boundary: a held button is one press, not one per sample
 		a.sight, a.slaved = sighted(list[len(list)-1].Data) // the newest sample carries it, as it does the status
-		a.watched = watching(list[len(list)-1].Data)
+		a.watched = watching(list[len(list)-1].Data, a.watched)
 		for _, sample := range list {
 			if waiting {
 				break
@@ -1559,6 +1567,8 @@ func (i *instance) Step(tick uint64, inputs map[int][]game.Input) {
 					a.model = flight.New(respawned, i.environment, i.chart.world)
 				}
 				a.model.State.Damage = flight.DamageState{} // a fresh jet
+				// The stores a jettison shed come back with the new life.
+				i.regrant(slot, a)
 				a.arm(i.fill(a.player.Stores))
 				a.rearm() // full grant again, tanks refilled — every spawn is a fresh request/clamp cycle (#17)
 				// Trimmed as it flies: whole and armed first, not the last life's
@@ -2297,6 +2307,8 @@ func (i *instance) launch(slot int, a *craft, uncooled bool) bool {
 	}
 	i.flying = append(i.flying, &missile{
 		shooter:  slot,
+		launcher: a,
+		deaths:   a.deaths,
 		target:   best,
 		position: place,
 		velocity: separation,
@@ -2988,8 +3000,9 @@ const (
 	// then the slot whose pilot was lost and the wreck's number (derelicts).
 	wreck_record = 36
 	// dart_record is the packed missile: position from the recipient, velocity,
-	// the shooter with the round's kind in its high bit, the motor's burn, and
-	// the round's own number (its launch count, low 16 bits), which is what
+	// the shooter with the round's kind in its high bit, the flags (the motor's
+	// burn, and a stray the slot's present jet did not fire), and the round's
+	// own number (its launch count, low 16 bits), which is what
 	// lets a client keep one RWR symbol per round (#253). The client's
 	// darts.ts DART_STRIDE must match, in the same release.
 	dart_record = 28
@@ -3480,11 +3493,12 @@ func (i *instance) Snapshot(tick uint64) map[string]any {
 				Z: (m.position.Z - me.model.State.Position.Z),
 			}.Length()
 			rank := 2
-			if m.radar != nil && m.shooter == self && me.watched > 0 && int(uint16(m.number)) == me.watched-1 {
+			mine := m.radar != nil && m.shooter == self && (m.launcher == nil || m.launcher == me) // his own: fired from his slot by his jet, not by a pilot who held the slot before him
+			if mine && me.watched > 0 && int(uint16(m.number)) == me.watched-1 {
 				rank = -1 // his own round only: a number naming another's would hand a modified client a far round's track
 			} else if m.target == self {
 				rank = 0
-			} else if m.radar != nil && m.shooter == self {
+			} else if mine {
 				rank = 1
 			}
 			shots = append(shots, shot{m, d, rank})
@@ -3514,6 +3528,9 @@ func (i *instance) Snapshot(tick uint64) map[string]any {
 			}
 			if sh.m.burning() {
 				d[25] |= 1 // the motor still burns: the flame a client draws at its nozzle
+			}
+			if sh.m.launcher != nil && i.aircraft[sh.m.shooter] != sh.m.launcher {
+				d[25] |= 2 // a stray: the slot's jet did not fire it (its pilot left, and the slot is empty or another's), so no client takes it for his own
 			}
 			binary.LittleEndian.PutUint16(d[26:], uint16(sh.m.number)) // the round's own name, so a symbol follows it rather than its range (#253)
 			darts = append(darts, d[:]...)
