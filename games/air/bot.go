@@ -1465,6 +1465,9 @@ func (i *instance) decide(slot int, a *craft, tick uint64) {
 		b.noticed, b.judged = nil, nil
 	}
 	for _, m := range i.flying {
+		if m.spent() {
+			continue // its time ran out: it falls, guiding at no one, and nothing it does can hurt (#302)
+		}
 		direction, distance := i.bearing(me.Position, m.position)
 		if b.judged == nil {
 			b.noticed, b.judged = map[uint64]bool{}, map[uint64]bool{}
@@ -2924,7 +2927,7 @@ func (i *instance) committed(slot int, a *craft, target int) bool {
 		return false
 	}
 	for _, m := range i.flying {
-		if m.target != target || m.loose || m.shooter == slot {
+		if m.target != target || m.loose || m.spent() || m.shooter == slot {
 			continue
 		}
 		if shooter := i.aircraft[m.shooter]; shooter != nil && shooter.team == a.team {

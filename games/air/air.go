@@ -189,6 +189,7 @@ const (
 	missile_thrust = 260.0  // m/s² net boost acceleration (ΔV ≈ +780)
 	missile_dragk  = 5.0e-5 // base drag: dv/dt = -k·v² (about -45 m/s² at Mach 2.7)
 	missile_life   = 20.0   // s battery/coolant; energy death usually wins first
+	missile_coast  = 4.0    // s a spent 9M coasts before its timed fuze blows it up (#302): the AIM-9B/J's power was out at 22-24 s and it self-destructed at 27-28 s
 	missile_fuse   = 12.0   // m, proximity fuse envelope (battle grades the warhead inside)
 	missile_arm    = 0.6    // s of flight before the FUSE arms; the seeker and the fins work from separation (#207)
 	missile_range  = 5000.0 // rear-aspect acquisition range (m); weak head-on
@@ -670,6 +671,12 @@ type missile struct {
 
 // burning reports whether a round's motor still burns: the AIM-120's
 // propellant, the 9M's boost.
+// spent reports whether a round's time has run out (#302): its seeker, its fins
+// and its fuse are gone, and it only falls, an AIM-120 to the sea and a 9M to
+// its self-destruct. It can hurt no one, and nothing answers it as a threat.
+// An AIM-120's life is its battery's (fly_radar).
+func (m *missile) spent() bool { return m.life <= 0 }
+
 func (m *missile) burning() bool {
 	if m.radar != nil {
 		return m.radar.Fuel > 0
@@ -1253,12 +1260,26 @@ var axes = [...]string{"pitch", "roll", "yaw", "throttle", "speedbrake", "reheat
 
 var switches = [...]string{"brake", "bypass", "retract", "emergency", "mechanical", "spin", "uncooled", "reset", "onspeed", "reverted", "unlocked", "gear", "hook", "probe", "eject", "override", "dump", "port", "starboard", "fire", "flare", "chaff", "missile", "radar", "visual", "jammer", "solo", "extinguish"}
 
+// carried names every control the record holds: a sample with the record
+// takes them from it alone.
+var carried = func() map[string]bool {
+	named := map[string]bool{"controls": true, "wing": true, "centre": true, "steering": true, "flap": true, "track": true}
+	for _, name := range axes {
+		named[name] = true
+	}
+	for _, name := range switches {
+		named[name] = true
+	}
+	return named
+}()
+
 // unpack reads a sample's packed controls into the named fields input() and
 // the rest of Step read, beside the keys the sample carries itself: its
 // sequence and steps, and on the newest its status, the seeker's line and the
 // round the weapon view rides. A sample without the record is read as it
-// stands (a test's); one whose record is not the size the client writes holds
-// nothing, no axis and no switch.
+// stands (a test's); with the record, a control named beside it is not read,
+// and a record not the size the client writes holds nothing, no axis and no
+// switch.
 func unpack(data map[string]any) map[string]any {
 	raw, present := data["controls"]
 	if !present {
@@ -1266,7 +1287,7 @@ func unpack(data map[string]any) map[string]any {
 	}
 	out := make(map[string]any, len(data)+len(axes)+8)
 	for k, v := range data {
-		if k != "controls" {
+		if !carried[k] {
 			out[k] = v
 		}
 	}
@@ -2659,7 +2680,32 @@ func (i *instance) pursue(dt float64, tick uint64) {
 		if target != nil && target.model != nil {
 			seen = target.model.State.Position.Subtract(target.model.State.Velocity.Scale(dt))
 		}
-		if m.life <= 0 || (m.target >= 0 && target == nil) {
+		if m.target >= 0 && target == nil {
+			m.life = math.Min(m.life, 0) // its target has left the session: its guidance gives up and it coasts to its self-destruct (#302), never onto whoever takes the slot next
+		}
+		if m.spent() {
+			// Spent (#302): the gas generator is out, so the seeker and the
+			// fins are dead and the fuse safe. The round coasts on, falling,
+			// until its timed fuze blows it up, as the Sidewinder's does.
+			// Before, it vanished where its time ran out.
+			m.loose = true // nothing reads the lure's clock once it is loose
+			through := m.velocity.Subtract(wind)
+			speed = through.Length()
+			m.velocity = wind.Add(through.Scale(math.Max(speed-missile_dragk*speed*speed*dt, 60) / math.Max(speed, 1e-6)))
+			m.velocity = m.velocity.Add(i.environment.Theatre().Up(m.position).Scale(-9.80665 * dt))
+			m.position = m.position.Add(m.velocity.Scale(dt))
+			if m.life <= -missile_coast {
+				i.events = append(i.events, map[string]any{
+					"kind":     "destruct",
+					"slot":     m.shooter, // its shooter's client flies its own 9Ms as local visuals, which burst on their own
+					"position": []float64{m.position.X, m.position.Y, m.position.Z},
+				})
+				continue
+			}
+			if i.environment.Theatre().Altitude(m.position) <= 0 {
+				continue // splashed
+			}
+			alive = append(alive, m)
 			continue
 		}
 		// Flare seduction: inside the window, an aspect-graded roll — tempered
@@ -2821,7 +2867,7 @@ func (i *instance) pursue(dt float64, tick uint64) {
 				// Energy death: coasting below convergence speed, opening — done.
 				// Both speeds are through the air.
 				if m.burn <= 0 && tracking && speed < target.model.State.Velocity.Subtract(flight.Wind(target.model.State.Position, clock, i.environment)).Length()+60 && closing < 40 {
-					continue
+					m.life = 0 // its guidance gives up, and it coasts to its self-destruct as a round out of time does (#302): it vanished here before
 				}
 			}
 		}
@@ -3011,7 +3057,7 @@ func (i *instance) settle(tick uint64) {
 // it is starved out or reaches the fuel: each of them ends.
 func (i *instance) undecided(d *verdict, tick uint64) bool {
 	for _, m := range i.flying {
-		if m.shooter == d.loser && m.number <= d.launched {
+		if m.shooter == d.loser && m.number <= d.launched && !m.spent() { // a spent round can hurt no one (#302)
 			return true
 		}
 	}
@@ -3062,9 +3108,13 @@ const (
 	// the shooter with the round's kind in its high bit, the flags (the motor's
 	// burn, and a stray the slot's present jet did not fire), and the round's
 	// own number (its launch count, low 16 bits), which is what
-	// lets a client keep one RWR symbol per round (#253). The client's
-	// darts.ts DART_STRIDE must match, in the same release.
-	dart_record = 28
+	// lets a client keep one RWR symbol per round (#253). Flag bit 5 says
+	// its time has run out (#302), on every round. On the recipient's
+	// own AIM-120s alone it also carries what his weapon view shows (#298):
+	// the seeker's phase in flag bits 2-3, a chaff hold in bit 4, and at byte
+	// 28 the slot the round goes for, 0xff for none and on every other round.
+	// The client's darts.ts DART_STRIDE must match, in the same release.
+	dart_record = 29
 	// pose_record is the packed aircraft. The uint16 at 35 is the gun
 	// expenditure, which is what lets a recipient's recording say how much
 	// anyone else shot: a client can see a neighbour's trigger flag at 20 Hz
@@ -3087,12 +3137,13 @@ const (
 	roving = 6  // far-tail remotes rotated through per snapshot, while the poses datagram has room for them (budget)
 
 	// budget is the bytes a poses datagram is held to (#296): QUIC starts at
-	// 1,280-byte packets, about 1,250 bytes of datagram before path MTU
-	// discovery raises it, and a larger one is dropped unsent. Self, the whole
-	// sticky set, the far window and six missiles came to about 1,480. The poses
-	// it carries are those that fit beside its missiles, nearest first: the far
-	// window gives way first, then the farthest of the sticky set, which stays
-	// sticky and rides again when the missiles have gone.
+	// 1,280-byte packets, about 1,239 bytes of datagram before path MTU
+	// discovery raises it, and a larger one is refused and goes on the control
+	// stream instead (transmit), late and behind anything queued there. Self,
+	// the whole sticky set, the far window and six missiles came to about
+	// 1,480. The poses it carries are those that fit beside its missiles: the
+	// far window narrows to what fits, and where that would visit the far
+	// aircraft too slowly the sticky set's farthest members join it.
 	budget = 1200
 	// envelope is the poses datagram's CBOR around its two byte strings at
 	// most: the map, its five keys, "poses", a tick at its widest, the byte
@@ -3490,6 +3541,85 @@ func (i *instance) Snapshot(tick uint64) map[string]any {
 		for n, entry := range near_by {
 			others[n] = entry.slot
 		}
+		origin := me.model.State.Position // every position below is sent from here, which goes in full
+		// The recipient's missiles, dart_record bytes each, capped at 6 as the
+		// client's darts.ts DART_MOST is: the AIM-120 of his own his weapon
+		// view rides (#285), then the rounds after him, then his other
+		// AIM-120s, which his client draws, then the rest, each nearest first.
+		// By range alone his own round in flight dropped out mid-flight once
+		// six others were nearer, and with seven of his own aloft the oldest,
+		// the farthest, went first. The datagram has no room for more.
+		type shot struct {
+			m    *missile
+			d    float64
+			rank int
+			mine bool
+		}
+		shots := make([]shot, 0, len(i.flying))
+		for _, m := range i.flying {
+			d := flight.Vec3{
+				X: (m.position.X - me.model.State.Position.X),
+				Y: m.position.Y - me.model.State.Position.Y,
+				Z: (m.position.Z - me.model.State.Position.Z),
+			}.Length()
+			rank := 2
+			mine := m.radar != nil && m.shooter == self && (m.launcher == nil || m.launcher == me) // his own: fired from his slot by his jet, not by a pilot who held the slot before him
+			if mine && me.watched > 0 && int(uint16(m.number)) == me.watched-1 {
+				rank = -1 // his own round only: a number naming another's would hand a modified client a far round's track
+			} else if m.spent() {
+				rank = 3 // falling, guiding at no one (#302): every live round goes before it, those at him above all
+			} else if m.target == self {
+				rank = 0
+			} else if mine {
+				rank = 1
+			}
+			shots = append(shots, shot{m, d, rank, mine})
+		}
+		sort.Slice(shots, func(x, y int) bool {
+			if shots[x].rank != shots[y].rank {
+				return shots[x].rank < shots[y].rank
+			}
+			return shots[x].d < shots[y].d
+		})
+		if len(shots) > 6 {
+			shots = shots[:6]
+		}
+		darts := make([]byte, 0, len(shots)*dart_record)
+		for _, sh := range shots {
+			var d [dart_record]byte
+			offset := sh.m.position.Subtract(origin)
+			binary.LittleEndian.PutUint32(d[0:], math.Float32bits(float32(offset.X)))
+			binary.LittleEndian.PutUint32(d[4:], math.Float32bits(float32(offset.Y)))
+			binary.LittleEndian.PutUint32(d[8:], math.Float32bits(float32(offset.Z)))
+			binary.LittleEndian.PutUint32(d[12:], math.Float32bits(float32(sh.m.velocity.X)))
+			binary.LittleEndian.PutUint32(d[16:], math.Float32bits(float32(sh.m.velocity.Y)))
+			binary.LittleEndian.PutUint32(d[20:], math.Float32bits(float32(sh.m.velocity.Z)))
+			d[24] = byte(sh.m.shooter) // the client hides its own heaters' darts (it flies a launch visual for those) and draws its own AIM-120s and everyone else's
+			if sh.m.radar != nil {
+				d[24] |= 0x80 // the round's KIND rides the shooter byte's high bit (#27): slot_most keeps every slot inside seven bits, so the bit is free
+			}
+			if sh.m.burning() {
+				d[25] |= 1 // the motor still burns: the flame a client draws at its nozzle
+			}
+			if sh.m.launcher != nil && i.aircraft[sh.m.shooter] != sh.m.launcher {
+				d[25] |= 2 // a stray: the slot's jet did not fire it (its pilot left, and the slot is empty or another's), so no client takes it for his own
+			}
+			if sh.m.spent() {
+				d[25] |= 32 // its time has run out (#302): it falls guiding at no one, and no warning receiver answers it
+			}
+			binary.LittleEndian.PutUint16(d[26:], uint16(sh.m.number)) // the round's own name, so a symbol follows it rather than its range (#253)
+			d[28] = 0xff
+			if sh.mine {
+				d[25] |= byte(sh.m.radar.Phase&3) << 2 // midcourse, active, pitbull or loose: the state his weapon view names
+				if sh.m.radar.Held() {
+					d[25] |= 16 // on a chaff cloud
+				}
+				if sh.m.target >= 0 && sh.m.target < 0xff {
+					d[28] = byte(sh.m.target) // the jet it goes for, which his weapon view marks and looks at
+				}
+			}
+			darts = append(darts, d[:]...)
+		}
 		picked := others
 		if len(others) > near {
 			// Sticky near set with hysteresis: enter at rank <= near, leave past
@@ -3528,83 +3658,35 @@ func (i *instance) Snapshot(tick uint64) map[string]any {
 					far = append(far, slot)
 				}
 			}
-			cycle := 1
-			if len(far) > 0 { // the sticky set can hold every other aircraft, leaving nothing to rotate
-				cycle = (len(far) + roving - 1) / roving
+			// What fits beside the missiles (budget): the sticky set at the full
+			// rate and a window of the rest rotated through it. A window too
+			// narrow to visit every other aircraft inside a second takes its
+			// room from the sticky set's farthest members, which join the
+			// rotation: slower updates, never none. A client drops a jet it has
+			// not heard of for two seconds, and a cut that fell on the window's
+			// tail left the same far aircraft, and a full set's farthest members,
+			// unsent for as long as missiles flew.
+			room := (budget-envelope-len(darts))/pose_record - 1
+			floor := min(roving, (len(others)+19)/20) // snapshots run at 20 Hz
+			window := min(roving, room-len(set))
+			if window < floor {
+				keep := max(room-floor, 0)
+				if keep < len(set) {
+					far = append(append(make([]int, 0, len(set)-keep+len(far)), set[keep:]...), far...)
+					set = set[:keep]
+				}
+				window = min(floor, room-len(set))
 			}
-			at := int(tick/3%uint64(cycle)) * roving // snapshots fire every 3 ticks (60/20): advance one window per snapshot, no skipped stretches
-			stop := at + roving
-			if stop > len(far) {
-				stop = len(far)
+			picked = set
+			if window > 0 && len(far) > 0 { // the sticky set can hold every other aircraft, leaving nothing to rotate
+				cycle := (len(far) + window - 1) / window
+				at := int(tick/3%uint64(cycle)) * window // snapshots fire every 3 ticks (60/20): advance one window per snapshot, no skipped stretches
+				picked = append(set, far[at:min(at+window, len(far))]...)
 			}
-			picked = append(set, far[at:stop]...)
 		}
-		origin := me.model.State.Position // every position below is sent from here, which goes in full
-		// The recipient's missiles, dart_record bytes each, capped at 6 as the
-		// client's darts.ts DART_MOST is: the AIM-120 of his own his weapon
-		// view rides (#285), then the rounds after him, then his other
-		// AIM-120s, which his client draws, then the rest, each nearest first.
-		// By range alone his own round in flight dropped out mid-flight once
-		// six others were nearer, and with seven of his own aloft the oldest,
-		// the farthest, went first. The datagram has no room for more.
-		type shot struct {
-			m    *missile
-			d    float64
-			rank int
-		}
-		shots := make([]shot, 0, len(i.flying))
-		for _, m := range i.flying {
-			d := flight.Vec3{
-				X: (m.position.X - me.model.State.Position.X),
-				Y: m.position.Y - me.model.State.Position.Y,
-				Z: (m.position.Z - me.model.State.Position.Z),
-			}.Length()
-			rank := 2
-			mine := m.radar != nil && m.shooter == self && (m.launcher == nil || m.launcher == me) // his own: fired from his slot by his jet, not by a pilot who held the slot before him
-			if mine && me.watched > 0 && int(uint16(m.number)) == me.watched-1 {
-				rank = -1 // his own round only: a number naming another's would hand a modified client a far round's track
-			} else if m.target == self {
-				rank = 0
-			} else if mine {
-				rank = 1
-			}
-			shots = append(shots, shot{m, d, rank})
-		}
-		sort.Slice(shots, func(x, y int) bool {
-			if shots[x].rank != shots[y].rank {
-				return shots[x].rank < shots[y].rank
-			}
-			return shots[x].d < shots[y].d
-		})
-		if len(shots) > 6 {
-			shots = shots[:6]
-		}
-		darts := make([]byte, 0, len(shots)*dart_record)
-		for _, sh := range shots {
-			var d [dart_record]byte
-			offset := sh.m.position.Subtract(origin)
-			binary.LittleEndian.PutUint32(d[0:], math.Float32bits(float32(offset.X)))
-			binary.LittleEndian.PutUint32(d[4:], math.Float32bits(float32(offset.Y)))
-			binary.LittleEndian.PutUint32(d[8:], math.Float32bits(float32(offset.Z)))
-			binary.LittleEndian.PutUint32(d[12:], math.Float32bits(float32(sh.m.velocity.X)))
-			binary.LittleEndian.PutUint32(d[16:], math.Float32bits(float32(sh.m.velocity.Y)))
-			binary.LittleEndian.PutUint32(d[20:], math.Float32bits(float32(sh.m.velocity.Z)))
-			d[24] = byte(sh.m.shooter) // the client hides its own heaters' darts (it flies a launch visual for those) and draws its own AIM-120s and everyone else's
-			if sh.m.radar != nil {
-				d[24] |= 0x80 // the round's KIND rides the shooter byte's high bit (#27): slot_most keeps every slot inside seven bits, so the bit is free
-			}
-			if sh.m.burning() {
-				d[25] |= 1 // the motor still burns: the flame a client draws at its nozzle
-			}
-			if sh.m.launcher != nil && i.aircraft[sh.m.shooter] != sh.m.launcher {
-				d[25] |= 2 // a stray: the slot's jet did not fire it (its pilot left, and the slot is empty or another's), so no client takes it for his own
-			}
-			binary.LittleEndian.PutUint16(d[26:], uint16(sh.m.number)) // the round's own name, so a symbol follows it rather than its range (#253)
-			darts = append(darts, d[:]...)
-		}
-		// The poses that fit beside the missiles (budget), self among them:
-		// picked runs nearest first, the sticky set then the far window, so the
-		// cut falls on the farthest.
+		// The poses that fit beside the missiles (budget), self among them: the
+		// window above is sized to fit, so this guards a sky of no more than
+		// near others, sent whole.
 		if room := (budget-envelope-len(darts))/pose_record - 1; len(picked) > room {
 			picked = picked[:max(room, 0)]
 		}

@@ -93,12 +93,12 @@ func felled(c *craft) bool { return c.model == nil || !c.alive }
 // first step. Slots fix the ends - the bots fill theirs in tier order, so the
 // stronger always took the same end, and a joined pilot always takes slot 0's -
 // and the ends are not equal. The clutter notch is the sea's, so a jet
-// notching a round holds a beam over the ground, and with the match's wind
-// along the line that beam carries it away from the round through the air at
-// the east end and toward it at the west: the east jet stays pinned longer.
-// How much that decides moves with the bots and the fit: two experts held to
-// their ends once split 16-32 to the west over 48 seeds (23-25 in still air),
-// and on 2026-12-07 22-26. The swap keeps a ladder from depending on it.
+// notching a round holds a beam over the ground, and the match's wind carries
+// that beam away from the round through the air at one end and toward it at
+// the other, by how far the wind lies along the line. When every line ran
+// east-west (before the drawn bearing) two experts held to their ends split
+// 16-32 to the west over 48 seeds (23-25 in still air), and 22-26 on
+// 2026-12-07. The swap keeps a ladder from depending on it.
 func ends(a, b *craft, seed uint64) {
 	if seed%2 == 0 {
 		return
@@ -461,10 +461,22 @@ func TestJoustPosthumous(t *testing.T) {
 	t.Run("a heater that never finds the winner", func(t *testing.T) {
 		i, winner := fallen(t, -3000, heater) // fired ahead, the winner astern: it flies out its twenty seconds
 		i.debris = nil
-		if flew, end := aloft(i, func() int { return len(i.flying) }); flew == 0 || !winner.alive {
+		// The joust waits for the heater's guidance, not its coast: a spent
+		// round flies on to its self-destruct but can hurt no one.
+		live := func() (n int) {
+			for _, m := range i.flying {
+				if !m.spent() {
+					n++
+				}
+			}
+			return n
+		}
+		if flew, end := aloft(i, live); flew == 0 || !winner.alive {
 			t.Fatalf("the heater flew %d ticks, the winner alive %v: this case needs it to fly and not reach him", flew, winner.alive)
 		} else if end != flew+1 {
-			t.Errorf("finished at tick %d, the heater last in the air at %d", end, flew)
+			t.Errorf("finished at tick %d, the heater last guided at %d", end, flew)
+		} else if len(i.flying) == 0 {
+			t.Error("the heater was dropped at the end of its guidance; it should coast on")
 		}
 		outcome(t, i, 0, 1)
 	})
@@ -736,6 +748,7 @@ func TestJoustSeated(t *testing.T) {
 			{"a missile launched by the kill", nil, []*missile{{shooter: 1, target: 0, number: d.launched, life: missile_life}}, true},
 			{"a round fired after the kill", []battle.Round{{Shooter: 1, Born: later}}, nil, false},
 			{"a missile launched after the kill", nil, []*missile{{shooter: 1, target: 0, number: d.launched + 1, life: missile_life}}, false},
+			{"a missile launched by the kill, spent and coasting (#302)", nil, []*missile{{shooter: 1, target: 0, number: d.launched, life: -1}}, false},
 		} {
 			i.rounds, i.flying = c.rounds, c.flying
 			if got := i.undecided(d, later); got != c.want {
@@ -1693,6 +1706,72 @@ func TestTeamsMissileCall(t *testing.T) {
 	}
 	if !at.called || calls != 1 {
 		t.Fatalf("launch at the human: called %v with %d radio calls, want one", at.called, calls)
+	}
+}
+
+// TestSpentRoundsThreatenNoOne (#302): a round whose time is out guides at no
+// one, so no bot breaks for it, no wingman calls it at his mate, and a
+// teammate's spent AIM-120 commits no one to its target.
+func TestSpentRoundsThreatenNoOne(t *testing.T) {
+	setup := func() (*instance, *craft, *craft, *craft) {
+		g := New()
+		made, _ := g.Create(game.Session{Identifier: "plume", Game: "air", Mode: "teams", Capacity: 16, Seed: 9,
+			Parameters: map[string]any{"missiles": true, "weapons": "fox2", "bots": map[string]any{
+				"red":  map[string]any{"expert": 2.0},
+				"blue": map[string]any{"drone": 1.0},
+			}}})
+		i := made.(*instance)
+		i.Join(game.Player{Name: "human", Slot: 0, Team: "red"})
+		return i, i.aircraft[98], i.aircraft[99], i.aircraft[0]
+	}
+	base := flight.Vec3{X: 0, Y: 4000, Z: 0}
+	fly := func(i *instance, lead, wing, human *craft, ticks uint64, each func()) {
+		for tick := uint64(1); tick <= ticks; tick++ {
+			aloft(lead, base, flight.Vec3{X: 220})
+			aloft(wing, base.Add(flight.Vec3{Z: 1500}), flight.Vec3{X: 220})
+			aloft(human, base.Add(flight.Vec3{Z: 3000}), flight.Vec3{X: 220})
+			i.Step(tick, nil)
+			each()
+		}
+	}
+	radar := func(i *instance, at, velocity flight.Vec3, life float64) *round.Model {
+		r := round.New(at, velocity, nil, i.environment, 0)
+		r.Life = life
+		return r
+	}
+
+	// Called at his mate: the live round of TestTeamsMissileCall, spent.
+	i, lead, wing, human := setup()
+	at := base.Add(flight.Vec3{X: 2500, Z: 600})
+	called := &missile{shooter: 97, target: wing.player.Slot, number: 1, life: -1, position: at, velocity: flight.Vec3{X: -400}}
+	i.flying = []*missile{called}
+	fly(i, lead, wing, human, 30, func() {})
+	if called.called || wing.brain.noticed[1] {
+		t.Errorf("a spent round at the wing was called (called %v, noticed %v)", called.called, wing.brain.noticed[1])
+	}
+
+	// Coming at the wing 1 km out and closing: a live AIM-120 there is a threat
+	// to any tier; a spent one is not.
+	for _, life := range []float64{60, -1} {
+		i, lead, wing, human = setup()
+		at = base.Add(flight.Vec3{X: 1000, Z: 1500})
+		velocity := flight.Vec3{X: -600}
+		i.flying = []*missile{{shooter: 97, target: wing.player.Slot, number: 2, life: life, position: at, velocity: velocity, radar: radar(i, at, velocity, life)}}
+		alerted := false
+		fly(i, lead, wing, human, 30, func() { alerted = alerted || wing.brain.alert != 0 })
+		if alerted != (life > 0) {
+			t.Errorf("an AIM-120 with %.0f s of battery 1 km out and closing: the wing alerted %v", life, alerted)
+		}
+	}
+
+	// A teammate's AIM-120 at the target commits the section while it can
+	// guide, and not once it is spent.
+	i, lead, wing, _ = setup()
+	for _, life := range []float64{60, -1} {
+		i.flying = []*missile{{shooter: wing.player.Slot, target: 97, number: 3, life: life, position: base, velocity: flight.Vec3{X: 600}, radar: &round.Model{Phase: round.Active}}}
+		if got := i.committed(lead.player.Slot, lead, 97); got != (life > 0) {
+			t.Errorf("the wing's AIM-120 with %.0f s of battery at the target: committed %v", life, got)
+		}
 	}
 }
 
@@ -2682,7 +2761,8 @@ func TestDecoySecondLookHolds(t *testing.T) {
 
 // TestDecoySecondLookGivesUp: a coasting round that takes back a jet it can
 // no longer catch gives up on that tick, as one that had tracked him all along
-// does.
+// does. Giving up ends its guidance, not its flight: it coasts on to its
+// self-destruct (#302).
 func TestDecoySecondLookGivesUp(t *testing.T) {
 	dt := 1.0 / 60
 	for _, decoy := range []bool{false, true} {
@@ -2700,8 +2780,11 @@ func TestDecoySecondLookGivesUp(t *testing.T) {
 		if decoy && m.rejected == 0 {
 			t.Fatal("the second look did not take him back")
 		}
-		if len(i.flying) != 0 {
-			t.Errorf("a coasting round only 25 m/s faster than the jet it has (decoyed first %v) flew on", decoy)
+		if m.life > 0 {
+			t.Errorf("a coasting round only 25 m/s faster than the jet it has (decoyed first %v) guided on", decoy)
+		}
+		if len(i.flying) != 1 {
+			t.Errorf("the round that gave up (decoyed first %v) vanished in the air", decoy)
 		}
 		i.Close()
 	}
@@ -2811,6 +2894,20 @@ func TestUnpack(t *testing.T) {
 	if in := input(unpack(map[string]any{"throttle": 0.5})); in.Throttle != 0.5 {
 		t.Fatalf("a map with no record lost its throttle: %+v", in)
 	}
+	// Beside a record, a named control reads nothing: the record's off and
+	// none stand, and a record of the wrong size or kind holds nothing at all.
+	off := make([]byte, record)
+	off[8*len(axes)+4] = 0xff // no TWS shot
+	named := map[string]any{"fire": true, "missile": true, "track": 50.0, "pitch": 0.9, "throttle": 1.0}
+	for _, controls := range []any{off, off[:10], "text"} {
+		sample := map[string]any{"sequence": uint64(6), "controls": controls}
+		for k, v := range named {
+			sample[k] = v
+		}
+		if in := input(unpack(sample)); in != (flight.Inputs{Sequence: 6}) {
+			t.Errorf("controls %T with named keys beside it read %+v", controls, in)
+		}
+	}
 	// Step reads the record: the jet takes the packed throttle as its latest.
 	i, slot := hostileSession(t)
 	i.Step(1, map[int][]game.Input{slot: sample(map[string]any{"sequence": uint64(1), "controls": golden})})
@@ -2821,11 +2918,12 @@ func TestUnpack(t *testing.T) {
 
 // TestPosesBudget (#296): the poses datagram's worst case - the whole sticky
 // set (depart), the far window, six missiles and a tick at its widest - holds
-// to budget, which sits under the ~1,250 bytes a QUIC datagram carries before
+// to budget, which sits under the ~1,239 bytes a QUIC datagram carries before
 // path MTU discovery. Measured at a full sticky set with six missiles it ran
-// to about 1,480, and SendDatagram drops a datagram past the limit unsent. The
-// poses cut are the farthest; a recipient with nothing in flight keeps the far
-// window.
+// to about 1,480, and SendDatagram refuses a datagram past the limit, which
+// then goes late on the control stream. A recipient with nothing in flight and
+// a sticky set of near keeps the whole far window (TestPosesReachEveryone: no
+// aircraft is left out).
 func TestPosesBudget(t *testing.T) {
 	i := build(t, "furball", map[string]any{"missiles": true}, 100)
 	marshal := func(tick uint64, flock any) []byte {
@@ -2882,6 +2980,50 @@ func TestPosesBudget(t *testing.T) {
 	// beside it: the cut bites only past it.
 	if posed := len(quiet[i.slots()[0]].(map[string]any)["blob"].([]byte)) / pose_record; posed != 1+near+roving {
 		t.Fatalf("a quiet sky carries %d poses, want %d", posed, 1+near+roving)
+	}
+}
+
+// TestPosesReachEveryone: however full the sky, every other aircraft reaches a
+// recipient inside a second, the sticky set's farthest members joining the far
+// window when missiles leave too little room for it beside them. A client
+// drops a jet it has not heard of for two seconds, and a cut that took the
+// window's tail left the same far aircraft, and a full set's farthest members,
+// unsent for as long as missiles flew.
+func TestPosesReachEveryone(t *testing.T) {
+	i := build(t, "furball", map[string]any{"missiles": true}, 100)
+	me := i.aircraft[0]
+	at := me.model.State.Position
+	for _, slot := range i.slots() { // a still line away from him, nearest first by slot
+		if slot != 0 {
+			i.aircraft[slot].model.State.Position = at.Add(flight.Vec3{X: float64(slot) * 300})
+		}
+	}
+	for _, rounds := range []int{0, 3, 6} {
+		i.flying = nil
+		for k := 0; k < rounds; k++ {
+			i.flying = append(i.flying, &missile{shooter: 1, target: 2, number: uint64(k), position: at.Add(flight.Vec3{Z: float64(k+1) * 1000}), life: missile_life})
+		}
+		me.close = map[int]bool{}
+		for slot := 1; slot <= depart; slot++ { // a full sticky set
+			me.close[slot] = true
+		}
+		last, worst, snapshots := map[int]int{}, 0, 300
+		for n := 0; n < snapshots; n++ {
+			blob := i.Snapshot(uint64(n * 3))["poses"].(map[int]any)[0].(map[string]any)["blob"].([]byte)
+			for k := 0; k+pose_record <= len(blob); k += pose_record {
+				slot := int(blob[k])
+				worst = max(worst, n-last[slot])
+				last[slot] = n + 1
+			}
+		}
+		for _, slot := range i.slots() {
+			if slot != 0 {
+				worst = max(worst, snapshots-last[slot])
+			}
+		}
+		if worst > 20 { // 20 snapshots a second
+			t.Errorf("%d missiles: an aircraft went %d snapshots unsent, over a second", rounds, worst)
+		}
 	}
 }
 
@@ -3414,6 +3556,61 @@ func TestStrayDarts(t *testing.T) {
 	}
 }
 
+// TestDartsCarryTheWeaponView: on the recipient's own AIM-120s, and on no
+// other round, the record carries what his weapon view shows (#298): the
+// slot the round goes for at byte 28, the seeker's phase in flag bits 2-3
+// and a chaff hold in bit 4. Without them a match's weapon view could neither
+// look at nor mark what the round flies at, and could not name its state.
+func TestDartsCarryTheWeaponView(t *testing.T) {
+	i := build(t, "furball", map[string]any{"missiles": true}, 3)
+	me := i.aircraft[0]
+	at := me.model.State.Position
+	own := &missile{shooter: 0, launcher: me, target: 2, number: 4, position: at.Add(flight.Vec3{X: 3000}), velocity: flight.Vec3{X: 900}, life: 10, radar: &round.Model{Phase: round.Pitbull}}
+	theirs := &missile{shooter: 1, launcher: i.aircraft[1], target: 2, number: 5, position: at.Add(flight.Vec3{X: 4000}), velocity: flight.Vec3{X: 900}, life: 10, radar: &round.Model{Phase: round.Pitbull}}
+	stray := &missile{shooter: 0, launcher: &craft{}, target: 1, number: 6, position: at.Add(flight.Vec3{X: 5000}), velocity: flight.Vec3{X: 900}, life: 10, radar: &round.Model{Phase: round.Loose}}
+	heater := &missile{shooter: 0, launcher: me, target: 1, number: 7, position: at.Add(flight.Vec3{X: 6000}), velocity: flight.Vec3{X: 600}, life: 10, burn: 1}
+	i.flying = []*missile{own, theirs, stray, heater}
+	sent := func() map[uint16][]byte {
+		poses, _ := i.Snapshot(1)["poses"].(map[int]any)
+		mine, _ := poses[0].(map[string]any)
+		darts, _ := mine["missiles"].([]byte)
+		records := map[uint16][]byte{}
+		for k := 0; k+dart_record <= len(darts); k += dart_record {
+			records[binary.LittleEndian.Uint16(darts[k+26:])] = darts[k : k+dart_record]
+		}
+		return records
+	}
+	got := sent()
+	if len(got) != 4 {
+		t.Fatalf("%d records, want 4", len(got))
+	}
+	if d := got[4]; d[28] != 2 || int(d[25]>>2&3) != round.Pitbull || d[25]&16 != 0 {
+		t.Errorf("his own AIM-120: target byte %d, flags %08b; want slot 2, pitbull and no chaff", d[28], d[25])
+	}
+	for _, number := range []uint16{5, 6, 7} {
+		if d := got[number]; d[28] != 0xff || d[25]&0x1c != 0 {
+			t.Errorf("round %d, not his own AIM-120: target byte %d, flags %08b; want 0xff and none of the weapon view's bits", number, d[28], d[25])
+		}
+	}
+	own.target = -1 // a maddog that found nobody
+	if d := sent()[4]; d[28] != 0xff {
+		t.Errorf("a round with no target sends target byte %d, want 0xff", d[28])
+	}
+	// On a chaff cloud: the seeker took a bloom the target beamed.
+	target := i.aircraft[2].model.State
+	estimate := round.Target{Position: target.Position, Velocity: target.Velocity}
+	model := round.New(target.Position.Add(flight.Vec3{X: -6000}), flight.Vec3{X: 900}, &estimate, i.environment, target.Time)
+	model.Phase = round.Pitbull
+	beam := round.Target{Position: target.Position, Velocity: flight.Vec3{Z: 280}}
+	if !model.Distract(target.Position, beam) {
+		t.Fatal("the beaming target's chaff did not seduce the round")
+	}
+	own.radar, own.target = model, 2
+	if d := sent()[4]; d[25]&16 == 0 || int(d[25]>>2&3) != round.Active {
+		t.Errorf("a round on a chaff cloud sends flags %08b, want the chaff bit and the active phase", d[25])
+	}
+}
+
 // watching reads the weapon view's dart from a sample: one past its number,
 // and 0 for none or for anything that is not a dart's number (#285).
 func TestWatching(t *testing.T) {
@@ -3446,7 +3643,7 @@ func TestWatching(t *testing.T) {
 
 // The stride is the contract with apps/air/web/src/game/darts.ts DART_STRIDE.
 func TestDartRecordStride(t *testing.T) {
-	if dart_record != 28 {
+	if dart_record != 29 {
 		t.Errorf("dart_record = %d; darts.ts DART_STRIDE must be changed to match, in the same release", dart_record)
 	}
 }
@@ -4148,5 +4345,193 @@ func TestDoctrineFlareKeepsAThird(t *testing.T) {
 			}
 			i.Close()
 		}
+	}
+}
+
+// TestSpentHeaterCoasts (#302): a 9M whose time runs out coasts on, falling,
+// its seeker dead, and blows itself up missile_coast seconds later, naming the
+// shooter so his client, which flies its own 9Ms, does not burst it twice.
+// Before, it vanished in the air the tick its time ran out.
+func TestSpentHeaterCoasts(t *testing.T) {
+	i, _, m := missileRange(t, flight.Vec3{X: -30000, Y: 3000}, flight.Vec3{X: -200}) // a jet far behind: nothing to guide on
+	m.life, m.burn, m.flew = 0.5, 0, 2
+	start := m.position
+	dt := 1.0 / 60
+	gone := -1.0
+	for tick := 0; tick < 10*60; tick++ {
+		i.pursue(dt, uint64(tick))
+		if len(i.flying) == 0 {
+			gone = float64(tick+1) * dt
+			break
+		}
+		if float64(tick)*dt > 0.6 && !m.loose {
+			t.Fatal("a spent 9M is still guiding")
+		}
+	}
+	if gone < 0.5+missile_coast-0.05 || gone > 0.5+missile_coast+0.05 {
+		t.Fatalf("the spent 9M ended %.2f s after launch, want its self-destruct at %.1f s", gone, 0.5+missile_coast)
+	}
+	if fell := i.environment.Theatre().Altitude(start) - i.environment.Theatre().Altitude(m.position); fell < 50 {
+		t.Errorf("the spent 9M fell %.0f m in its four seconds of coasting", fell)
+	}
+	var burst map[string]any
+	for _, event := range i.events {
+		if event["kind"] == "destruct" {
+			burst = event
+		}
+	}
+	if burst == nil {
+		t.Fatal("the spent 9M ended with no destruct event")
+	}
+	at, _ := burst["position"].([]float64)
+	if burst["slot"] != 0 || len(at) != 3 || (flight.Vec3{X: at[0], Y: at[1], Z: at[2]}).Subtract(m.position).Length() > 1e-9 {
+		t.Errorf("destruct event %v, want slot 0 and the round's last position %+v", burst, m.position)
+	}
+}
+
+// TestSpentHeaterSplashes (#302): a spent 9M low over the water meets the sea
+// before its timed fuze, and ends there with no burst.
+func TestSpentHeaterSplashes(t *testing.T) {
+	i, _, m := missileRange(t, flight.Vec3{X: -30000, Y: 3000}, flight.Vec3{X: -200})
+	m.position = m.position.Add(i.environment.Theatre().Up(m.position).Scale(30 - i.environment.Theatre().Altitude(m.position)))
+	m.velocity = flight.Vec3{X: 500, Y: -20}
+	m.life, m.burn, m.flew = 0.1, 0, 2
+	dt := 1.0 / 60
+	gone := -1.0
+	for tick := 0; tick < 10*60; tick++ {
+		i.pursue(dt, uint64(tick))
+		if len(i.flying) == 0 {
+			gone = float64(tick+1) * dt
+			break
+		}
+	}
+	if gone < 0 || gone > 0.1+missile_coast-0.5 {
+		t.Fatalf("a spent 9M 30 m over the sea ended at %.2f s, want it in the water well before its self-destruct", gone)
+	}
+	for _, event := range i.events {
+		if event["kind"] == "destruct" {
+			t.Errorf("a 9M that met the sea burst: %v", event)
+		}
+	}
+}
+
+// TestOrphanHeaterCoasts (#302): a 9M whose target leaves the session gives
+// up its guidance and coasts to its self-destruct, as one out of time does;
+// it vanished there before, and it guides on no one who takes the slot.
+func TestOrphanHeaterCoasts(t *testing.T) {
+	i, _, m := missileRange(t, flight.Vec3{X: 2000, Y: 3000}, flight.Vec3{X: 200})
+	m.target = 40 // a slot nobody holds
+	dt := 1.0 / 60
+	gone := -1.0
+	for tick := 0; tick < 10*60; tick++ {
+		i.pursue(dt, uint64(tick))
+		if len(i.flying) == 0 {
+			gone = float64(tick+1) * dt
+			break
+		}
+		if !m.spent() || !m.loose {
+			t.Fatalf("a 9M whose target left is still guiding at %.2f s (life %.2f)", float64(tick+1)*dt, m.life)
+		}
+	}
+	if gone < missile_coast-0.05 || gone > missile_coast+0.05 {
+		t.Errorf("the 9M whose target left ended %.2f s on, want its self-destruct %.1f s on", gone, missile_coast)
+	}
+}
+
+// TestSpentHeaterIsSafe (#302): once its time is out the fuse is safe, so a
+// spent round passing through a jet does not burst on him.
+func TestSpentHeaterIsSafe(t *testing.T) {
+	i, target, m := missileRange(t, flight.Vec3{X: 300, Y: 3000}, flight.Vec3{X: 1}) // all but standing in its path, about a second out
+	target.condition.Damager = -1
+	m.life, m.burn, m.flew = 0.1, 0, 2
+	fly(i, target, 3)
+	if target.condition.Damager != -1 {
+		t.Fatal("a spent 9M burst on the jet it passed through")
+	}
+	if len(i.flying) != 1 {
+		t.Fatal("the spent 9M is gone before its self-destruct")
+	}
+	if !m.loose {
+		t.Error("a 9M spent with the jet in its seeker still reads as tracking: a bot watching it home holds its next shot")
+	}
+}
+
+// TestSpentAmraamFallsToTheSea (#302): an AIM-120 whose battery is out coasts
+// on, Loose, falling, until it meets the sea; no self-destruct. Before, it
+// vanished in the air when its battery died.
+func TestSpentAmraamFallsToTheSea(t *testing.T) {
+	i, _, _ := missileRange(t, flight.Vec3{X: -30000, Y: 3000}, flight.Vec3{X: -200})
+	shooter := i.aircraft[0]
+	at := flight.Vec3{Y: 400}
+	m := &missile{shooter: 0, launcher: shooter, target: -1, position: at, velocity: flight.Vec3{X: 300}, life: round.Battery, number: 9,
+		radar: round.New(at, flight.Vec3{X: 300}, nil, i.environment, 0)}
+	m.radar.Life = 0.1
+	i.flying = []*missile{m}
+	dt := 1.0 / 60
+	gone := -1.0
+	for tick := 0; tick < 60*60; tick++ {
+		i.pursue(dt, uint64(tick))
+		if len(i.flying) == 0 {
+			gone = float64(tick+1) * dt
+			break
+		}
+	}
+	if gone < 3 {
+		t.Fatalf("the spent AIM-120 ended %.1f s after launch, from 400 m: it did not fall to the sea", gone)
+	}
+	if altitude := i.environment.Theatre().Altitude(m.position); altitude > 0 {
+		t.Errorf("the spent AIM-120 ended %.0f m above the sea", altitude)
+	}
+	if m.radar.Phase != round.Loose {
+		t.Errorf("the spent AIM-120 ended in phase %d, want Loose", m.radar.Phase)
+	}
+	for _, event := range i.events {
+		if event["kind"] == "destruct" {
+			t.Error("a spent AIM-120 blew itself up: it has no self-destruct")
+		}
+	}
+}
+
+// TestDartsMarkTheSpent (#302): every round's record says whether its time is
+// out, in flag bit 5, so no client warns of a round that can no longer guide.
+func TestDartsMarkTheSpent(t *testing.T) {
+	i := build(t, "furball", map[string]any{"missiles": true}, 3)
+	me := i.aircraft[0]
+	at := me.model.State.Position
+	live := &missile{shooter: 1, launcher: i.aircraft[1], target: 0, number: 4, position: at.Add(flight.Vec3{X: 3000}), velocity: flight.Vec3{X: -600}, life: 10, burn: 1}
+	spent := &missile{shooter: 1, launcher: i.aircraft[1], target: 0, number: 5, position: at.Add(flight.Vec3{X: 4000}), velocity: flight.Vec3{X: -300}, life: -1}
+	radar := &missile{shooter: 2, launcher: i.aircraft[2], target: 0, number: 6, position: at.Add(flight.Vec3{X: 5000}), velocity: flight.Vec3{X: -300}, life: -1, radar: &round.Model{Phase: round.Loose}}
+	i.flying = []*missile{live, spent, radar}
+	poses, _ := i.Snapshot(1)["poses"].(map[int]any)
+	mine, _ := poses[0].(map[string]any)
+	darts, _ := mine["missiles"].([]byte)
+	flags := map[uint16]byte{}
+	for k := 0; k+dart_record <= len(darts); k += dart_record {
+		flags[binary.LittleEndian.Uint16(darts[k+26:])] = darts[k+25]
+	}
+	if len(flags) != 3 {
+		t.Fatalf("%d records, want 3", len(flags))
+	}
+	for number, want := range map[uint16]bool{4: false, 5: true, 6: true} {
+		if got := flags[number]&32 != 0; got != want {
+			t.Errorf("round %d: spent bit %v, want %v (flags %08b)", number, got, want, flags[number])
+		}
+	}
+
+	// Six spent rounds falling about him leave a live one at him, farther
+	// off, its place among the six; his own watched round keeps its place too.
+	i.flying = []*missile{live}
+	for n := uint64(10); n < 16; n++ {
+		i.flying = append(i.flying, &missile{shooter: 1, launcher: i.aircraft[1], target: 0, number: n, position: at.Add(flight.Vec3{X: float64(n) * 10}), velocity: flight.Vec3{X: -300}, life: -1})
+	}
+	poses, _ = i.Snapshot(2)["poses"].(map[int]any)
+	mine, _ = poses[0].(map[string]any)
+	darts, _ = mine["missiles"].([]byte)
+	found := false
+	for k := 0; k+dart_record <= len(darts); k += dart_record {
+		found = found || binary.LittleEndian.Uint16(darts[k+26:]) == 4
+	}
+	if !found {
+		t.Error("six spent rounds nearer him pushed the live round at him out of his six darts")
 	}
 }

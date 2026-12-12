@@ -96,6 +96,9 @@ type Model struct {
 	seen  bool        // moved holds a real sample
 	held  float64     // seconds left staring at a chaff cloud (0 = clean)
 
+	line      flight.Vec3 // a maddog's search line (#301): the way it left the rail, flown until its seeker finds a jet
+	searching bool        // launched with no estimate, and still finding nothing
+
 	level flight.Frame // the tangent frame the round flies in, laid under it
 	laid  flight.Vec3  // where, in the environment's frame, it was laid
 }
@@ -143,6 +146,7 @@ func (m *Model) carry(r flight.Rigid) {
 	m.Position, m.Velocity, m.Struck = r.Point(m.Position), r.Vector(m.Velocity), r.Point(m.Struck)
 	m.Estimate, m.Drift = r.Point(m.Estimate), r.Vector(m.Drift)
 	m.sight, m.moved, m.accel = r.Vector(m.sight), r.Vector(m.moved), r.Vector(m.accel)
+	m.line = r.Vector(m.line)
 }
 
 // Distract offers the seeker a chaff bloom, taken only when the seeker is
@@ -168,6 +172,7 @@ func (m *Model) Distract(bloom flight.Vec3, truth Target) bool {
 	}
 	m.Phase = Active
 	m.held = Hold
+	m.searching = false
 	m.Estimate = bloom
 	m.Drift = drift
 	m.Stale = 0
@@ -190,8 +195,14 @@ func New(position flight.Vec3, velocity flight.Vec3, estimate *Target, environme
 		m.Estimate = estimate.Position
 		m.Drift = estimate.Velocity
 	} else {
+		// A maddog (#301): nothing to fly at but the way it left the rail,
+		// its seeker hunting along it. Left at zero, the estimate steered
+		// every maddog that found nothing at the frame's origin, into the sea.
 		m.Phase = Active
 		m.Loft = false
+		m.searching = true
+		m.line = velocity.Normalize()
+		m.Estimate = position.Add(m.line.Scale(Activation))
 	}
 	return m
 }
@@ -267,6 +278,9 @@ func (m *Model) relative(from flight.Vec3, to flight.Vec3) flight.Vec3 {
 	return to.Subtract(from)
 }
 
+// Held reports whether the round is flying on a chaff cloud it took.
+func (m *Model) Held() bool { return m.held > 0 }
+
 // Range is the distance to the current estimate.
 func (m *Model) Range() float64 { return m.relative(m.Position, m.Estimate).Length() }
 
@@ -331,6 +345,19 @@ func (m *Model) step(dt float64, support *Target, truth *Target) bool {
 		m.Estimate = m.Estimate.Add(m.Drift.Scale(dt))
 		m.Stale += dt
 	}
+	if m.searching {
+		if support != nil {
+			m.searching = false // a datalink took it up: it flies the estimate it is handed
+		} else {
+			// The search line: the line it left the rail on, standing in the
+			// air (its point drifts with the wind, above), flown at a seeker's
+			// reach ahead of the round's place along it. Laid ahead of the
+			// round itself, the point sagged with it and the round sank 11 m/s
+			// for its whole flight; held on the line, the round climbs back.
+			on := m.Estimate.Add(m.line.Scale(m.Position.Subtract(m.Estimate).Dot(m.line)))
+			m.Estimate, m.Drift, m.Stale = on.Add(m.line.Scale(Activation)), m.Wind(), 0
+		}
+	}
 
 	// Phase transitions. The seeker turns on at the activation range against
 	// the ESTIMATE — a coasted estimate still schedules activation, which is
@@ -377,6 +404,7 @@ func (m *Model) step(dt float64, support *Target, truth *Target) bool {
 		m.Estimate = truth.Position
 		m.Drift = truth.Velocity
 		m.Stale = 0
+		m.searching = false
 		m.sight = unit // also keeps the PN state fresh so a beacon-drop hands over cleanly
 		// Homing on a jam is listening, not transmitting: the seeker turns its
 		// own radar on only inside the reach it has against a quiet target, as
@@ -412,6 +440,7 @@ func (m *Model) step(dt float64, support *Target, truth *Target) bool {
 			m.Estimate = truth.Position
 			m.Drift = truth.Velocity
 			m.Stale = 0
+			m.searching = false
 			if reach <= Terminal {
 				m.Phase = Pitbull
 				m.sight = unit
@@ -539,6 +568,22 @@ func (m *Model) integrate(dt float64, command flight.Vec3, speed float64, forwar
 	return true
 }
 
+// coast flies a spent round one step (#302): its battery is gone, and the
+// seeker, the fins and the fuse with it. It falls through the air under drag
+// and gravity, Loose, its life counting on below zero, until its caller finds
+// it in the sea. Before, the round vanished where its battery ran out.
+func (m *Model) coast(dt float64) {
+	frame := m.Environment.Frame
+	out := m.lay()
+	m.Time += dt
+	m.Life -= dt
+	m.Phase = Loose
+	through := m.Velocity.Subtract(m.Wind())
+	speed := math.Max(through.Length(), 1)
+	m.integrate(dt, flight.Vec3{}, speed, through.Scale(1/speed))
+	m.unlay(out, frame)
+}
+
 // Slice is the round's integration stride: every caller's dt is diced into
 // slices no longer than this. At Mach 2.5 a 60 Hz guidance step jumps 17 m
 // between corrections and the terminal miss grows to tens of metres.
@@ -547,7 +592,8 @@ const Slice = 1.0 / 240
 // Advance steps the round across dt at the fixed Slice, checking the fuse on
 // each slice (a burst is a sub-frame event: sampling only the frame boundary
 // walks straight through the envelope). Returns whether the round lives on,
-// whether the warhead fired, and where it burst.
+// whether the warhead fired, and where it burst. A round whose battery has run
+// out lives on, coasting (#302): its caller ends it where it meets the sea.
 func (m *Model) Advance(dt float64, support *Target, truth *Target) (bool, bool, flight.Vec3) {
 	// The caller samples the world once per frame, so each slice must fly the
 	// target and the datalink estimate along their own velocity: at 700 m/s
@@ -565,6 +611,10 @@ func (m *Model) Advance(dt float64, support *Target, truth *Target) (bool, bool,
 	for left := dt; left > 1e-9 && alive; {
 		step := math.Min(Slice, left)
 		left -= step
+		if m.Life <= 0 {
+			m.coast(step) // spent: no seeker, no fins, no fuse
+			continue
+		}
 		alive = m.Step(step, feed, moving)
 		if moving != nil {
 			// The target to the slice's end before the fuse reads it: the fuse

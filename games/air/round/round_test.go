@@ -887,3 +887,138 @@ func TestRoundFliesTheWeather(t *testing.T) {
 		t.Errorf("the round turns at %.1f g in air 30 K warmer and %.1f g in standard air: it does not read the weather", hot/9.80665, standard/9.80665)
 	}
 }
+
+// TestMaddogHoldsItsLine (#301): a round launched with no estimate searches
+// along the line it left the rail on until its seeker finds a jet. With the
+// estimate left at zero it steered at the frame's origin and dived into the
+// sea from wherever it was fired.
+func TestMaddogHoldsItsLine(t *testing.T) {
+	_, sound := atmosphere(5000)
+	m := New(flight.Vec3{X: 20000, Y: 5000, Z: -8000}, flight.Vec3{X: 0.9 * sound}, nil, flight.Environment{Frame: scene, Chart: scene}, 0)
+	lowest := m.Position.Y
+	for m.Time < 60 {
+		if alive, _, _ := m.Advance(1.0/60, nil, nil); !alive {
+			t.Fatalf("the maddog died at %.1f s", m.Time)
+		}
+		lowest = math.Min(lowest, m.Position.Y)
+	}
+	if heading := m.Velocity.Normalize(); heading.X < 0.98 {
+		t.Errorf("the maddog turned off its line: heading %+v at 60 s", heading)
+	}
+	if lowest < 4500 {
+		t.Errorf("the maddog sank to %.0f m from its 5000 m launch", lowest)
+	}
+
+	// And it still takes a jet it finds ahead: the search line gives way to
+	// the seeker (TestVisual flies the head-on case from the rail).
+	m = New(flight.Vec3{Y: 5000}, flight.Vec3{X: 0.9 * sound}, nil, flight.Environment{Frame: scene, Chart: scene}, 0)
+	target := Target{Position: flight.Vec3{X: 9000, Y: 5000, Z: 1500}, Velocity: flight.Vec3{Z: 200}}
+	fused := false
+	for m.Time < 40 && !fused {
+		_, fused, _ = m.Advance(1.0/60, nil, &target)
+		target.Position = target.Position.Add(target.Velocity.Scale(1.0 / 60))
+	}
+	if !fused {
+		t.Errorf("the maddog never took a crossing jet ahead of it (phase %d)", m.Phase)
+	}
+
+	// Whatever takes it up for a moment - a datalink, a jammer's strobe, its
+	// own seeker - ends the search: when that falls silent the round flies on
+	// at the estimate it was left, never back to the line it left the rail on.
+	jet := Target{Position: flight.Vec3{X: 14000, Y: 5000, Z: 4000}, Velocity: flight.Vec3{X: -200}}
+	beam := Target{Position: flight.Vec3{X: 12000, Y: 5000, Z: 4000}, Velocity: flight.Vec3{X: -79, Z: 237}}
+	for _, c := range []struct {
+		name           string
+		support, truth *Target
+		beacon, chaff  bool
+	}{
+		{"a datalink", &Target{Position: flight.Vec3{X: 30000, Y: 5000, Z: 15000}}, nil, false, false},
+		{"a jammer", nil, &jet, true, false},
+		{"its seeker", nil, &jet, false, false},
+		{"a chaff bloom", nil, nil, false, true},
+	} {
+		m = New(flight.Vec3{Y: 5000}, flight.Vec3{X: 0.9 * sound}, nil, flight.Environment{Frame: scene, Chart: scene}, 0)
+		m.Beacon = c.beacon
+		if c.chaff {
+			m.Advance(1.0/60, nil, nil)
+			if !m.Distract(beam.Position, beam) {
+				t.Fatalf("a searching maddog refused a bloom beside a beaming jet (phase %d)", m.Phase)
+			}
+		}
+		for m.Time < 1 {
+			m.Advance(1.0/60, c.support, c.truth)
+		}
+		m.Beacon = false
+		left, drift, since := m.Estimate, m.Drift, m.Time
+		for m.Time < 6 {
+			m.Advance(1.0/60, nil, nil)
+		}
+		if off := m.Estimate.Subtract(left.Add(drift.Scale(m.Time - since))).Length(); off > 1 || m.Phase == Loose {
+			t.Errorf("%s took the maddog up for a second, then it went back to searching along its line: its estimate %.0f m off the one it was left, phase %d", c.name, off, m.Phase)
+		}
+	}
+
+	// In a crosswind its line drifts with the air, at the wind's own speed.
+	windy := flight.Environment{Frame: scene, Chart: scene}
+	windy.Wind = flight.Vec3{Z: 8}
+	m = New(flight.Vec3{Y: 5000}, flight.Vec3{X: 0.9 * sound}, nil, windy, 0)
+	m.Advance(1.0/60, nil, nil)
+	start := m.Estimate
+	var carried flight.Vec3
+	for m.Time < 20 {
+		carried = carried.Add(m.Wind().Scale(1.0 / 60))
+		m.Advance(1.0/60, nil, nil)
+	}
+	across := func(v flight.Vec3) flight.Vec3 { return v.Subtract(m.line.Scale(v.Dot(m.line))) }
+	drifted, want := across(m.Estimate.Subtract(start)), across(carried)
+	if want.Length() < 100 || drifted.Subtract(want).Length() > 0.1*want.Length() {
+		t.Errorf("the search line drifted %.0f m across in 20 s where the wind carried the air %.0f m", drifted.Length(), want.Length())
+	}
+
+	// Carried into another frame, its line turns with it.
+	m = New(flight.Vec3{Y: 5000}, flight.Vec3{X: 0.9 * sound}, nil, flight.Environment{Frame: scene, Chart: scene}, 0)
+	m.Advance(1.0/60, nil, nil)
+	m.Carry(flight.Rigid{Turn: flight.Quat{W: math.Sqrt(0.5), Y: math.Sqrt(0.5)}}, m.Environment.Frame)
+	along := m.Velocity.Normalize()
+	for m.Time < 6 {
+		m.Advance(1.0/60, nil, nil)
+	}
+	if heading := m.Velocity.Normalize(); heading.Dot(along) < 0.98 {
+		t.Errorf("a maddog carried a quarter turn flew back toward its old line: heading %+v, carried along %+v", heading, along)
+	}
+}
+
+// TestSpentRoundCoasts (#302): when the battery runs out the round is not
+// gone. Its seeker, fins and fuse die and it coasts on, Loose, falling under
+// gravity until its caller finds it in the sea. Step still answers false once
+// the battery is gone: the launch zone's trial rounds end there.
+func TestSpentRoundCoasts(t *testing.T) {
+	_, sound := atmosphere(5000)
+	m := New(flight.Vec3{Y: 5000}, flight.Vec3{X: 0.9 * sound}, &Target{Position: flight.Vec3{X: 400000, Y: 5000}}, flight.Environment{Frame: scene, Chart: scene}, 0)
+	m.Life = 0.5
+	// A jet on its path a second and a half out: a live round would fuse on him.
+	ahead := m.Position.Add(m.Velocity.Scale(1.5))
+	target := Target{Position: ahead}
+	start := m.Position.Y
+	for m.Time < 10 {
+		alive, fired, _ := m.Advance(1.0/60, &target, &target)
+		if !alive {
+			t.Fatalf("the spent round died in the air at %.1f s", m.Time)
+		}
+		if fired {
+			t.Fatalf("the spent round fused at %.1f s", m.Time)
+		}
+	}
+	if m.Phase != Loose {
+		t.Errorf("the spent round is in phase %d, want Loose", m.Phase)
+	}
+	if fell := start - m.Position.Y; fell < 100 {
+		t.Errorf("the spent round fell %.0f m in nine and a half seconds of coasting", fell)
+	}
+	if m.Life > -9 {
+		t.Errorf("the spent round's life reads %.1f s, want it counting on below zero", m.Life)
+	}
+	if m.Step(dt, nil, nil) {
+		t.Error("Step answers true for a spent round")
+	}
+}
