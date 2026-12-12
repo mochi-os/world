@@ -2695,9 +2695,13 @@ func (i *instance) pursue(dt float64, tick uint64) {
 			m.velocity = m.velocity.Add(i.environment.Theatre().Up(m.position).Scale(-9.80665 * dt))
 			m.position = m.position.Add(m.velocity.Scale(dt))
 			if m.life <= -missile_coast {
+				slot := m.shooter // its shooter's client flies its own 9Ms as local visuals, which burst on their own
+				if m.launcher != nil && i.aircraft[m.shooter] != m.launcher {
+					slot = -1 // a stray (#290): the slot's present pilot did not fire it and flies no visual of it, so he draws its burst with everyone else
+				}
 				i.events = append(i.events, map[string]any{
 					"kind":     "destruct",
-					"slot":     m.shooter, // its shooter's client flies its own 9Ms as local visuals, which burst on their own
+					"slot":     slot,
 					"position": []float64{m.position.X, m.position.Y, m.position.Z},
 				})
 				continue

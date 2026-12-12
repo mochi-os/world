@@ -4389,6 +4389,39 @@ func TestSpentHeaterCoasts(t *testing.T) {
 	}
 }
 
+// TestStrayHeaterDestruct (#302, #290): a spent 9M whose pilot has left, his
+// slot taken by a newcomer, bursts with no slot named. Named for its slot, the
+// newcomer's client took the burst for one of its own visuals and drew none.
+func TestStrayHeaterDestruct(t *testing.T) {
+	for _, stray := range []bool{false, true} {
+		i, _, m := missileRange(t, flight.Vec3{X: -30000, Y: 3000}, flight.Vec3{X: -200})
+		m.launcher = i.aircraft[0]
+		if stray {
+			m.launcher = &craft{} // the jet that fired it, gone with the pilot who left
+		}
+		m.life, m.burn, m.flew = 0.1, 0, 2
+		for tick := 0; tick < 10*60 && len(i.flying) > 0; tick++ {
+			i.pursue(1.0/60, uint64(tick))
+		}
+		want := 0
+		if stray {
+			want = -1
+		}
+		found := false
+		for _, event := range i.events {
+			if event["kind"] == "destruct" {
+				found = true
+				if event["slot"] != want {
+					t.Errorf("stray %v: destruct names slot %v, want %d", stray, event["slot"], want)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("stray %v: the spent 9M ended with no destruct event", stray)
+		}
+	}
+}
+
 // TestSpentHeaterSplashes (#302): a spent 9M low over the water meets the sea
 // before its timed fuze, and ends there with no burst.
 func TestSpentHeaterSplashes(t *testing.T) {
