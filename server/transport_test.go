@@ -909,6 +909,21 @@ func TestRulesAreBounded(t *testing.T) {
 	}
 }
 
+// TestGroundRuleAdvertised: a match created with air-to-ground open says so in
+// the lobby, so a client lists it only to developers and a joiner's setup knows
+// before it joins; a match without it advertises nothing.
+func TestGroundRuleAdvertised(t *testing.T) {
+	if rules := sessions_rules(map[string]any{"ground": true}); rules["ground"] != true {
+		t.Errorf("ground was not advertised: %#v", rules)
+	}
+	if rules := sessions_rules(map[string]any{"missiles": true}); rules["ground"] != nil {
+		t.Errorf("a match without ground advertised %#v", rules["ground"])
+	}
+	if rules := sessions_rules(map[string]any{"ground": map[string]any{"padding": strings.Repeat("y", 5000)}}); rules["ground"] != nil {
+		t.Errorf("a nested map was republished under ground: %#v", rules["ground"])
+	}
+}
+
 // TestChatCursorRejectsRubbish — Sscanf's error was discarded, so `since=abc`
 // silently read as 0 and replayed the whole backlog on every poll.
 func TestChatCursorRejectsRubbish(t *testing.T) {

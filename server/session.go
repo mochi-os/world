@@ -393,13 +393,15 @@ func sessions_make(name string, mode string, label string, capacity int, paramet
 }
 
 // sessions_rules copies the curated parameters subset the lobby advertises
-// (#17/#19) - never the whole map, but the cheat set IS advertised. Copied once
+// (#17/#19) - never the whole map, but the cheat set IS advertised, and so is
+// Air's `ground`, a developer match with air-to-ground open, which the client
+// lists only to developers. Copied once
 // at creation: spec.Parameters is the same map the game instance holds, and a
 // live read would race a parameter write into a fatal concurrent map access.
 // Deep for cheats.
 func sessions_rules(parameters map[string]any) map[string]any {
 	rules := map[string]any{}
-	for _, key := range []string{"missiles", "weapons", "start", "spaced", "tod", "clouds", "cheats"} {
+	for _, key := range []string{"missiles", "weapons", "start", "spaced", "tod", "clouds", "cheats", "ground"} {
 		value, found := parameters[key]
 		if !found {
 			continue

@@ -286,6 +286,25 @@ func total(element []float64) float64 {
 	return sum
 }
 
+// TestGroundRule: air-to-ground is open only in a match created with it, and a
+// value that is not true opens nothing.
+func TestGroundRule(t *testing.T) {
+	for _, c := range []struct {
+		parameters map[string]any
+		open       bool
+	}{
+		{map[string]any{"ground": true}, true},
+		{map[string]any{}, false},
+		{map[string]any{"ground": false}, false},
+		{map[string]any{"ground": "true"}, false},
+		{map[string]any{"ground": 1.0}, false},
+	} {
+		if i := build(t, "furball", c.parameters, 1); i.ground != c.open {
+			t.Errorf("%v: ground %v, want %v", c.parameters, i.ground, c.open)
+		}
+	}
+}
+
 // TestCheats: with the match cheats on, a tracked burst passes through a
 // HUMAN untouched while a bot under the same fire still bleeds; the shooter's
 // ammunition and fuel never deplete.

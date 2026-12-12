@@ -238,10 +238,12 @@ func (f *Air) Create(session game.Session) (game.Instance, error) {
 	if !found {
 		return nil, fmt.Errorf("map %q: not carried", name)
 	}
+	ground, _ := session.Parameters["ground"].(bool)
 	i := &instance{
 		mode:        mode,
 		weapons:     weapons,
 		missiles:    weapons != "guns",
+		ground:      ground,
 		environment: flight.Environment{Frame: setting.Frame, Chart: setting.Chart, Seed: session.Seed, Wind: trades},
 		aircraft:    map[int]*craft{},
 		chart:       chart,
@@ -707,6 +709,7 @@ type instance struct {
 	merged      bool    // joust: weapons hold until the MERGE — either aircraft crossing the other's 3/9 line (x < -margin in the other's body frame); one-shot, announced with a "fighton" event
 	missiles    bool    // rule: any missiles allowed (weapons != "guns" — kept for the gates that only care about that much)
 	weapons     string  // the loadout class rule (#32): "guns" | "fox2" | "open"
+	ground      bool    // air-to-ground open (claude/plans/air-ground.md): a developer's match, whose create form alone offers it; it opens A/G stores and the damage rules that come with them (a jet hit by its own weapons, bursts reaching every jet near them). Without it every rule stays as before, whoever joins
 	apart       float64 // BVR spawn separation, m (0 = the merge ring): the joust's BVR start, and the spaced/anchored spawn distance
 	opening     Opening // the BVR joust's drawn start (#46)
 	beyond      bool    // the fight opens beyond visual range: a BVR joust, whose jets load for the radar round first
