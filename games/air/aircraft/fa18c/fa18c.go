@@ -8,9 +8,13 @@
 // livelier stablemate of the F. Planform from published three-views (wing
 // 400 sq ft / 37.16 m², span 37.5 ft clean); masses from public C/D data
 // (empty ~23,000 lb + 402-era growth, internal fuel 10,860 lb); inertia is
-// the NASA HARV F/A-18A set unscaled (our F uses it ×1.25). Geometry the
-// drawn model owns (gear stance) is provisional until #91 measures the GLB.
-// Validated by the package's own gates, not sourced: anything marked tunable.
+// the NASA HARV F/A-18A set unscaled (our F uses it ×1.25). The points the
+// drawn model owns (the gear's contacts, the hook, the gun, the seat, the
+// belly skids and the crash probes) are its points file's
+// (apps/air/web/src/assets/fa18c.json, built by apps/air/tools/fa18c), in its
+// true frame: the origin, the centre of gravity, at FS 456, WL 105 on the
+// centreline (points_test.go holds them to it). Validated by the package's
+// own gates, not sourced: anything marked tunable.
 
 package fa18c
 
@@ -36,8 +40,8 @@ func build() *flight.Airframe {
 	// (x roll, y yaw, z pitch); x-y off-diagonal is the roll-yaw product.
 	a.Inertia = flight.Mat3{{22960, 2960, 0}, {2960, 169900, 0}, {0, 0, 151300}}
 	a.Center = flight.Vec3{}
-	a.Tank = flight.Vec3{X: -0.33}           // fuel slightly aft, CG walks forward burning. Tunable.
-	a.Cockpit = flight.Vec3{X: 5.0, Y: 0.55} // seat under the canopy line, forward fuselage
+	a.Tank = flight.Vec3{X: -0.33}                  // fuel slightly aft, CG walks forward burning. Tunable.
+	a.Cockpit = flight.Vec3{X: 5.11694, Y: 0.56883} // the seat: between the pilot's hips as the cockpit seats him (fa18c.json seat)
 	a.Limit.Positive = 7.5
 	a.Limit.Negative = -3
 	a.Limit.Override = 10
@@ -53,9 +57,9 @@ func build() *flight.Airframe {
 	a.Forebody = 4.3 // the widest station (2.7 m²) plus the LEX: with the published fins this lands the HARV basic-F-18 Cy_beta and Cn_beta at once (sideslip_test.go)
 
 	// The M61 port on the nose top - the server's hitscan muzzle and the
-	// client's tracer origin - and the M61A1's published 3,818 lbf average
-	// recoil at 6,000 rpm.
-	a.Gun = flight.Gun{Position: flight.Vec3{X: 6.53, Y: 0.43}, Recoil: 16984}
+	// client's tracer origin (fa18c.json gun muzzle) - and the M61A1's
+	// published 3,818 lbf average recoil at 6,000 rpm.
+	a.Gun = flight.Gun{Position: flight.Vec3{X: 8.4836, Y: 0.46509}, Recoil: 16984}
 
 	a.Control.Gearing.Pitch = 0.42
 	a.Control.Gearing.Roll = 0.35
@@ -275,18 +279,32 @@ func build() *flight.Airframe {
 		{Position: flight.Vec3{X: -1.4}, Area: 2.7, Plan: 10.0, Drag: 0.09},
 		{Position: flight.Vec3{X: -5.6}, Area: 1.6, Plan: 5.4, Drag: 0.09},
 	}
-	// Undercarriage: track 3.11 m, wheelbase 5.4 m. Stance measured from the drawn
-	// model's DEPLOYED gear so the drawn mains land within 5 cm of these struts.
-	// Stiffness scaled to the lighter jet at the F's ratio. Tunable.
-	a.Gear.Nose = flight.Strut{Attach: flight.Vec3{X: 4.9, Y: -2.63}, Travel: 0.45, Stiffness: 4.5e5, Damping: 5.5e4, Steer: 75 * math.Pi / 180} // NWS HI 75°; LOW's 16° is the core's (Strut.limit)
-	a.Gear.Left = flight.Strut{Attach: flight.Vec3{X: -0.5, Y: -2.63, Z: -1.55}, Travel: 0.5, Stiffness: 9e5, Damping: 1.1e5}
-	a.Gear.Right = flight.Strut{Attach: flight.Vec3{X: -0.5, Y: -2.63, Z: 1.55}, Travel: 0.5, Stiffness: 9e5, Damping: 1.1e5}
-	a.Hook.Position = flight.Vec3{X: -6.0, Y: -0.55}
-	a.Hook.Length = 2.4
-	// Crash probes and belly skid points, scaled to the shorter airframe.
-	a.Probes = []flight.Vec3{{X: 8.0, Y: -0.4}, {X: -8.0, Y: 0.3}, {X: -1.4, Z: -5.7}, {X: -1.4, Z: 5.7}, {X: -5.6, Y: 2.9, Z: -1.3}, {X: -5.6, Y: 2.9, Z: 1.3}}
-	a.Belly = []flight.Vec3{{X: 6.3, Y: -1.2}, {X: 2.7, Y: -1.3}, {X: -0.9, Y: -1.35}, {X: -4.2, Y: -1.3}, // fuselage keel MEASURED from the rendered mesh (dev_measure, #72): deepest -1.35 mid, -1.32 at the ventral fins, -1.26 at the nose barrel — eyeballed shallower values sank the model visibly into the runway. The nose point exists because with only aft points the decelerating slide dropped the nose onto the crash probe
-		{X: 0.2, Y: -0.77, Z: -6.26}, {X: 0.2, Y: -0.77, Z: 6.26}} // wingtip rests at the mesh's MEASURED widest tip vertex (y -0.77, z 6.26 — the drawn mesh spans ~5% wide of the figure 4-4 buttline the tip store elements use): an inboard/shallow point lets a topple lean ~8 degrees and dip the stabilators into the runway before physics catches what the eye already sees touching; at the mesh extremity it catches at ~5 and the stabs stay clear (gear.go gates the tips off for unsupported flying-speed arrivals, where the crash probes own them)
+	// Undercarriage: each leg's contact, under its axle, lowered by what its
+	// strut takes at rest with the airframe's own load and full internal fuel
+	// (nose 53.3 mm, mains 72.6 mm), so that load stands each drawn tyre's
+	// bottom on the deck at its static height (fa18c.json gear: axle less
+	// radius), where the drawn struts have only an inch and an inch and a
+	// half of stroke left (points_test.go holds it). Stiffness scaled to the
+	// lighter jet at the F's ratio. Tunable.
+	a.Gear.Nose = flight.Strut{Attach: flight.Vec3{X: 4.47548, Y: -1.81482}, Travel: 0.45, Stiffness: 4.5e5, Damping: 5.5e4, Steer: 75 * math.Pi / 180} // NWS HI 75°; LOW's 16° is the core's (Strut.limit)
+	a.Gear.Left = flight.Strut{Attach: flight.Vec3{X: -0.9398, Y: -1.91533, Z: -1.58369}, Travel: 0.5, Stiffness: 9e5, Damping: 1.1e5}
+	a.Gear.Right = flight.Strut{Attach: flight.Vec3{X: -0.9398, Y: -1.91533, Z: 1.58369}, Travel: 0.5, Stiffness: 9e5, Damping: 1.1e5}
+	// The hook: its pivot, and its length to the point (fa18c.json hook).
+	a.Hook.Position = flight.Vec3{X: -4.8641, Y: -0.71374}
+	a.Hook.Length = 1.72556
+	// Crash probes: the radome's apex, the nozzles' exits at their lowest
+	// (on the centreline), the wingtips and the fins' tips, between their
+	// leading and trailing corners (fa18c.json landmarks, nozzles, wingtips).
+	a.Probes = []flight.Vec3{{X: 10.04062, Y: -0.11555}, {X: -6.53542, Y: -0.4445}, {X: -1.69081, Y: 0.10144, Z: -5.70235}, {X: -1.69081, Y: 0.10144, Z: 5.70235},
+		{X: -4.511455, Y: 2.75262, Z: -1.80338}, {X: -4.511455, Y: 2.75262, Z: 1.80338}}
+	// Belly skids, what the airframe rests on with its gear up (fa18c.json
+	// belly): on the centreline at the lowest skin by the nose barrel (FS 200),
+	// the forebody (FS 350), the nacelles' bottoms (FS 520) and the aft keel
+	// (FS 640), then the wingtip rails' lowest points. A shallower point than
+	// the skin's lowest sinks the drawn jet into the runway; a tip point
+	// inboard of the rail lets a topple lean on and dip the stabilators in.
+	a.Belly = []flight.Vec3{{X: 6.5024, Y: -0.44752}, {X: 2.6924, Y: -0.48291}, {X: -1.6256, Y: -0.80904}, {X: -4.6736, Y: -0.78232},
+		{X: 0.13669, Y: -0.12119, Z: -5.88922}, {X: 0.13669, Y: -0.12119, Z: 5.88922}}
 	return a
 }
 

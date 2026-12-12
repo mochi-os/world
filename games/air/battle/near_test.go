@@ -8,7 +8,7 @@
 // contradiction, just a measurement of the wrong thing.
 //
 // Body axes throughout, as the airframe declares them (fa18c puts the gun at
-// X 6.53 and the wing stations at Z ±5.94): X ahead along the nose, Y up,
+// X 8.48 and the wing stations at Z ±5.94): X ahead along the nose, Y up,
 // Z out along the span. The whole value of the miss VECTOR is that those
 // labels are trustworthy, so they are asserted rather than assumed.
 package battle

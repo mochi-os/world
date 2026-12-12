@@ -756,13 +756,15 @@ func TestVSpeeds(t *testing.T) {
 }
 
 // TestRotateFlap (#91): the runway rotate hint says "rotate at 140 knots",
-// and this pins the measured minimum it rests on. Measured 2026-08-31: the
-// nose lifts at ~98 KCAS and the jet flies away at 116-119 regardless of
-// weight or flap selection — the CG sits close enough to the main gear that
-// rotation is tail-authority-limited, and by rotation alpha the AUTO
-// schedule has drooped the flaps as far as HALF does, so the selection is
-// procedure and control law, not rotation performance. If the minimum ever
-// climbs toward the hint's 140, the hint is stale.
+// and this pins the measured minimum rotation it rests on. With the mains
+// 0.94 m aft of the centre of mass (fa18c.json, the true frame), full aft
+// stick lifts the nose at 131 KCAS light and 141 heavy, and the jet flies
+// away at 144-150: rotation is tail-authority-limited, and by rotation alpha
+// the AUTO schedule has drooped the flaps as far as HALF does, so the
+// selection is procedure and control law, not rotation performance. The hint
+// holds while rotating at 140 lifts every weight's nose within a few knots of
+// it. (Before the true frame the mains stood 0.5 m aft and the nose lifted at
+// ~98 KCAS, the jet flying away at 116-119.)
 func TestRotateFlap(t *testing.T) {
 	for _, w := range []struct {
 		label string
@@ -775,8 +777,11 @@ func TestRotateFlap(t *testing.T) {
 		rotateKcas := vsKnots(calibrated(rotate, 0, Environment{Frame: scene, Chart: scene}))
 		liftoffKcas := vsKnots(calibrated(liftoff, 0, Environment{Frame: scene, Chart: scene}))
 		t.Logf("%s (%.0f kg): flap HALF Vr %.0f KCAS, liftoff %.0f", w.label, 10700+w.fuel, rotateKcas, liftoffKcas)
-		if liftoffKcas < 105 || liftoffKcas > 132 {
-			t.Errorf("%s: minimum liftoff %.0f KCAS at flap HALF — outside 105-132; the 140-knot rotate hint no longer carries margin", w.label, liftoffKcas)
+		if rotateKcas > 143 {
+			t.Errorf("%s: the nose lifts at %.0f KCAS at the earliest, past the 140-knot rotate hint", w.label, rotateKcas)
+		}
+		if liftoffKcas < 135 || liftoffKcas > 160 {
+			t.Errorf("%s: minimum liftoff %.0f KCAS at flap HALF — outside 135-160", w.label, liftoffKcas)
 		}
 	}
 }

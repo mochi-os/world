@@ -37,14 +37,18 @@ func harbor() World {
 	}
 }
 
-// park places the model resting on the deck at a carrier-local spot.
+// park places the model resting on the ship's deck at a carrier-local spot,
+// standing as Rest stands it: its datum at the height its struts carry it
+// over the deck's plane under its weight, at the pitch they settle it to (a
+// spot past the deck's edge stands at the same height, to fall from it).
 func park(m *Model, x float64, z float64) {
-	m.State.Position = Vec3{X: x, Y: 21.52, Z: z}
 	m.State.Velocity = Vec3{}
-	m.State.Attitude = Quat{W: 1}
 	m.State.Omega = Vec3{}
 	m.State.Fcs = FcsState{}
 	m.State.Gear = GearState{Extension: 1, Catapult: -1, Stroke: -1, Wire: -1, Contact: -1}
+	height, pitch := m.Rest()
+	m.State.Attitude = Axis(Vec3{Z: 1}, pitch)
+	m.State.Position = Vec3{X: x, Y: m.World.Carrier.Position.Y + height, Z: z}.Add(m.State.Attitude.Rotate(m.Center()))
 }
 
 func aboard() *Model { return New(Fighter, Environment{Frame: scene, Chart: scene}, harbor()) }
@@ -105,7 +109,12 @@ func TestStandsAtRest(t *testing.T) {
 			}
 			m.State.Position = Vec3{X: spot.X, Y: ground + 2.5, Z: spot.Z}
 			height, pitch := m.Rest()
-			if height < 2 || height > 3 || math.Abs(pitch) > 0.02 {
+			// NATOPS's static heights stand the datum (FS 456, WL 105) 1.84 m
+			// over the ground under the mains and the jet 0.9° nose down with
+			// the airframe's own load and full fuel (fa18c.go Gear); every
+			// store on its rail sinks it 4 cm more, and held at power on a
+			// catapult the holdback's couple kneels it a degree more
+			if height < 1.75 || height > 1.9 || math.Abs(pitch) > 0.035 {
 				t.Fatalf("%s: rest at %.3f m, pitch %.4f rad: not a standing jet", name, height, pitch)
 			}
 			m.State.Attitude = Axis(Vec3{Z: 1}, pitch)
@@ -125,9 +134,9 @@ func TestStandsAtRest(t *testing.T) {
 			// as the jet surges onto it (holdback), and until it carries the
 			// whole thrust the couple is part made: the jet rocks 6 mm on its
 			// struts while it takes up the stretch, then stands where Rest put it.
-			rock := 0.005
+			rock, tilt := 0.005, 0.002
 			if catapult {
-				rock = 0.01
+				rock, tilt = 0.01, 0.004
 			}
 			if fall := start - low; fall > rock {
 				t.Errorf("%s: fell %.3f m below where it was placed", name, fall)
@@ -138,7 +147,7 @@ func TestStandsAtRest(t *testing.T) {
 			if settle := math.Abs(datum() - start); settle > 0.005 {
 				t.Errorf("%s: settled %.3f m from where it was placed", name, settle)
 			}
-			if turned := math.Abs(math.Asin(m.State.Attitude.Rotate(Vec3{X: 1}).Y) - pitch); turned > 0.002 {
+			if turned := math.Abs(math.Asin(m.State.Attitude.Rotate(Vec3{X: 1}).Y) - pitch); turned > tilt {
 				t.Errorf("%s: pitched %.4f rad from its rest", name, turned)
 			}
 		}
@@ -398,7 +407,10 @@ func full(m *Model) {
 
 // TestTrapOffset: a catch five metres left of the wire's centre. The V pulls
 // the tail toward the centre and the nose swings away, but the jet stays
-// close to level and stops upright.
+// close to level and stops upright. The hook's pivot stands 0.71 m below the
+// centre of mass (fa18c.json), so the V's sideways pull rolls the jet onto
+// one main as it yaws it: the nose swings to about 18°, where a pivot level
+// with the centre swung it under 15.
 func TestTrapOffset(t *testing.T) {
 	m := aboard()
 	approach(m, 5)
@@ -432,7 +444,7 @@ func TestTrapOffset(t *testing.T) {
 	if leaned > 8*math.Pi/180 {
 		t.Fatalf("leaned %.1f° on the wire", leaned*180/math.Pi)
 	}
-	if swung > 15*math.Pi/180 {
+	if swung > 20*math.Pi/180 {
 		t.Fatalf("swung %.1f° off the landing line", swung*180/math.Pi)
 	}
 }
@@ -510,11 +522,13 @@ func TestBelly(t *testing.T) {
 	}
 }
 
-// TestTopple: parked with the right wheels past the deck edge, the jet
-// rolls over and goes into the sea — emergent, no scripting.
+// TestTopple: parked with its right main and its centreline past the deck
+// edge, the jet rolls over and goes into the sea — emergent, no scripting.
+// With only the right main over the edge it settles on its belly at about
+// 33° of bank, its centre of mass still over the deck.
 func TestTopple(t *testing.T) {
 	m := aboard()
-	park(m, -30, 21.2) // right main beyond the deck edge at z=22
+	park(m, -30, 22.5) // the centreline 0.5 m beyond the deck edge at z=22, the left main on the deck
 	toppled := false
 	for i := 0; i < 240*10; i++ {
 		m.Step(Inputs{Gear: true})

@@ -46,10 +46,10 @@ func TestObstacles(t *testing.T) {
 	if c := flown(m, Vec3{X: 1250, Y: 20, Z: 1000}, 150); c >= 0 {
 		t.Errorf("beside the hangar: probe %d met it", c)
 	}
-	if flown(m, Vec3{X: 1992, Y: 20, Z: 2000}, 150) < 0 {
+	if flown(m, Vec3{X: 2000 - m.Airframe.Probes[0].X, Y: 20, Z: 2000}, 150) < 0 { // the nose's probe on the mast's axis
 		t.Errorf("nose on the mast: no contact")
 	}
-	if c := flown(m, Vec3{X: 1992, Y: 50, Z: 2000}, 150); c >= 0 {
+	if c := flown(m, Vec3{X: 2000 - m.Airframe.Probes[0].X, Y: 50, Z: 2000}, 150); c >= 0 {
 		t.Errorf("over the mast: probe %d met it", c)
 	}
 }

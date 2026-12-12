@@ -41,6 +41,32 @@ func TestTriggerFollowsTheGun(t *testing.T) {
 	}
 }
 
+// TestVolleyLeavesTheGun: a server jet's rounds start at its airframe's gun
+// port (the points file's muzzle, where the client's tracers start), carried
+// round by the jet's attitude: banked and pitched, so a port read off the
+// wrong axis or a muzzle kept apart from the airframe's shows.
+func TestVolleyLeavesTheGun(t *testing.T) {
+	i, a, _ := pair(t, "furball")
+	posed(a, flight.Vec3{X: 120, Y: 3000, Z: -40}, 0.7, 200)
+	s := &a.model.State
+	s.Attitude = s.Attitude.Multiply(flight.Axis(flight.Vec3{Z: 1}, 0.4)).Multiply(flight.Axis(flight.Vec3{X: 1}, 1.1))
+	a.latest.Fire = true
+	i.guns(0.1, 1)
+	if len(i.rounds) == 0 {
+		t.Fatal("the gun fired nothing")
+	}
+	port := a.model.Airframe.Gun.Position
+	if port.X < 8 || port.Y < 0.3 {
+		t.Fatalf("the airframe's gun port is %v, not the M61's on the nose top", port)
+	}
+	want := s.Position.Add(s.Attitude.Rotate(port))
+	for _, r := range i.rounds {
+		if gap := r.Position.Subtract(want).Length(); gap > 1e-9 {
+			t.Fatalf("a round starts at %v, %.3f m from the gun port at %v", r.Position, gap, want)
+		}
+	}
+}
+
 // TestRecoilServed: the server steps a jet through its trigger - a second on
 // the button with rounds costs it the recoil (about 1.2 m/s at 13-14 t); an
 // empty drum flies on as if the button were up.

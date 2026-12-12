@@ -1288,6 +1288,9 @@ func TestSaddleMatchesHisAirspeed(t *testing.T) {
 				aloft(r.expert, base, along.Scale(220))
 				aloft(r.prey, base.Add(along.Scale(500)), along.Scale(220))
 				r.i.Step(tick, nil)
+				// his rounds never arrive: the saddle's throttle is under test,
+				// not his gunnery, and a kill ends the saddle in one air only
+				r.i.rounds = r.i.rounds[:0]
 			}
 			if calm.expert.brain.mode != "saddle" || blown.expert.brain.mode != "saddle" {
 				continue

@@ -227,9 +227,10 @@ func TestStarve(t *testing.T) {
 // skittering, and no wire may engage.
 func TestSkip(t *testing.T) {
 	m := aboard()
-	m.State.Position = Vec3{X: -98, Y: 22.1, Z: 0} // the hook tip already scraping, 8 m before the first wire
-	m.State.Velocity = Vec3{X: 62, Y: -0.5}        // the flare: sink a real glideslope never has
+	m.State.Position = Vec3{X: -98, Y: 22.1, Z: 0}
+	m.State.Velocity = Vec3{X: 62, Y: -0.5} // the flare: sink a real glideslope never has
 	m.State.Attitude = Axis(Vec3{Z: 1}, 0.06)
+	m.State.Position.Y -= m.hook(&m.State).Y - m.World.Carrier.Position.Y // the hook tip already scraping, 7 m before the first wire
 	m.State.Gear = GearState{Extension: 1, Catapult: -1, Stroke: -1, Wire: -1, Contact: -1}
 	m.State.Engine[0] = EngineState{Spool: 0.7}
 	m.State.Engine[1] = EngineState{Spool: 0.7}

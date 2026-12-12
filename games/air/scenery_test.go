@@ -99,8 +99,10 @@ func TestSceneryStrike(t *testing.T) {
 			mast = p
 		}
 	}
-	ahead, _ := length(a)
-	posed(a, flight.Vec3{X: mast.Position.X - ahead + 0.5, Y: mast.Top - 1, Z: mast.Position.Z}, 0, 100)
+	// The nose's crash probe, the radome's apex, half a metre into the mast:
+	// it reaches a metre past the damage body's front.
+	nose := a.model.Airframe.Probes[0]
+	posed(a, flight.Vec3{X: mast.Position.X - nose.X + 0.5, Y: mast.Top - 1 - nose.Y, Z: mast.Position.Z}, 0, 100)
 	i.Step(1, nil)
 	if a.alive {
 		t.Errorf("nose on the mast at %.0f,%.0f: alive", mast.Position.X, mast.Position.Z)

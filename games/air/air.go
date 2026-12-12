@@ -63,7 +63,6 @@ const (
 	pause    = 5.0    // seconds from death to respawn (air mode)
 	rounds   = 578    // M61 magazine per life
 	rate     = 100.0  // rounds per second (6,000 rpm)
-	muzzle   = 6.53   // m forward of the datum — the M61 port on the nose top, matching the client's tracer origin
 	derelict = 30.0   // s a pilot-dead/ejected wreck keeps flying
 )
 
@@ -1959,7 +1958,7 @@ func (i *instance) guns(dt float64, tick uint64) {
 		}
 		state := &a.model.State
 		shooter := battle.Pose{
-			Position: state.Position.Add(state.Attitude.Rotate(flight.Vec3{X: muzzle})),
+			Position: state.Position.Add(state.Attitude.Rotate(a.model.Airframe.Gun.Position)), // the M61's port, the airframe's (the points file's gun muzzle), where the client's tracers start
 			Forward:  state.Attitude.Rotate(flight.Vec3{X: 1}),
 			Up:       state.Attitude.Rotate(flight.Vec3{Y: 1}),
 			Right:    state.Attitude.Rotate(flight.Vec3{Z: 1}),

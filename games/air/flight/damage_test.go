@@ -283,7 +283,7 @@ func TestLossLightens(t *testing.T) {
 func runway(sink float64, speed float64) *flight.Model {
 	world := flight.World{Sea: -10, Fields: []flight.Field{{Height: 0, Strips: []flight.Strip{{A: flight.Vec3{X: -2000}, B: flight.Vec3{X: 4000}, Width: 60}}}}}
 	m := flight.New(fa18c.Airframe, flight.Environment{Frame: scene, Chart: scene}, world)
-	m.State.Position = flight.Vec3{Y: 3} // wheels a hand's breadth off the pavement: the fall must not add sink the test didn't ask for
+	m.State.Position = flight.Vec3{Y: 0.37 - fa18c.Airframe.Gear.Left.Attach.Y} // the mains 0.37 m off the pavement: the fall must not add sink the test didn't ask for
 	m.State.Velocity = flight.Vec3{X: speed, Y: -sink}
 	m.State.Attitude = flight.Look(flight.Vec3{X: 1})
 	m.State.Fuel = 2000

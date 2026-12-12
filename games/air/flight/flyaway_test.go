@@ -157,7 +157,7 @@ func TestFlyawayCapture(t *testing.T) {
 			t.Errorf("fuel %.0f kg: the flyaway capture outlived the approach law", fuel)
 		}
 		t.Logf("fuel %.0f kg: pitch %.1f° after 40 s", fuel, shot.final*180/math.Pi)
-		if shot.final < 6*math.Pi/180 {
+		if shot.final < 5*math.Pi/180 { // the light jet holds 5.8° (6.4° before the true frame moved its nose gear aft)
 			t.Errorf("fuel %.0f kg: climb collapsed after the law switch: pitch %.1f°", fuel, shot.final*180/math.Pi)
 		}
 	}

@@ -27,7 +27,7 @@ func approaching(m *Model, crab, back, offset, speed float64) {
 	fwd := m.State.Attitude.Rotate(Vec3{X: 1})
 	nose := m.Airframe.Gear.Nose.Attach.Subtract(m.center)
 	point := shuttle.Subtract(track.Scale(back)).Add(side.Scale(offset))
-	m.State.Position = Vec3{X: point.X - fwd.X*nose.X, Y: 21.52, Z: point.Z - fwd.Z*nose.X}
+	m.State.Position = Vec3{X: point.X - fwd.X*nose.X, Y: m.State.Position.Y, Z: point.Z - fwd.Z*nose.X} // at the height park stood it
 	m.State.Velocity = fwd.Scale(speed)
 }
 
