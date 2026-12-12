@@ -983,8 +983,13 @@ func TestOpening(t *testing.T) {
 		t.Fatal("one seed drew two openings: a match and its client would disagree")
 	}
 	hot, split, seen := 0, 0, 0
+	var quarters [4]int // the line's bearing by quadrant (#295)
 	for seed := uint64(1); seed <= 300; seed++ {
 		o := Draw(seed)
+		if o.Bearing < 0 || o.Bearing >= 2*math.Pi {
+			t.Fatalf("seed %d: bearing %.3f rad outside a turn", seed, o.Bearing)
+		}
+		quarters[int(o.Bearing/(math.Pi/2))]++
 		for _, h := range o.Altitude {
 			if h < 4572 || h > 10668 {
 				t.Fatalf("seed %d: block %.0f m outside 15,000-35,000 ft", seed, h)
@@ -1001,6 +1006,13 @@ func TestOpening(t *testing.T) {
 		zero, one := o.state(0, o.Apart), o.state(1, o.Apart)
 		if zero.Velocity.Add(one.Velocity).Length() > 1e-6 {
 			t.Fatalf("seed %d: the pair's tracks are not antiparallel: %+v and %+v", seed, zero.Velocity, one.Velocity)
+		}
+		// The line runs through the arena's middle along the bearing, slot 0's
+		// end on it and slot 1's opposite, the separation apart.
+		along := flight.Vec3{X: math.Cos(o.Bearing), Z: math.Sin(o.Bearing)}
+		middle := zero.Position.Add(one.Position).Scale(0.5)
+		if level := (flight.Vec3{X: zero.Position.X, Z: zero.Position.Z}); math.Hypot(middle.X, middle.Z) > 1e-6 || level.Normalize().Dot(along) < 1-1e-9 || math.Abs(2*level.Length()-o.Apart) > 1e-6 {
+			t.Fatalf("seed %d: the ends %+v and %+v do not lie %.0f m apart along bearing %.3f", seed, zero.Position, one.Position, o.Apart, o.Bearing)
 		}
 		for _, end := range [][2]round.Target{{zero, one}, {one, zero}} {
 			sight := end[1].Position.Subtract(end[0].Position)
@@ -1038,6 +1050,11 @@ func TestOpening(t *testing.T) {
 	if hot < 70 || hot > 130 {
 		t.Errorf("%d of 300 starts hot, want about a third", hot)
 	}
+	for quarter, n := range quarters {
+		if n < 50 {
+			t.Errorf("only %d of 300 lines laid in the %d-%d degree quarter: the bandit's bearing is predictable", n, quarter*90, quarter*90+90)
+		}
+	}
 	if split < 150 {
 		t.Errorf("only %d of 300 starts split the blocks by more than 1,500 m", split)
 	}
@@ -1046,7 +1063,7 @@ func TestOpening(t *testing.T) {
 	if seen < 80 {
 		t.Errorf("only %d of 300 starts where both radars paint at even odds", seen)
 	}
-	if h := headon(); h.Altitude != [2]float64{bvraltitude, bvraltitude} || h.Speed != bvrspeed || h.Flank != 0 || h.Apart != separation() {
+	if h := headon(); h.Altitude != [2]float64{bvraltitude, bvraltitude} || h.Speed != bvrspeed || h.Flank != 0 || h.Bearing != 0 || h.Apart != separation() {
 		t.Errorf("the pinned head-on start moved: %+v", h)
 	}
 }

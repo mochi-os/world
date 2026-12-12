@@ -111,16 +111,20 @@ var stage = flight.Environment{Frame: flight.Midway}
 
 // Opening is a BVR joust's start (#46), drawn from a seed so the world server
 // and the browser's core draw the same one: each jet's block between 15,000
-// and 35,000 ft, one block speed for both, and a flank both hold off the line
-// between them, turned the same way so each sees the other the same angle off
-// its nose - none a third of the time, a hot start. The flank stays inside
-// 45 degrees, well within the radar's scan (round.Gimbal): with no AWACS to
-// give the picture, a jet starting outside the other's scan is never found.
-// Apart keeps each outside the other's Rmax by the commit buffer.
+// and 35,000 ft, one block speed for both, the line between them laid at any
+// bearing through the arena's middle (#295: on one east-west line the bandit
+// always began on the same bearing), and a flank both hold off that line,
+// turned the same way so each sees the other the same angle off its nose -
+// none a third of the time, a hot start. The flank stays inside 45 degrees,
+// well within the radar's scan (round.Gimbal): with no AWACS to give the
+// picture, a jet starting outside the other's scan is never found. Apart keeps
+// each outside the other's Rmax by the commit buffer. A dogfight joust keeps
+// its fixed east-west line, where the sun's place has to be fair.
 type Opening struct {
 	Altitude [2]float64 // m, by slot
 	Speed    float64    // m/s
 	Flank    float64    // rad each jet's heading turns off the line to the other, the same way for both
+	Bearing  float64    // rad the line turns from east (+X) toward +Z, slot 0's end along it; 0 the classic east-west line
 	Apart    float64    // m
 }
 
@@ -133,7 +137,7 @@ func headon() Opening {
 // Draw is the opening a seed gives in an arena of this wrap (0 unwrapped).
 func Draw(seed uint64) Opening {
 	roll := func(salt uint64) float64 { return battle.Roll(seed, 0x6f70656e, salt) }
-	o := Opening{Altitude: [2]float64{4572 + roll(1)*6096, 4572 + roll(2)*6096}, Speed: 230 + roll(3)*60}
+	o := Opening{Altitude: [2]float64{4572 + roll(1)*6096, 4572 + roll(2)*6096}, Speed: 230 + roll(3)*60, Bearing: roll(7) * 2 * math.Pi}
 	if roll(4) >= 1.0/3 {
 		o.Flank = math.Pi/9 + roll(5)*(math.Pi/4-math.Pi/9) // 20-45 degrees
 		if roll(6) < 0.5 {
@@ -154,13 +158,14 @@ func Draw(seed uint64) Opening {
 	return o
 }
 
-// state is slot's spawn this far apart: at its end of the line along X - slot 0
-// east, as bvr() has always put it - on its block, heading the flank off the
-// line to the other jet.
+// state is slot's spawn this far apart: at its end of the line laid at the
+// bearing - slot 0 along it, east on the classic line, as bvr() has always put
+// it - on its block, heading the flank off the line to the other jet.
 func (o Opening) state(slot int, apart float64) round.Target {
 	side := 1.0 - 2*float64(slot%2)
-	heading := flight.Vec3{X: -side * math.Cos(o.Flank), Z: -side * math.Sin(o.Flank)}
-	return round.Target{Position: flight.Vec3{X: side * apart / 2, Y: o.Altitude[slot%2]}, Velocity: heading.Scale(o.Speed)}
+	heading := flight.Vec3{X: -side * math.Cos(o.Bearing+o.Flank), Z: -side * math.Sin(o.Bearing+o.Flank)}
+	end := flight.Vec3{X: side * apart / 2 * math.Cos(o.Bearing), Y: o.Altitude[slot%2], Z: side * apart / 2 * math.Sin(o.Bearing)}
+	return round.Target{Position: end, Velocity: heading.Scale(o.Speed)}
 }
 
 // shooter is a slot's state at the opening as the ladder takes a shooter: its
@@ -1235,6 +1240,58 @@ func (a *craft) trigger(free bool) flight.Inputs {
 }
 
 // input converts a wire sample into flight inputs.
+// The packed controls (#294): batch.ts writes a sample's controls as this
+// record, not as a map of named fields, whose names were three quarters of
+// every input datagram. Little-endian: nine float64s, axes' order, exactly as
+// the client's prediction flew them; then the external tank switches, the
+// nosewheel steering, the flaps and a TWS shot's slot (-1 none) a byte each;
+// then the on/off controls a bit each, switches' order. batch.ts's CONTROLS,
+// AXES and SWITCHES must match, in the same release.
+const record = 81
+
+var axes = [...]string{"pitch", "roll", "yaw", "throttle", "speedbrake", "reheat", "trim", "lean", "held"}
+
+var switches = [...]string{"brake", "bypass", "retract", "emergency", "mechanical", "spin", "uncooled", "reset", "onspeed", "reverted", "unlocked", "gear", "hook", "probe", "eject", "override", "dump", "port", "starboard", "fire", "flare", "chaff", "missile", "radar", "visual", "jammer", "solo", "extinguish"}
+
+// unpack reads a sample's packed controls into the named fields input() and
+// the rest of Step read, beside the keys the sample carries itself: its
+// sequence and steps, and on the newest its status, the seeker's line and the
+// round the weapon view rides. A sample without the record is read as it
+// stands (a test's); one whose record is not the size the client writes holds
+// nothing, no axis and no switch.
+func unpack(data map[string]any) map[string]any {
+	raw, present := data["controls"]
+	if !present {
+		return data
+	}
+	out := make(map[string]any, len(data)+len(axes)+8)
+	for k, v := range data {
+		if k != "controls" {
+			out[k] = v
+		}
+	}
+	packed, _ := raw.([]byte)
+	if len(packed) != record {
+		return out
+	}
+	for k, name := range axes {
+		out[name] = math.Float64frombits(binary.LittleEndian.Uint64(packed[k*8:])) // number() refuses a NaN or an infinity
+	}
+	at := 8 * len(axes)
+	out["wing"], out["centre"], out["steering"] = float64(int8(packed[at])), float64(int8(packed[at+1])), float64(int8(packed[at+2]))
+	out["flap"] = float64(packed[at+3])
+	if track := int8(packed[at+4]); track >= 0 {
+		out["track"] = float64(track)
+	}
+	bits := binary.LittleEndian.Uint32(packed[at+5:])
+	for k, name := range switches {
+		if bits&(1<<k) != 0 {
+			out[name] = true
+		}
+	}
+	return out
+}
+
 // input decodes one sample of a client's controls. Reverted and Mechanical are
 // never taken from it: each is a failure the client judged - mission computer
 // 1 lost, all electrical power gone - and the server models neither, so a
@@ -1372,6 +1429,9 @@ func (i *instance) Step(tick uint64, inputs map[int][]game.Input) {
 		a := i.aircraft[slot]
 		if a == nil || len(list) == 0 {
 			continue
+		}
+		for k := range list {
+			list[k].Data = unpack(list[k].Data) // the packed controls read into the fields below (#294)
 		}
 		previous := a.latest                                // edges span the batch boundary: a held button is one press, not one per sample
 		a.sight, a.slaved = sighted(list[len(list)-1].Data) // the newest sample carries it, as it does the status
@@ -3024,7 +3084,20 @@ const (
 	slot_most = 127
 
 	depart = 24 // rank past which it leaves (hysteresis: weaving aircraft at the boundary flapped between full- and slow-rate updates — the jerk was visible)
-	roving = 6  // far-tail remotes rotated through per snapshot (sized with the sticky set + missiles to fit the poses datagram)
+	roving = 6  // far-tail remotes rotated through per snapshot, while the poses datagram has room for them (budget)
+
+	// budget is the bytes a poses datagram is held to (#296): QUIC starts at
+	// 1,280-byte packets, about 1,250 bytes of datagram before path MTU
+	// discovery raises it, and a larger one is dropped unsent. Self, the whole
+	// sticky set, the far window and six missiles came to about 1,480. The poses
+	// it carries are those that fit beside its missiles, nearest first: the far
+	// window gives way first, then the farthest of the sticky set, which stays
+	// sticky and rides again when the missiles have gone.
+	budget = 1200
+	// envelope is the poses datagram's CBOR around its two byte strings at
+	// most: the map, its five keys, "poses", a tick at its widest, the byte
+	// strings' heads and the origin's three float64s.
+	envelope = 80
 )
 
 // datum is where an aircraft's airframe is drawn from: its state's Position is
@@ -3467,11 +3540,6 @@ func (i *instance) Snapshot(tick uint64) map[string]any {
 			picked = append(set, far[at:stop]...)
 		}
 		origin := me.model.State.Position // every position below is sent from here, which goes in full
-		blob := make([]byte, 0, (len(picked)+1)*pose_record)
-		blob = append(blob, pose(self, me, origin)...) // self first: the client's no-prediction fallback reads its own pose from the wire
-		for _, slot := range picked {
-			blob = append(blob, pose(slot, i.aircraft[slot], origin)...)
-		}
 		// The recipient's missiles, dart_record bytes each, capped at 6 as the
 		// client's darts.ts DART_MOST is: the AIM-120 of his own his weapon
 		// view rides (#285), then the rounds after him, then his other
@@ -3533,6 +3601,17 @@ func (i *instance) Snapshot(tick uint64) map[string]any {
 			}
 			binary.LittleEndian.PutUint16(d[26:], uint16(sh.m.number)) // the round's own name, so a symbol follows it rather than its range (#253)
 			darts = append(darts, d[:]...)
+		}
+		// The poses that fit beside the missiles (budget), self among them:
+		// picked runs nearest first, the sticky set then the far window, so the
+		// cut falls on the farthest.
+		if room := (budget-envelope-len(darts))/pose_record - 1; len(picked) > room {
+			picked = picked[:max(room, 0)]
+		}
+		blob := make([]byte, 0, (len(picked)+1)*pose_record)
+		blob = append(blob, pose(self, me, origin)...) // self first: the client's no-prediction fallback reads its own pose from the wire
+		for _, slot := range picked {
+			blob = append(blob, pose(slot, i.aircraft[slot], origin)...)
 		}
 		poses[self] = map[string]any{"blob": blob, "missiles": darts, "origin": []float64{origin.X, origin.Y, origin.Z}}
 	}

@@ -8,6 +8,7 @@ package air
 
 import (
 	"encoding/binary"
+	"encoding/hex"
 	"math"
 	"os"
 	"slices"
@@ -2766,6 +2767,121 @@ func TestSnapshotSize(t *testing.T) {
 				t.Fatalf("slot %d poses datagram %d bytes (budget 1250)", slot, len(packed))
 			}
 		}
+	}
+}
+
+// TestUnpack (#294): a sample's packed controls read into the fields input()
+// takes, byte for byte as batch.ts writes them (batch.test.ts packs the same
+// sample to the same record); a record of another size holds nothing, and a
+// map that carries no record is read as it stands.
+func TestUnpack(t *testing.T) {
+	golden, err := hex.DecodeString("000000000000d0bf000000000000e03f000000000000c03f000000000000e83f000000000000f03f000000000000e03f000000000000f03f000000000000f0bf0000000000787040ff0101020701008809")
+	if err != nil || len(golden) != record {
+		t.Fatalf("the golden record is %d bytes, want %d (%v)", len(golden), record, err)
+	}
+	data := unpack(map[string]any{"sequence": uint64(9), "steps": uint64(4), "controls": golden, "watched": uint64(3)})
+	in := input(data)
+	want := flight.Inputs{Pitch: -0.25, Roll: 0.5, Yaw: 0.125, Throttle: 0.75, Speedbrake: 1, Reheat: 0.5, Trim: 1, Lean: -1, Held: 263.5,
+		Transfer: [2]int{-1, 1}, Steering: 1, Flap: 2, Track: 8, Brake: true, Fire: true, Radar: true, Visual: true, Extinguish: true, Sequence: 9}
+	if in != want {
+		t.Fatalf("the golden record reads\n%+v\nwant\n%+v", in, want)
+	}
+	if watching(data, 0) != 4 || data["steps"] != uint64(4) {
+		t.Fatalf("the sample's own keys did not survive the unpack: %+v", data)
+	}
+	for k, name := range switches { // each switch its own bit
+		bits := make([]byte, record)
+		binary.LittleEndian.PutUint32(bits[8*len(axes)+5:], 1<<k)
+		bits[8*len(axes)+4] = 0xff // no TWS shot
+		got := unpack(map[string]any{"controls": bits})
+		for _, other := range switches {
+			if on, _ := got[other].(bool); on != (other == name) {
+				t.Fatalf("bit %d set %q to %v", k, other, on)
+			}
+		}
+	}
+	nan := append([]byte(nil), golden...)
+	binary.LittleEndian.PutUint64(nan, math.Float64bits(math.NaN()))
+	if in := input(unpack(map[string]any{"controls": nan})); in.Pitch != 0 || in.Throttle != 0.75 {
+		t.Fatalf("a NaN axis reads %v, not zero beside the others: %+v", in.Pitch, in)
+	}
+	if in := input(unpack(map[string]any{"sequence": uint64(5), "controls": golden[:record-1]})); in != (flight.Inputs{Sequence: 5}) {
+		t.Fatalf("a short record held controls: %+v", in)
+	}
+	if in := input(unpack(map[string]any{"throttle": 0.5})); in.Throttle != 0.5 {
+		t.Fatalf("a map with no record lost its throttle: %+v", in)
+	}
+	// Step reads the record: the jet takes the packed throttle as its latest.
+	i, slot := hostileSession(t)
+	i.Step(1, map[int][]game.Input{slot: sample(map[string]any{"sequence": uint64(1), "controls": golden})})
+	if latest := i.aircraft[slot].latest; latest.Throttle != 0.75 || !latest.Brake || latest.Track != 8 {
+		t.Fatalf("Step flew %+v from the packed sample, not its controls", latest)
+	}
+}
+
+// TestPosesBudget (#296): the poses datagram's worst case - the whole sticky
+// set (depart), the far window, six missiles and a tick at its widest - holds
+// to budget, which sits under the ~1,250 bytes a QUIC datagram carries before
+// path MTU discovery. Measured at a full sticky set with six missiles it ran
+// to about 1,480, and SendDatagram drops a datagram past the limit unsent. The
+// poses cut are the farthest; a recipient with nothing in flight keeps the far
+// window.
+func TestPosesBudget(t *testing.T) {
+	i := build(t, "furball", map[string]any{"missiles": true}, 100)
+	marshal := func(tick uint64, flock any) []byte {
+		second := map[string]any{"kind": "poses", "tick": tick}
+		for k, v := range flock.(map[string]any) {
+			second[k] = v
+		}
+		packed, err := cbor.Marshal(second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return packed
+	}
+	full := func() {
+		for _, slot := range i.slots() { // every other jet sticky: the cut keeps the ranks under depart
+			a := i.aircraft[slot]
+			a.close = map[int]bool{}
+			for _, other := range i.slots() {
+				if other != slot {
+					a.close[other] = true
+				}
+			}
+		}
+	}
+	tick := uint64(1) << 40 // a tick CBOR writes in nine bytes
+	for _, slot := range i.slots() {
+		i.aircraft[slot].close = nil
+	}
+	quiet := i.Snapshot(tick)["poses"].(map[int]any) // a fresh sticky set of near and nothing in flight
+	for _, n := range []int{0, 8} {
+		i.flying = nil
+		for k := 0; k < n; k++ {
+			i.flying = append(i.flying, &missile{shooter: k % 2, target: 1 - k%2, number: uint64(k), position: i.aircraft[0].model.State.Position.Add(flight.Vec3{X: float64(k) * 100}), life: missile_life})
+		}
+		full()
+		flocks := i.Snapshot(tick)["poses"].(map[int]any)
+		for _, slot := range i.slots() {
+			flock := flocks[slot].(map[string]any)
+			packed := marshal(tick, flock)
+			if len(packed) > budget {
+				t.Fatalf("%d missiles: slot %d poses datagram %d bytes, over the %d budget", n, slot, len(packed), budget)
+			}
+			posed := len(flock["blob"].([]byte)) / pose_record
+			darts := len(flock["missiles"].([]byte)) / dart_record
+			if want := min(1+depart+roving, (budget-envelope-darts*dart_record)/pose_record); posed != want {
+				t.Fatalf("%d missiles: slot %d carries %d poses beside %d darts, want %d", n, slot, posed, darts, want)
+			}
+			if n > 0 && darts != 6 {
+				t.Fatalf("slot %d carries %d darts, want six", slot, darts)
+			}
+		}
+	}
+	// A sticky set of near with nothing in flight fits whole, the far window
+	// beside it: the cut bites only past it.
+	if posed := len(quiet[i.slots()[0]].(map[string]any)["blob"].([]byte)) / pose_record; posed != 1+near+roving {
+		t.Fatalf("a quiet sky carries %d poses, want %d", posed, 1+near+roving)
 	}
 }
 

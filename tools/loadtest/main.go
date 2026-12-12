@@ -24,6 +24,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"sort"
 	"sync"
@@ -165,8 +166,17 @@ func run_client(id int, session, address string, speaks int, st *stat, measure_f
 				return
 			case <-t.C:
 				seq++
+				// The client's packed controls (air.go unpack, #294): nine
+				// float64s - pitch, roll and throttle among them - then the tank
+				// switches, steering, flaps and a TWS shot's slot (-1 none) a
+				// byte each, and the switches' bits.
+				controls := make([]byte, 81)
+				binary.LittleEndian.PutUint64(controls[0:], math.Float64bits(0.15))
+				binary.LittleEndian.PutUint64(controls[8:], math.Float64bits(0.1))
+				binary.LittleEndian.PutUint64(controls[24:], math.Float64bits(0.9))
+				controls[76] = 0xff
 				msg, _ := cbor.Marshal(map[string]any{"kind": "input", "inputs": []map[string]any{
-					{"sequence": seq, "pitch": 0.15, "roll": 0.1, "throttle": 0.9},
+					{"sequence": seq, "steps": 4, "controls": controls},
 				}})
 				sess.SendDatagram(msg)
 			}
