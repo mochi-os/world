@@ -32,13 +32,15 @@ type loadout map[string]slot
 
 // stores_fixtures lists the fixtures a station accepts; the first entry is the
 // default. Tips carry the integral rail (locked); "rail" on cheek stations 4/6
-// means the LAU-116 ejector, and "twin" is the LAU-115C dual carriage.
+// means the LAU-116 ejector, and "twin" is the LAU-115C dual carriage. The
+// outboard stations' pylon alone, with its BRU-32, carries air-to-ground
+// stores only (stores_air).
 func stores_fixtures(station int) []string {
 	switch station {
 	case 1, 9:
 		return []string{"rail"}
 	case 2, 8:
-		return []string{"", "rail", "twin"}
+		return []string{"", "rail", "twin", "pylon"}
 	case 3, 7:
 		return []string{"", "pylon", "twin"}
 	case 5:
@@ -76,12 +78,43 @@ func stores_option(station int, fixture, store string) bool {
 	case "rail", "twin":
 		return store == "9m" || store == "120c" // every rail point is a LAU-127 — either family, single or twin (#27)
 	case "pylon":
+		if stores_ground[store] {
+			return station == 2 || station == 3 || station == 7 || station == 8 // a single bomb on the wing pylons' BRU-32 (#20: the DCS F/A-18C guide's stations for each air-to-ground store)
+		}
+		if station == 2 || station == 8 {
+			return false
+		}
 		if store == "9m" || store == "120c" {
 			return station == 3 || station == 7 // the Sparrow-capable inboards hang missiles on the LAU-115C; the centreline never does (#27)
 		}
 		return store == "tank"
 	}
 	return false
+}
+
+// stores_ground is the air-to-ground stores, by loadout id: only a match open
+// to air-to-ground grants them (stores_air).
+var stores_ground = map[string]bool{"blu111": true}
+
+// stores_air removes the air-to-ground stores, and the outboard pylons that
+// carry nothing else, from a loadout: the clamp for a match not open to
+// air-to-ground (claude/plans/air-ground.md).
+func stores_air(lo loadout) loadout {
+	out := loadout{}
+	for key, s := range lo {
+		points := make([]string, len(s.Stores))
+		for p, id := range s.Stores {
+			if !stores_ground[id] {
+				points[p] = id
+			}
+		}
+		if s.Fixture == "pylon" && (key == "2" || key == "8") {
+			out[key] = slot{Fixture: "", Stores: []string{}}
+			continue
+		}
+		out[key] = slot{Fixture: s.Fixture, Stores: points}
+	}
+	return out
 }
 
 // stores_normalize coerces an arbitrary wire request into a legal loadout:
@@ -133,6 +166,16 @@ func stores_strip(lo loadout) loadout {
 		out[key] = slot{Fixture: s.Fixture, Stores: points}
 	}
 	return out
+}
+
+// grant is the match's clamp of a join request: its loadout class, and its
+// air-to-ground stores only where the match is open to them.
+func (i *instance) grant(raw map[string]any) loadout {
+	lo := stores_grant(raw, i.weapons)
+	if !i.ground {
+		lo = stores_air(lo)
+	}
+	return lo
 }
 
 // stores_fuel reads the player's own fuel request, in pounds, from the same
@@ -773,7 +816,7 @@ func (i *instance) regrant(slot int, a *craft) {
 	if a.bot {
 		return
 	}
-	grant := stores_grant(a.player.Stores, i.weapons)
+	grant := i.grant(a.player.Stores)
 	if alike(grant, a.loadout) {
 		return
 	}

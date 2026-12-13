@@ -1227,6 +1227,124 @@ func TestWeaponsGrant(t *testing.T) {
 	}
 }
 
+// strike is a request for four BLU-111s on the wing pylons, with the tips.
+func strike() map[string]any {
+	bomb := func() map[string]any { return map[string]any{"fixture": "pylon", "stores": []any{"blu111"}} }
+	rail := func() map[string]any { return map[string]any{"fixture": "rail", "stores": []any{"9m"}} }
+	return map[string]any{"1": rail(), "2": bomb(), "3": bomb(), "7": bomb(), "8": bomb(), "9": rail()}
+}
+
+// TestGroundStores (#20): the BLU-111 hangs singly on a wing pylon's BRU-32,
+// stations 2, 3, 7 and 8, and nowhere else; the outboard stations' pylon
+// carries nothing but air-to-ground stores; each entry resolves to the store
+// on its station's point; and a station of them jettisons like any other.
+func TestGroundStores(t *testing.T) {
+	if !slices.Contains(stores_fixtures(2), "pylon") || !slices.Contains(stores_fixtures(8), "pylon") {
+		t.Fatalf("the outboard stations offer no pylon: %v", stores_fixtures(2))
+	}
+	for _, station := range []int{2, 3, 7, 8} {
+		if !stores_option(station, "pylon", "blu111") {
+			t.Errorf("station %d's pylon refuses a BLU-111", station)
+		}
+	}
+	for _, c := range []struct {
+		station int
+		fixture string
+	}{{5, "pylon"}, {2, "rail"}, {2, "twin"}, {3, "twin"}, {4, "rail"}, {1, "rail"}} {
+		if stores_option(c.station, c.fixture, "blu111") {
+			t.Errorf("station %d's %s takes a BLU-111", c.station, c.fixture)
+		}
+	}
+	for _, store := range []string{"tank", "9m", "120c"} {
+		if stores_option(2, "pylon", store) || stores_option(8, "pylon", store) {
+			t.Errorf("an outboard pylon takes a %s", store)
+		}
+		if store == "tank" && !stores_option(3, "pylon", store) {
+			t.Errorf("the inboard pylon lost its tank")
+		}
+	}
+	lo := stores_grant(strike(), "open")
+	frame := aircraft.Get("fa18c")
+	for _, station := range []int{2, 3, 7, 8} {
+		key := strconv.Itoa(station)
+		names := stores_entries(station, lo[key])
+		want := []string{"pylon" + key, "blu111" + key}
+		if !slices.Equal(names, want) {
+			t.Fatalf("station %d names %v, want %v", station, names, want)
+		}
+		point, store, ok := frame.Resolve(want[1])
+		if !ok || frame.Points[point].Station != station || frame.Stores[store].Name != "blu111" {
+			t.Fatalf("%q is no BLU-111 on station %d", want[1], station)
+		}
+		if stores_fitting(lo)[point] != store {
+			t.Fatalf("the fitting hangs %d on %q's point, want the BLU-111's %d", stores_fitting(lo)[point], want[1], store)
+		}
+	}
+	if !stores_occupied(lo, 2, "stores") {
+		t.Fatal("a station carrying a bomb reads empty to the jettison")
+	}
+	dropped := stores_jettison(lo, 2, "stores")
+	if dropped["2"].Fixture != "pylon" || dropped["2"].Stores[0] != "" {
+		t.Fatalf("STORES left station 2 as %+v, want its pylon empty", dropped["2"])
+	}
+	if racked := stores_jettison(lo, 3, "rack"); racked["3"].Fixture != "" {
+		t.Fatalf("RACK/LCHR left station 3 as %+v", racked["3"])
+	}
+}
+
+// TestGroundGrant (#20): only a match open to air-to-ground grants its stores,
+// at the join and again at every respawn; one that is not takes them, and the
+// outboard pylons that carried them, leaving the rest of the loadout; the
+// weapons class, which rules the missiles, leaves the bombs alone.
+func TestGroundGrant(t *testing.T) {
+	bombs := func(lo loadout) int {
+		n := 0
+		for _, s := range lo {
+			for _, id := range s.Stores {
+				if id == "blu111" {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	for _, c := range []struct {
+		name    string
+		rules   map[string]any
+		bombs   int
+		pylons  bool
+		heaters int
+	}{
+		{"an air-to-ground match", map[string]any{"ground": true, "weapons": "open"}, 4, true, 2},
+		{"an air-to-air match", map[string]any{"weapons": "open"}, 0, false, 2},
+		{"an air-to-ground guns match", map[string]any{"ground": true, "weapons": "guns"}, 4, true, 0},
+	} {
+		i := build(t, "furball", c.rules, 0)
+		if _, err := i.Join(game.Player{Name: "human", Slot: 0, Stores: strike()}); err != nil {
+			t.Fatal(err)
+		}
+		a := i.aircraft[0]
+		check := func(when string) {
+			if got := bombs(a.loadout); got != c.bombs {
+				t.Errorf("%s %s: %d bombs, want %d", c.name, when, got, c.bombs)
+			}
+			if got := a.loadout["2"].Fixture == "pylon"; got != c.pylons {
+				t.Errorf("%s %s: station 2's fixture %q", c.name, when, a.loadout["2"].Fixture)
+			}
+			if a.loadout["3"].Fixture != "pylon" {
+				t.Errorf("%s %s: the inboard pylon went with its bomb", c.name, when)
+			}
+			if got := len(stores_rounds(a.loadout)); got != c.heaters {
+				t.Errorf("%s %s: %d heaters, want %d", c.name, when, got, c.heaters)
+			}
+		}
+		check("at the join")
+		a.loadout = stores_grant(strike(), "open") // what a jettison could not have hung
+		i.regrant(0, a)
+		check("at a respawn")
+	}
+}
+
 // TestBvrJoust (#32): the BVR start spawns the pair head-on across the
 // derived separation, organised and WEAPONS FREE from the first tick — the
 // distance is the hold. The merge joust keeps its 3/9 gate untouched.

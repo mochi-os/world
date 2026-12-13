@@ -1120,7 +1120,7 @@ func (i *instance) Join(player game.Player) (map[string]any, error) {
 	// told about; the client's persisted choice is never echoed back. It is
 	// mounted before enter() lays the jet down, so the trim is of the jet as
 	// it flies and not the bare airframe.
-	a := &craft{player: player, kind: kind, model: m, alive: true, flared: 1e9, clouded: 1e9, team: team, loadout: stores_grant(player.Stores, i.weapons), tank: tank}
+	a := &craft{player: player, kind: kind, model: m, alive: true, flared: 1e9, clouded: 1e9, team: team, loadout: i.grant(player.Stores), tank: tank}
 	a.arm(i.fill(player.Stores))
 	a.rearm()
 	i.enter(player.Slot, m, team, tank)
