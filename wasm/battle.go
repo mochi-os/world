@@ -20,7 +20,9 @@
 // (fire left, fire right, burning, killed, event mask, leak), then 9 words per
 // hulk from 6: fire left, fire right, burning, killed, event mask, thrust loss,
 // wing loss, element total, leak; 60 the seconds since the ownship last
-// damaged hulk 0, -1 if it never has; 62 and 63 the stores burning on the
+// damaged hulk 0, -1 if it never has or another has since; 61 and 64 the
+// seconds since the ownship and hulk 0 last damaged themselves (a mission open
+// to air-to-ground), -1 likewise; 62 and 63 the stores burning on the
 // ownship's and hulk 0's rails, as attach masks.
 package main
 
@@ -44,9 +46,10 @@ const (
 )
 
 // hulks is how many target bodies rig accepts: the bandit and up to five
-// neutral traffic aircraft, which is what progress's 64 words hold - the
-// ownship's six, nine for each hulk, the bandit's damage age at 60 and the two
-// cook-off masks at 62 and 63.
+// neutral traffic aircraft, which is what progress's 65 words hold - the
+// ownship's six, nine for each hulk, the bandit's damage age at 60, the
+// ownship's own at 61, the two cook-off masks at 62 and 63 and the bandit's
+// own damage age at 64.
 // It used to accept nine, and the first used hulk past the sixth indexed off
 // the buffer, so the client read the previous frame's fires and kills for
 // every aircraft.
@@ -55,7 +58,7 @@ const hulks = 6
 // progress_words is the progress output's length, and the client's
 // battle_output (apps/air flight.ts) is that long. The constant below does not
 // compile if a hulk's block would reach the damage age.
-const progress_words = 64
+const progress_words = 65
 
 const _ = uint(60 - (6 + hulks*9))
 
@@ -172,10 +175,11 @@ func parts() []battle.Part {
 
 // volley spawns one burst of REAL rounds: [0 shooter identity (0 ownship, 1
 // bandit), 1-3 muzzle position, 4-6 forward, 7-9 up, 10-12 right, 13-15
-// shooter velocity, 16 rounds, 17 tick]. The rounds join the shared airborne
-// set; fly() resolves them.
+// shooter velocity, 16 rounds, 17 tick, 18 ground (1: a mission open to
+// air-to-ground, whose rounds live battle.Long)]. The rounds join the shared
+// airborne set; fly() resolves them.
 func volley(this js.Value, arguments []js.Value) any {
-	receive(arguments[0], arsenal[:18])
+	receive(arguments[0], arsenal[:19])
 	shooter := battle.Pose{
 		Position: flight.Vec3{X: arsenal[1], Y: arsenal[2], Z: arsenal[3]},
 		Forward:  flight.Vec3{X: arsenal[4], Y: arsenal[5], Z: arsenal[6]},
@@ -190,7 +194,13 @@ func volley(this js.Value, arguments []js.Value) any {
 		place, level := model.Environment.Theatre().Survey(shooter.Position)
 		shooter.Level, shooter.Altitude = flight.Between(level, model.Environment.Theatre()).Vector(flight.Vec3{Y: 1}), place.Altitude // they fall down the level up at the muzzle
 	}
-	airborne = append(airborne, battle.Volley(shooter, int(arsenal[16]), seed, uint64(arsenal[0]), uint64(arsenal[17]))...)
+	born := battle.Volley(shooter, int(arsenal[16]), seed, uint64(arsenal[0]), uint64(arsenal[17]))
+	if arsenal[18] > 0.5 {
+		for r := range born {
+			born[r].Span = battle.Long // long enough for a jet to fly into its own rounds
+		}
+	}
+	airborne = append(airborne, born...)
 	return len(airborne)
 }
 
@@ -214,9 +224,11 @@ const flown = aloft + 2
 
 // fly advances every airborne round one step and resolves arrivals: ownship
 // rounds (identity 0) against the bandit hulk, bandit rounds (identity 1)
-// against the ownship model. Input: [0 dt, 1 invulnerable (rounds pass
-// through the ownship), 2 bandit present, 3-5 bandit position, 6-9 bandit
-// attitude, 10-12 bandit velocity]. Output: [0 hits on the bandit, 1 hits on
+// against the ownship model, and in a mission open to air-to-ground each
+// round against the jet that fired it too, once clear of its gun
+// (battle.Round.Free). Input: [0 dt, 1 invulnerable (rounds pass through the
+// ownship), 2 bandit present, 3-5 bandit position, 6-9 bandit attitude, 10-12
+// bandit velocity, 13 the burst's opening tick (below), 14 ground]. Output: [0 hits on the bandit, 1 hits on
 // the ownship, 2 impact count, then x|y|z per impact in the BANDIT's body
 // frame, then at `grazed` the closest MISS of an ownship round this tick:
 // gap in metres (negative for none) and the point in the bandit's body frame,
@@ -227,7 +239,7 @@ const flown = aloft + 2
 // past, so a burst that connected was fully described and a burst that missed
 // was silent. It is the gun's answer to the missiles' Least and Off.
 func fly(this js.Value, arguments []js.Value) any {
-	receive(arguments[0], arsenal[:14])
+	receive(arguments[0], arsenal[:15])
 	dt := arsenal[0]
 	// arsenal[13]: the tick the current burst opened on. A 20 mm round flies
 	// for four seconds and bursts come closer together than that, so without
@@ -243,6 +255,7 @@ func fly(this js.Value, arguments []js.Value) any {
 	}
 	invulnerable := arsenal[1] > 0.5
 	present := arsenal[2] > 0.5 && fleet[0].used
+	ground := arsenal[14] > 0.5
 	position := flight.Vec3{X: arsenal[3], Y: arsenal[4], Z: arsenal[5]}
 	attitude := flight.Quat{W: arsenal[6], X: arsenal[7], Y: arsenal[8], Z: arsenal[9]}
 	velocity := flight.Vec3{X: arsenal[10], Y: arsenal[11], Z: arsenal[12]}
@@ -257,28 +270,28 @@ func fly(this js.Value, arguments []js.Value) any {
 	for r := range airborne {
 		round := &airborne[r]
 		landed := false
-		if round.Shooter == 0 && present {
+		if (round.Shooter == 0 || round.Free(ground)) && present {
 			hit, _, impact := battle.Strike(round, position, attitude, velocity, &fleet[0].body, dt, seed)
 			if hit {
 				bandit_hits++
 				if len(impacts) < battle.ImpactPoints {
 					impacts = append(impacts, impact)
 				}
-				fleet[0].condition.Damager = 0
+				fleet[0].condition.Damager = round.Shooter // the pilot's round, or in a mission open to air-to-ground the bandit's own
 				fleet[0].condition.Damaged = 0
 				landed = true
-			} else if since >= 0 && float64(round.Born) >= since {
+			} else if round.Shooter == 0 && since >= 0 && float64(round.Born) >= since {
 				if gap, at, near := battle.Near(round, position, attitude, velocity, &fleet[0].body, dt); near && (!measured || gap < closest) {
 					closest, spot, measured = gap, at, true
 				}
 			}
 		}
-		if !landed && round.Shooter != 0 && model != nil && !invulnerable {
+		if !landed && (round.Shooter != 0 || round.Free(ground)) && model != nil && !invulnerable {
 			body := battle.Body{Airframe: model.Airframe, Parts: parts(), Damage: &model.State.Damage, Condition: &condition}
 			hit, _, _ := battle.Strike(round, model.State.Position, model.State.Attitude, model.State.Velocity, &body, dt, seed)
 			if hit {
 				own_hits++
-				condition.Damager = 1
+				condition.Damager = round.Shooter // the bandit's round, or in a mission open to air-to-ground the pilot's own
 				condition.Damaged = 0
 				landed = true
 			}
@@ -439,6 +452,15 @@ func progress(this js.Value, arguments []js.Value) any {
 	out[60] = -1
 	if fleet[0].used && fleet[0].condition.Damager == 0 {
 		out[60] = fleet[0].condition.Damaged
+	}
+	// How long since each jet last damaged itself, by its own rounds or its
+	// own missile's burst: its death inside the minute is its own weapon's.
+	out[61], out[64] = -1, -1
+	if model != nil && condition.Damager == 0 {
+		out[61] = condition.Damaged
+	}
+	if fleet[0].used && fleet[0].condition.Damager == 1 {
+		out[64] = fleet[0].condition.Damaged
 	}
 	// The stores burning on the rails, as attach masks: the ownship's and
 	// the bandit's, in the last two words.

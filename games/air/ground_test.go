@@ -1,0 +1,354 @@
+// Mochi world: Air's air-to-ground damage rules: tests
+// Copyright © 2026 Mochisoft OÜ
+// SPDX-License-Identifier: AGPL-3.0-only
+// This file is part of Mochi, licensed under the GNU AGPL v3 with the
+// Mochi Application Interface Exception - see license.txt and license-exception.md.
+
+package air
+
+import (
+	"math"
+	"testing"
+
+	"world/games/air/battle"
+	"world/games/air/flight"
+)
+
+// harmed reports whether anything has hurt the craft: its systems, its pilot,
+// or the airframe gone altogether.
+func harmed(a *craft) bool {
+	if !a.alive || a.model == nil {
+		return true
+	}
+	d := &a.model.State.Damage
+	return d.Engine[0]+d.Engine[1] > 0 || d.Leak > 0 || total(d.Element) > 0 || a.condition.Killed
+}
+
+// struck reports whether any gun round has landed on the slot: a round can
+// strike skin over no system, which leaves no damage to read but is a hit.
+func struck(i *instance, slot int) bool {
+	for _, event := range i.events {
+		if event["kind"] == "hit" && event["slot"] == slot {
+			return true
+		}
+	}
+	return false
+}
+
+// course sets a craft flying a straight line at velocity from position, nose on
+// its flight path.
+func course(a *craft, position flight.Vec3, velocity flight.Vec3) {
+	s := &a.model.State
+	s.Position, s.Velocity, s.Attitude = position, velocity, flight.Look(velocity.Normalize())
+}
+
+// shoot fires the craft's gun for the given ticks through the server's own
+// guns, the craft held on its line, and returns the tick it stopped on.
+func shoot(i *instance, a *craft, ticks uint64) uint64 {
+	dt := 1.0 / 60
+	a.latest.Fire = true
+	for tick := uint64(0); tick < ticks; tick++ {
+		i.guns(dt, tick)
+		i.fly(dt, tick)
+		s := &a.model.State
+		s.Position = s.Position.Add(s.Velocity.Scale(dt))
+	}
+	a.latest.Fire = false
+	return ticks
+}
+
+// TestOwnRoundsStrikeTheirShooter: in a match open to air-to-ground a round
+// clear of the gun strikes the jet that fired it; one still at the muzzle, or
+// any round in a standard match, never does.
+func TestOwnRoundsStrikeTheirShooter(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		ground bool
+		age    float64
+		want   bool
+	}{
+		{"an air-to-ground match", true, 2, true},
+		{"a round still at the muzzle", true, 0.5, false},
+		{"a standard match", false, 2, false},
+	} {
+		i := build(t, "furball", map[string]any{"ground": c.ground}, 1)
+		a := i.aircraft[0]
+		course(a, flight.Vec3{Y: 3000}, flight.Vec3{X: 250})
+		i.rounds = []battle.Round{{Position: flight.Vec3{X: 30, Y: 3000}, Velocity: flight.Vec3{X: -50}, Shooter: 0, Age: c.age, Span: battle.Long}}
+		dt := 1.0 / 60
+		for tick := uint64(0); tick < 20; tick++ {
+			i.fly(dt, tick)
+			a.model.State.Position = a.model.State.Position.Add(a.model.State.Velocity.Scale(dt))
+		}
+		if got := struck(i, 0); got != c.want {
+			t.Errorf("%s: harmed %v, want %v", c.name, got, c.want)
+		}
+		if c.want && credit(a) != 0 {
+			t.Errorf("%s: the damage was credited to %d, not the jet that fired", c.name, credit(a))
+		}
+	}
+
+	// A bot hit by its own round has not wounded anyone: its brain's sign that
+	// its gun is connecting stays unset.
+	i := build(t, "furball", map[string]any{"ground": true}, 1)
+	a := i.aircraft[0]
+	a.brain = &brain{}
+	course(a, flight.Vec3{Y: 3000}, flight.Vec3{X: 250})
+	i.rounds = []battle.Round{{Position: flight.Vec3{X: 30, Y: 3000}, Velocity: flight.Vec3{X: -50}, Shooter: 0, Age: 2, Span: battle.Long}}
+	for tick := uint64(1); tick < 20; tick++ {
+		i.fly(1.0/60, tick)
+		a.model.State.Position = a.model.State.Position.Add(a.model.State.Velocity.Scale(1.0 / 60))
+	}
+	if !struck(i, 0) {
+		t.Fatal("the bot's own round never reached it")
+	}
+	if a.brain.struck != 0 {
+		t.Errorf("a bot struck by its own round read it as wounding its target (tick %d)", a.brain.struck)
+	}
+}
+
+// TestDiveIntoOwnRounds: the F11F Tiger's accident (1956), reproduced. A jet
+// fires a burst in a 20 degree dive, then dives on at a speed a Hornet holds
+// at full power and flies into its own slowing rounds. The jet is flown on a
+// straight line to where its rounds will be, at the speed that takes it there
+// as they arrive; four seconds of life, today's in a standard match, had
+// ended every round long before.
+func TestDiveIntoOwnRounds(t *testing.T) {
+	const meet = 30.0 // s after the trigger
+	i := build(t, "furball", map[string]any{"ground": true}, 1)
+	a := i.aircraft[0]
+	dive := flight.Vec3{X: math.Cos(20 * math.Pi / 180), Y: -math.Sin(20 * math.Pi / 180)}
+	start := flight.Vec3{Y: 5000}
+	course(a, start, dive.Scale(300))
+	dt := 1.0 / 60
+	fired := shoot(i, a, 6)
+	if len(i.rounds) == 0 {
+		t.Fatal("the gun fired nothing")
+	}
+	if i.rounds[0].Span != battle.Long {
+		t.Fatalf("a round in an air-to-ground match lives %.0f s, want %.0f", i.rounds[0].Span, battle.Long)
+	}
+	// Where the first round will be when the jet meets it, flown as fly flies it.
+	ahead := i.rounds[0]
+	for tick := fired; float64(tick) < meet*60; tick++ {
+		ahead.Feel(i.environment, float64(tick)/60)
+		if battle.Fly(&ahead, dt) {
+			t.Fatalf("the round ended %.1f s after the trigger, before the jet could meet it", float64(tick)/60)
+		}
+	}
+	from := a.model.State.Position
+	speed := ahead.Position.Subtract(from).Length() / (meet - float64(fired)/60)
+	if speed > 340 {
+		t.Fatalf("the dive needs %.0f m/s, faster than a Hornet holds", speed)
+	}
+	course(a, from, ahead.Position.Subtract(from).Normalize().Scale(speed))
+	met := -1.0
+	for tick := fired; float64(tick) < (meet+2)*60 && met < 0; tick++ {
+		i.fly(dt, tick)
+		if struck(i, 0) {
+			met = float64(tick) / 60
+		}
+		a.model.State.Position = a.model.State.Position.Add(a.model.State.Velocity.Scale(dt))
+	}
+	if met < 0 {
+		t.Fatalf("the jet dived through where its rounds were at %.0f m/s and nothing struck it", speed)
+	}
+	if credit(a) != 0 {
+		t.Errorf("the damage was credited to %d, not the jet that fired", credit(a))
+	}
+	t.Logf("struck by its own rounds %.1f s after the trigger, diving at %.0f m/s", met, speed)
+}
+
+// TestOwnRoundsMissLevelFlightAndTurns: a jet that fires and then flies on
+// level, or turns, never meets its own rounds, however long they live; and a
+// round leaving the gun does not strike the jet it leaves.
+func TestOwnRoundsMissLevelFlightAndTurns(t *testing.T) {
+	for _, g := range []float64{0, 4} { // the turn's load: 0 flies straight on
+		i := build(t, "furball", map[string]any{"ground": true}, 1)
+		a := i.aircraft[0]
+		course(a, flight.Vec3{Y: 3000}, flight.Vec3{X: 250})
+		dt := 1.0 / 60
+		fired := shoot(i, a, 30)
+		if struck(i, 0) || harmed(a) {
+			t.Fatalf("load %.0f g: the jet's own rounds struck it as they left the gun", g)
+		}
+		for tick := fired; tick < 60*45; tick++ {
+			s := &a.model.State
+			if g > 0 { // a level turn: the velocity swings about the vertical at the rate the load gives
+				rate := 9.8 * g / s.Velocity.Length() * dt
+				s.Velocity = flight.Vec3{
+					X: s.Velocity.X*math.Cos(rate) - s.Velocity.Z*math.Sin(rate),
+					Y: s.Velocity.Y,
+					Z: s.Velocity.X*math.Sin(rate) + s.Velocity.Z*math.Cos(rate),
+				}
+				s.Attitude = flight.Look(s.Velocity.Normalize())
+			}
+			i.fly(dt, tick)
+			s.Position = s.Position.Add(s.Velocity.Scale(dt))
+		}
+		if struck(i, 0) || harmed(a) {
+			t.Errorf("load %.0f g: the jet met its own rounds", g)
+		}
+	}
+}
+
+// TestOwnWeaponKill: a jet killed by its own weapon is nobody's kill, with a
+// cause of its own, in every mode; a teammate killed by it stays friendly
+// fire; and the last to damage the jet decides who is credited.
+func TestOwnWeaponKill(t *testing.T) {
+	i := build(t, "furball", map[string]any{"ground": true}, 2)
+	event := i.die(0, 0, "", -1)
+	if event["cause"] != "self" || event["by"] != -1 {
+		t.Errorf("free-for-all: the kill event reads cause %v by %v, want self by -1", event["cause"], event["by"])
+	}
+	if i.aircraft[0].kills != 0 {
+		t.Errorf("free-for-all: a jet killed by its own weapon scored %d kills", i.aircraft[0].kills)
+	}
+
+	i = build(t, "teams", map[string]any{"ground": true}, 3)
+	i.aircraft[0].team, i.aircraft[1].team, i.aircraft[2].team = "red", "red", "blue"
+	i.die(0, 0, "", -1)
+	if i.score["red"] != 0 || i.aircraft[0].kills != 0 {
+		t.Errorf("teams: a jet killed by its own weapon scored the side %d and itself %d", i.score["red"], i.aircraft[0].kills)
+	}
+	event = i.die(1, 0, "", -1)
+	if i.score["red"] != -1 || i.aircraft[0].kills != -1 || event["cause"] != nil {
+		t.Errorf("teams: a teammate killed by your weapon scored the side %d and you %d, cause %v; want friendly fire, -1", i.score["red"], i.aircraft[0].kills, event["cause"])
+	}
+
+	// The last to damage the jet is credited: its own weapon then an enemy's
+	// is the enemy's kill, an enemy's then its own is its own weapon's.
+	i = build(t, "furball", map[string]any{"ground": true}, 2)
+	a := i.aircraft[0]
+	a.wounded(0)
+	a.wounded(1)
+	if event := i.die(0, credit(a), "", -1); event["by"] != 1 || event["cause"] != nil {
+		t.Errorf("an enemy finishing a self-damaged jet: by %v cause %v, want the enemy's kill", event["by"], event["cause"])
+	}
+	i = build(t, "furball", map[string]any{"ground": true}, 2)
+	a = i.aircraft[0]
+	a.wounded(1)
+	a.wounded(0)
+	if event := i.die(0, credit(a), "", -1); event["by"] != -1 || event["cause"] != "self" {
+		t.Errorf("a jet finishing itself after an enemy's hit: by %v cause %v, want its own weapon", event["by"], event["cause"])
+	}
+
+	// A joust decided by a jet's own weapon is the other player's.
+	i = build(t, "joust", map[string]any{"ground": true}, 2)
+	i.die(0, 0, "", -1)
+	if i.decided == nil || i.decided.winner != 1 {
+		t.Errorf("a joust lost to a jet's own weapon was decided %+v, want the other player the winner", i.decided)
+	}
+}
+
+// burst flies a heater at the target from astern, the wingman holding station
+// beside it, and reports what the burst did to the wingman and the target.
+func burst(t *testing.T, ground bool, beside float64) (wing *craft, target *craft) {
+	t.Helper()
+	i := build(t, "furball", map[string]any{"ground": ground, "missiles": true}, 3)
+	shooter, target, wing := i.aircraft[0], i.aircraft[1], i.aircraft[2]
+	course(target, flight.Vec3{X: 1500, Y: 3000}, flight.Vec3{X: 250})
+	course(wing, flight.Vec3{X: 1500, Y: 3000, Z: beside}, flight.Vec3{X: 250})
+	course(shooter, flight.Vec3{Y: 3000}, flight.Vec3{X: 250})
+	i.launched++
+	sight, _ := i.bearing(shooter.model.State.Position, target.model.State.Position)
+	i.flying = append(i.flying, &missile{shooter: 0, target: 1, position: shooter.model.State.Position,
+		life: missile_life, velocity: flight.Vec3{X: 280}, burn: missile_boost, sight: sight, number: i.launched})
+	dt := 1.0 / 60
+	for tick := 0; tick < 60*12 && len(i.flying) > 0; tick++ {
+		for _, c := range []*craft{target, wing} {
+			if c.alive && c.model != nil {
+				c.model.State.Position = c.model.State.Position.Add(c.model.State.Velocity.Scale(dt))
+			}
+		}
+		i.pursue(dt, uint64(tick))
+	}
+	if len(i.flying) > 0 {
+		t.Fatal("the heater never fused")
+	}
+	return wing, target
+}
+
+// TestBurstReachesJetsNearIt: in a match open to air-to-ground a heater's
+// burst hurts a wingman close beside its target, credited to the shooter, and
+// none beyond the fragments' reach; in a standard match it hurts the target
+// alone, and the target takes exactly the same burst either way.
+func TestBurstReachesJetsNearIt(t *testing.T) {
+	wing, struck := burst(t, true, 9)
+	if !harmed(wing) {
+		t.Error("a wingman 9 m beside the target took nothing from the burst")
+	} else if credit(wing) != 0 {
+		t.Errorf("the wingman's wounds were credited to %d, not the shooter", credit(wing))
+	}
+	far, _ := burst(t, true, 60)
+	if harmed(far) || credit(far) != -1 {
+		t.Errorf("a jet 60 m from the burst was harmed (%v) or credited (%d)", harmed(far), credit(far))
+	}
+	standard, alone := burst(t, false, 9)
+	if harmed(standard) {
+		t.Error("in a standard match the burst hurt a jet that was not its target")
+	}
+	if struck.alive != alone.alive || struck.model != nil && alone.model != nil && struck.model.State.Damage.Leak != alone.model.State.Damage.Leak {
+		t.Error("the target took a different burst in an air-to-ground match")
+	}
+}
+
+// TestRadarBurstReachesJetsNearIt: the AIM-120's burst reaches a wingman
+// beside its target too, through the radar round's own fuse.
+func TestRadarBurstReachesJetsNearIt(t *testing.T) {
+	for _, ground := range []bool{true, false} {
+		i := build(t, "furball", map[string]any{"ground": ground, "missiles": true}, 3)
+		for slot := 0; slot < 3; slot++ {
+			a := i.aircraft[slot]
+			a.loadout = stores_grant(map[string]any{"4": map[string]any{"fixture": "rail", "stores": []any{"120c"}}}, "open")
+			a.arm(load("open", true))
+			a.flared, a.clouded = 1e9, 1e9
+		}
+		shooter, target, wing := i.aircraft[0], i.aircraft[1], i.aircraft[2]
+		shooter.model.State = flight.Level(shooter.model, flight.Vec3{Y: 7000}, flight.Vec3{X: 1}, 260, 2500)
+		target.model.State = flight.Level(target.model, flight.Vec3{X: 12000, Y: 7000}, flight.Vec3{X: -1}, 260, 2500)
+		wing.model.State = flight.Level(wing.model, flight.Vec3{X: 12000, Y: 7000, Z: 9}, flight.Vec3{X: -1}, 260, 2500)
+		shooter.emitter, shooter.lock = 2, 1
+		if !i.fox3(0, shooter, false) {
+			t.Fatal("a locked shooter could not launch")
+		}
+		for step := 0; step < 60*60 && len(i.flying) > 0; step++ {
+			i.pursue(1.0/60, uint64(step))
+			for _, c := range []*craft{target, wing} {
+				if c.alive && c.model != nil {
+					c.model.State.Position = c.model.State.Position.Add(c.model.State.Velocity.Scale(1.0 / 60))
+				}
+			}
+		}
+		if target.alive {
+			t.Fatalf("ground %v: the AIM-120 never reached its target", ground)
+		}
+		if harmed(wing) != ground {
+			t.Errorf("ground %v: the wingman beside the target harmed %v", ground, harmed(wing))
+		}
+	}
+}
+
+// TestBurstStrikesItsShooter: a jet close to its own missile's burst takes it,
+// and dies by its own weapon.
+func TestBurstStrikesItsShooter(t *testing.T) {
+	i := build(t, "furball", map[string]any{"ground": true}, 2)
+	a := i.aircraft[0]
+	course(a, flight.Vec3{Y: 3000}, flight.Vec3{X: 250})
+	i.splash(battle.Heater, flight.Vec3{X: 2, Y: 3000}, flight.Vec3{X: 600}, 0, 1, 1)
+	if !harmed(a) {
+		t.Fatal("a burst 2 m from the jet that fired it left it untouched")
+	}
+	if a.alive {
+		t.Fatal("a burst inside the warhead's certain radius left its shooter alive")
+	}
+	for _, event := range i.events {
+		if event["kind"] == "kill" && event["slot"] == 0 {
+			if event["cause"] != "self" || event["by"] != -1 {
+				t.Errorf("the shooter's death reads cause %v by %v, want its own weapon", event["cause"], event["by"])
+			}
+			return
+		}
+	}
+	t.Error("no kill event for the shooter")
+}

@@ -75,6 +75,7 @@ type Round struct {
 	Born     uint64 // tick fired: keys the damage rolls
 	Index    uint64 // position within its volley: keys the damage rolls
 	Age      float64
+	Span     float64     // how long it stays dangerous, seconds: Life when zero, Long in a match open to air-to-ground
 	Wind     flight.Vec3 // the air it flies through, taken at the muzzle and every Sampled seconds after (Feel)
 	Felt     float64     // its age when it last took the wind
 	Up       flight.Vec3 // the level up at the muzzle: a round's whole flight lies within a few kilometres of it, where the sea's curve departs from that level by under a metre (zero: the frame's own y)
@@ -141,6 +142,19 @@ func Depth(speed float64) int {
 // speed, so this is a cost cap, not a lethality one: four seconds carries it
 // past 2.5 km, beyond any worthwhile lead solution.
 const Life = 4.0
+
+// Long is a round's life in a match open to air-to-ground
+// (claude/plans/air-ground.md), seconds, where a jet can fly into its own
+// rounds as the F11F Tiger did in 1956: fired in a dive, they slow below the
+// jet's speed after about ten seconds, and a jet diving on from medium
+// altitude at a speed it can hold meets them some thirty seconds after the
+// trigger. Four seconds ended every round long before then.
+const Long = 40.0
+
+// Clear is how old a round must be before it may strike the jet that fired
+// it, seconds: leaving the muzzle at over a kilometre a second, it is far
+// ahead of the gun by then, so a round still at the muzzle never counts.
+const Clear = 1.0
 
 // Volley spawns one burst's rounds from the shooter with the same
 // deterministic Gaussian dispersion the instant model rolled.
@@ -245,8 +259,16 @@ func Fly(r *Round, dt float64) bool {
 	r.Velocity = r.Velocity.Subtract(up.Scale(9.8 * dt))
 	r.Position = r.Position.Add(r.Velocity.Scale(dt))
 	r.Age += dt
-	return r.Age > Life || r.Position.Dot(up) < sea
+	span := r.Span
+	if span <= 0 {
+		span = Life
+	}
+	return r.Age > span || r.Position.Dot(up) < sea
 }
+
+// Free reports whether a round may strike the jet that fired it: only in a
+// match open to air-to-ground (ground), and only once it is Clear of the gun.
+func (r *Round) Free(ground bool) bool { return ground && r.Age >= Clear }
 
 // Strike tests one round's next step of dt against a body posed at position
 // with attitude - judged in the target's frame at THIS tick, which is what

@@ -1861,6 +1861,45 @@ func (a *craft) blasted(by int, kill bool, events []battle.Event, hits []flight.
 	a.condition.Damager, a.condition.Damaged = by, 0
 }
 
+// splash is a warhead's burst reaching the jets beside the one it fused on: in
+// a match open to air-to-ground (claude/plans/air-ground.md), every other
+// living jet takes the same burst, read against where it is now with its own
+// closing speed, its shooter and teammates included, and each one it harms is
+// the shooter's to credit as any hit is (die). The fused-on jet's own reading
+// stays its caller's, exactly as tuned. A jet outside the fragment envelope is
+// untouched and its credit stands: the warhead reads it as a miss.
+func (i *instance) splash(class float64, burst flight.Vec3, velocity flight.Vec3, shooter int, target int, tick uint64) {
+	if !i.ground {
+		return
+	}
+	for _, slot := range i.slots() {
+		a := i.aircraft[slot]
+		if slot == target || a == nil || !a.alive || a.model == nil {
+			continue
+		}
+		if i.cheat.invulnerable && !a.bot {
+			continue // the warhead cannot hurt a human under the cheat
+		}
+		state := &a.model.State
+		// The rolls are keyed apart from the fused-on jet's, whose key stays the
+		// shooter's alone, so two jets in one burst draw their fragments apart.
+		roll := uint64(shooter)<<16 | uint64(slot+1)
+		kill, events, hits := battle.Warhead(class, burst, velocity.Subtract(state.Velocity).Length(), state.Position, state.Attitude, &a.body, i.environment.Seed, roll, tick)
+		if !kill && len(events) == 0 && len(hits) == 0 {
+			continue
+		}
+		a.wounded(shooter)
+		for _, event := range events {
+			if event.Kind != "explode" {
+				i.raise(slot, event)
+			}
+		}
+		if kill {
+			i.kill(slot, shooter)
+		}
+	}
+}
+
 // struck records a strike by wreck number, or with 0 by any other wreckage,
 // on a craft whose pilot lived and which had nothing aboard alight, with what
 // the strike did to the airframe (events) and whether it broke it up (broken,
@@ -2055,7 +2094,13 @@ func (i *instance) guns(dt float64, tick uint64) {
 		// fly() resolves each round against wherever its victims actually are
 		// when it reaches them — so a break after the trigger is a defence,
 		// which the instant model could never offer.
-		i.rounds = append(i.rounds, battle.Volley(shooter, burst, i.environment.Seed, uint64(slot), tick)...)
+		volley := battle.Volley(shooter, burst, i.environment.Seed, uint64(slot), tick)
+		if i.ground {
+			for r := range volley {
+				volley[r].Span = battle.Long // long enough for a jet to fly into its own rounds (battle.Long)
+			}
+		}
+		i.rounds = append(i.rounds, volley...)
 	}
 	if over := len(i.rounds) - ROUNDS_MAXIMUM; over > 0 {
 		i.rounds = i.rounds[over:]
@@ -2083,7 +2128,7 @@ func (i *instance) fly(dt float64, tick uint64) {
 		landed := false
 		for _, slot := range order {
 			a := i.aircraft[slot]
-			if a == nil || !a.alive || a.model == nil || slot == round.Shooter {
+			if a == nil || !a.alive || a.model == nil || slot == round.Shooter && !round.Free(i.ground) {
 				continue
 			}
 			if i.cheat.invulnerable && !a.bot {
@@ -2104,7 +2149,7 @@ func (i *instance) fly(dt float64, tick uint64) {
 			for _, event := range events {
 				if event.Kind == "hit" {
 					i.events = append(i.events, map[string]any{"kind": "hit", "slot": slot, "by": round.Shooter, "count": event.Count})
-					if shooter := i.aircraft[round.Shooter]; shooter != nil && shooter.brain != nil {
+					if shooter := i.aircraft[round.Shooter]; shooter != nil && shooter.brain != nil && slot != round.Shooter {
 						shooter.brain.struck = tick // the wounding signal the finish posture's claim rests on
 					}
 					continue
@@ -2624,20 +2669,20 @@ func (i *instance) fly_radar(m *missile, dt float64, tick uint64) bool {
 		// frame; the warhead reads it against the jet where it is now, so it
 		// keeps its place from the jet as the jet was at that instant.
 		burst = burst.Subtract(m.radar.Struck).Add(target.model.State.Position)
-		if i.cheat.invulnerable && !target.bot {
-			return false // the fuse fires but the warhead cannot hurt a human under the cheat
-		}
-		kill, events, hits := battle.Warhead(battle.Radar, burst, m.velocity.Subtract(target.model.State.Velocity).Length(), target.model.State.Position, target.model.State.Attitude,
-			&target.body, i.environment.Seed, uint64(m.shooter), tick)
-		target.blasted(m.shooter, kill, events, hits)
-		for _, event := range events {
-			if event.Kind != "explode" {
-				i.raise(m.target, event)
+		if !i.cheat.invulnerable || target.bot { // the fuse fires but the warhead cannot hurt a human under the cheat
+			kill, events, hits := battle.Warhead(battle.Radar, burst, m.velocity.Subtract(target.model.State.Velocity).Length(), target.model.State.Position, target.model.State.Attitude,
+				&target.body, i.environment.Seed, uint64(m.shooter), tick)
+			target.blasted(m.shooter, kill, events, hits)
+			for _, event := range events {
+				if event.Kind != "explode" {
+					i.raise(m.target, event)
+				}
+			}
+			if kill {
+				i.kill(m.target, m.shooter)
 			}
 		}
-		if kill {
-			i.kill(m.target, m.shooter)
-		}
+		i.splash(battle.Radar, burst, m.velocity, m.shooter, m.target, tick)
 		return false
 	}
 	return alive && i.environment.Theatre().Altitude(m.position) > 0
@@ -2768,20 +2813,20 @@ func (i *instance) pursue(dt float64, tick uint64) {
 			}
 			closest := relative.Add(closure.Scale(step))
 			if closest.Length() < missile_fuse {
-				if i.cheat.invulnerable && !target.bot {
-					continue // the fuse fires but the warhead cannot hurt a human under the cheat
-				}
 				burst := target.model.State.Position.Subtract(closest) // the missile at its nearest point, anchored to the target
-				kill, events, hits := battle.Blast(burst, closure.Length(), target.model.State.Position, target.model.State.Attitude, &target.body, i.environment.Seed, uint64(m.shooter), tick)
-				target.blasted(m.shooter, kill, events, hits)
-				for _, event := range events {
-					if event.Kind != "explode" {
-						i.raise(m.target, event)
+				if !i.cheat.invulnerable || target.bot {               // the fuse fires but the warhead cannot hurt a human under the cheat
+					kill, events, hits := battle.Blast(burst, closure.Length(), target.model.State.Position, target.model.State.Attitude, &target.body, i.environment.Seed, uint64(m.shooter), tick)
+					target.blasted(m.shooter, kill, events, hits)
+					for _, event := range events {
+						if event.Kind != "explode" {
+							i.raise(m.target, event)
+						}
+					}
+					if kill {
+						i.kill(m.target, m.shooter)
 					}
 				}
-				if kill {
-					i.kill(m.target, m.shooter)
-				}
+				i.splash(battle.Heater, burst, m.velocity, m.shooter, m.target, tick)
 				continue
 			}
 		}
@@ -2953,6 +2998,13 @@ func (i *instance) die(victim int, by int, cause string, other int) map[string]a
 	wreck := uint8(0)
 	if i.claimed(a) {
 		by, wreck = -1, a.splinter
+	}
+	if by >= 0 && by == victim {
+		// Its own weapon (a match open to air-to-ground, claude/plans/air-ground.md):
+		// the last to damage the jet was the jet itself. Nobody's kill, scored as a
+		// crash is, with a cause of its own; credited as it stood, a free-for-all
+		// counted it a kill and the teams mode friendly fire.
+		by, cause, other = -1, "self", -1
 	}
 	if killer := i.aircraft[by]; by >= 0 && killer != nil {
 		// Friendly fire is live in the teams mode, and it costs: a teammate
