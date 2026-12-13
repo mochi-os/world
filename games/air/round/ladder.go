@@ -197,6 +197,59 @@ func Ladder(shooter Target, target Target, environment flight.Environment, clock
 	return zone
 }
 
+// Forecast is the shooter's fire control on its own round in flight (#309):
+// the seconds until the round's seeker goes active, 0 once it is inside
+// Activation, and until it reaches the target, -1 for either it never comes
+// to. The datalink only talks to the round, never back, so this forecast is
+// all a cockpit has of a round in flight: the Hornet's time to active and time
+// to go, never its seeker's state.
+type Forecast struct {
+	Active float64
+	Impact float64
+}
+
+// Predict forecasts a round launched time seconds ago, now at position and
+// velocity, against a target flying straight on from track, clock being the
+// session time at launch. It flies a round forward from there with the motor
+// and battery it has left, supported at every step and seeing the target where
+// the track has him, the arrival judged as the ladder judges it. It reads
+// nothing of the round's own seeker: a round on a chaff cloud or flying loose
+// is forecast as though it still flew the datalink.
+func Predict(position flight.Vec3, velocity flight.Vec3, time float64, track Target, environment flight.Environment, clock float64) Forecast {
+	const dt = 0.2
+	forecast := Forecast{Active: -1, Impact: -1}
+	if track.Position.Subtract(position).Length() <= Activation {
+		forecast.Active = 0
+	}
+	m := New(position, velocity, &track, environment, clock)
+	m.Time = time
+	m.Life = Battery - time
+	m.Fuel = math.Max(0, Propellant-Propellant/Burn*time)
+	virtual := track
+	closest, when := math.MaxFloat64, 0.0
+	for flown := 0.0; ; {
+		support := virtual
+		if !m.Step(dt, &support, &virtual) {
+			break
+		}
+		flown += dt
+		if forecast.Active < 0 && m.Phase != Midcourse {
+			forecast.Active = flown
+		}
+		virtual.Position = virtual.Position.Add(virtual.Velocity.Scale(dt))
+		miss := virtual.Position.Subtract(m.Position).Length()
+		if miss < closest {
+			closest, when = miss, flown
+		} else if miss > closest+2000 {
+			break // past the merge and opening: done
+		}
+	}
+	if closest <= 500 {
+		forecast.Impact = when
+	}
+	return forecast
+}
+
 // Lethal is the defender's credibility judgement on a round already in flight:
 // from its present state, would it still arrive supersonic against a target
 // flying on as now, through the air? The model is copied and flown virtually;

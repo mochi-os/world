@@ -295,6 +295,62 @@ func TestBattery(t *testing.T) {
 	}
 }
 
+// TestPredict (#309): the fire control's forecast of a round in flight. A
+// supported shot flown with the model goes active and fuses when the forecast
+// made at launch said, and when the one made from its own state 12 s into the
+// flight said; a round already inside activation reads 0, and one whose battery
+// is nearly spent is forecast to come to neither.
+func TestPredict(t *testing.T) {
+	environment := flight.Environment{Frame: scene, Chart: scene}
+	_, sound := atmosphere(8000)
+	target := Target{Position: flight.Vec3{X: 40000, Y: 8000}, Velocity: flight.Vec3{X: -250}}
+	m := New(flight.Vec3{Y: 8000}, flight.Vec3{X: 0.9 * sound}, &target, environment, 0)
+	launch := Predict(m.Position, m.Velocity, 0, target, environment, 0)
+	var middle Forecast
+	asked, active, fused := -1.0, -1.0, -1.0
+	for m.Time < Battery && fused < 0 {
+		if asked < 0 && m.Time >= 12 {
+			asked, middle = m.Time, Predict(m.Position, m.Velocity, m.Time, target, environment, 0)
+		}
+		support := target
+		if !m.Step(dt, &support, &target) {
+			break
+		}
+		target.Position = target.Position.Add(target.Velocity.Scale(dt))
+		if active < 0 && m.Phase != Midcourse {
+			active = m.Time
+		}
+		if fired, _ := m.Fused(dt, target); fired {
+			fused = m.Time
+		}
+	}
+	if active < 0 || fused < 0 {
+		t.Fatalf("the supported round went active at %.1f s and fused at %.1f s, want both", active, fused)
+	}
+	for _, c := range []struct {
+		name      string
+		got, want float64
+	}{
+		{"the launch forecast's time to active", launch.Active, active},
+		{"the launch forecast's time to go", launch.Impact, fused},
+		{"the forecast at 12 s's time to active", asked + middle.Active, active},
+		{"the forecast at 12 s's time to go", asked + middle.Impact, fused},
+	} {
+		if math.Abs(c.got-c.want) > 0.6 {
+			t.Errorf("%s reads %.2f s, the round flew %.2f s", c.name, c.got, c.want)
+		}
+	}
+
+	inside := Predict(flight.Vec3{Y: 8000}, flight.Vec3{X: 900}, 20, Target{Position: flight.Vec3{X: 10000, Y: 8000}, Velocity: flight.Vec3{X: -250}}, environment, 0)
+	if inside.Active != 0 || inside.Impact <= 0 {
+		t.Errorf("a round 10 km out is forecast %+v, want active 0 and an impact", inside)
+	}
+	spent := Predict(flight.Vec3{Y: 8000}, flight.Vec3{X: 700}, Battery-5, Target{Position: flight.Vec3{X: 30000, Y: 8000}, Velocity: flight.Vec3{X: -250}}, environment, 0)
+	if spent.Active != -1 || spent.Impact != -1 {
+		t.Errorf("a round 5 s from the end of its battery 30 km out is forecast %+v, want neither", spent)
+	}
+}
+
 // TestLadder: the launch zone against real geometries — the rungs order
 // (Escape ≤ Max ≤ Aero), head-on beats tail-chase, altitude stretches every
 // rung, and the floor sits under them all.

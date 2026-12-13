@@ -33,6 +33,11 @@
 // Output words: 0 aero, 1 max, 2 escape, 3 minimum, 4 seconds-to-active
 // preview.
 //
+// round_predict (#309) is the fire control's forecast for one of its rounds
+// in flight: input words 0-2 its position, 3-5 its velocity, 6 seconds since
+// launch, 7-9 the track's position, 10-12 the track's velocity. Output words:
+// 0 seconds to active, 1 seconds to go (-1 for either it never comes to).
+//
 // heater_ladder (#47) is the AIM-9M's zone in the same shape: input words
 // 0-11 as above, 12-14 the target's present acceleration, 15 the target's
 // afterburner (0..1). Output words as round_ladder's.
@@ -61,6 +66,7 @@ func rounds() map[string]any {
 		"round_launch":   guard(round_launch),
 		"round_step":     guard(round_step),
 		"round_ladder":   guard(round_ladder),
+		"round_predict":  guard(round_predict),
 		"heater_ladder":  guard(heater_ladder),
 		"round_distract": guard(round_distract),
 		"round_drop":     guard(round_drop),
@@ -180,6 +186,17 @@ func round_ladder(this js.Value, arguments []js.Value) any {
 	)
 	out := quiver[:5]
 	out[0], out[1], out[2], out[3], out[4] = zone.Aero, zone.Max, zone.Escape, zone.Minimum, zone.Active
+	send(out, arguments[1])
+	return nil
+}
+
+func round_predict(this js.Value, arguments []js.Value) any {
+	receive(arguments[0], quiver[:13])
+	environment, clock := weather()
+	time := quiver[6]
+	forecast := round.Predict(vec(quiver, 0), vec(quiver, 3), time, round.Target{Position: vec(quiver, 7), Velocity: vec(quiver, 10)}, environment, clock-time)
+	out := quiver[:2]
+	out[0], out[1] = forecast.Active, forecast.Impact
 	send(out, arguments[1])
 	return nil
 }

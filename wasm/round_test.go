@@ -12,6 +12,9 @@ import (
 	"math"
 	"syscall/js"
 	"testing"
+
+	"world/games/air/flight"
+	"world/games/air/round"
 )
 
 // words is a Uint8Array holding the floats as the client's Float64Array does.
@@ -34,6 +37,29 @@ func floats(view js.Value, count int) []float64 {
 		out[i] = math.Float64frombits(binary.LittleEndian.Uint64(buffer[i*8:]))
 	}
 	return out
+}
+
+// TestRoundPredict (#309): round_predict reads its words as the client lays
+// them and answers the core's forecast for a round flown that long, the wind's
+// clock carried back to its launch.
+func TestRoundPredict(t *testing.T) {
+	rounds()
+	r := make([]float64, 13)
+	r[1], r[3], r[6] = 8000, 900, 5
+	r[7], r[8], r[10] = 30000, 8000, -250
+	out := js.Global().Get("Uint8Array").New(2 * 8)
+	if failed := round_predict(js.Undefined(), []js.Value{words(r), out}); failed != nil {
+		t.Fatalf("round_predict: %v", failed)
+	}
+	got := floats(out, 2)
+	environment, clock := weather()
+	want := round.Predict(flight.Vec3{Y: 8000}, flight.Vec3{X: 900}, 5, round.Target{Position: flight.Vec3{X: 30000, Y: 8000}, Velocity: flight.Vec3{X: -250}}, environment, clock-5)
+	if want.Active <= 0 || want.Impact <= want.Active {
+		t.Fatalf("the core forecasts %+v for a round 30 km out, want a time to active and a later time to go", want)
+	}
+	if got[0] != want.Active || got[1] != want.Impact {
+		t.Errorf("round_predict answers %v, the core %+v", got, want)
+	}
 }
 
 // TestRoundBoresight (#307): round_launch's word 15 marks a VISUAL shot after
