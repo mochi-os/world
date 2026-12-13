@@ -131,10 +131,9 @@ func TestWeightSchedule(t *testing.T) {
 		t.Fatalf("light at full stick peaked %.2f g — the placard is out of reach", light)
 	}
 	mass := Fighter.Mass.Empty + Fighter.Mass.Fuel
-	for i := range Fighter.Stores {
-		if Fighter.Default&(1<<uint(i)) != 0 { // the catalog lists every legal fitment; the model flies the default subset
-			mass += Fighter.Stores[i].Mass
-		}
+	for _, name := range Fighter.Default { // the bare jet's stores
+		point, store, _ := Fighter.Resolve(name)
+		mass += Fighter.Carriage(point, store).Mass
 	}
 	scheduled := Fighter.Limit.Positive * Fighter.Limit.Reference / mass
 	if heavy > scheduled+0.35 {

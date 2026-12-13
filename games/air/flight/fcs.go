@@ -612,11 +612,12 @@ func (m *Model) fcs(in Inputs, local Air) {
 		// R-LIM (NATOPS 2.8.2.8): wing-pylon tanks or air-to-ground stores
 		// with their rack hooks closed cut the maximum roll rate by about a
 		// third. The catalog flags the stores that engage it, so the
-		// reduction rides the live mask and ends when the tanks depart.
+		// reduction rides the live mask and ends when the tanks depart; the
+		// store says whether it limits and its point whether it is under the wing.
 		// It is stores data the flight control computer has from mission
 		// computer 1, and without it there is none to limit for (25.1).
-		for i := range m.Airframe.Stores {
-			if !in.Reverted && m.Airframe.Stores[i].Limit.Roll && m.stores&(1<<uint(i)) != 0 {
+		for i := range m.fitted {
+			if !in.Reverted && m.fitted[i].Roll && m.stores&(1<<uint(i)) != 0 {
 				limit *= 0.67
 				break
 			}

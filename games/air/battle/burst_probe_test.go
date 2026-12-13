@@ -60,7 +60,7 @@ func TestBurstProbe(t *testing.T) {
 		for seed := uint64(1); seed <= runs; seed++ {
 			m := flight.New(fa18c.Airframe, flight.Environment{Frame: scene, Chart: scene, Seed: seed}, flight.World{Sea: 0})
 			m.State = flight.Level(m, flight.Vec3{Y: 3000}, flight.Vec3{X: 1}, 200, fa18c.Airframe.Mass.Fuel*0.7)
-			body := &Body{Airframe: fa18c.Airframe, Parts: Parts(fa18c.Airframe),
+			body := &Body{Airframe: fa18c.Airframe, Parts: Parts(fa18c.Airframe, bare()),
 				Damage: &m.State.Damage, Condition: &Condition{Damager: -1}}
 			// Body frame is world frame at identity attitude, so the point is
 			// the burst offset: astern and a little below.

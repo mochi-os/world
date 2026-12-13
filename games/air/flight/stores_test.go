@@ -11,44 +11,143 @@ import (
 	"testing"
 )
 
-// mask returns the bit for a named catalog entry, failing the test on a typo.
+// mask returns the bits of named stores, failing the test on a typo.
 func mask(t *testing.T, names ...string) uint64 {
 	t.Helper()
-	m := uint64(0)
-	for _, name := range names {
-		found := false
-		for i := range Fighter.Stores {
-			if Fighter.Stores[i].Name == name {
-				m |= 1 << uint(i)
-				found = true
-				break
-			}
-		}
-		if !found {
-			t.Fatalf("no catalog entry named %q", name)
-		}
+	_, bits, refused := Fighter.Loading(names...)
+	if refused != "" {
+		t.Fatalf("no store named %q", refused)
 	}
-	return m
+	return bits
 }
 
-// TestCatalog: the catalog keeps the wingtips at bits 0 and 1 (the
-// count-to-mask mappings and the calibrated bot rely on those indices), the
-// default mask flies exactly them, and every entry is named and stationed.
+// bare is the bare jet's attach mask: its default, the wingtip rounds.
+func bare(t *testing.T) uint64 {
+	t.Helper()
+	return mask(t, Fighter.Default...)
+}
+
+// fitted fits a model with the bare jet's wingtip rounds and the named
+// stores, and returns the mask that attaches them all.
+func fitted(t *testing.T, m *Model, names ...string) uint64 {
+	t.Helper()
+	fitting, bits, refused := m.Airframe.Loading(append(append([]string(nil), m.Airframe.Default...), names...)...)
+	if refused != "" {
+		t.Fatalf("cannot fit %q", refused)
+	}
+	m.Fit(fitting)
+	return bits
+}
+
+// TestCatalog: the wingtip rails stay points 0 and 1 (the count-to-mask
+// mappings and the calibrated bot rely on those bits), the bare jet flies
+// exactly their rounds, every point is named and stationed, every store
+// weighs something, and each name resolves back to its point and store.
 func TestCatalog(t *testing.T) {
-	if Fighter.Stores[0].Name != "tip1" || Fighter.Stores[1].Name != "tip9" {
-		t.Fatalf("wingtips moved off bits 0/1: %q %q", Fighter.Stores[0].Name, Fighter.Stores[1].Name)
+	if p := Fighter.Points; p[0].Station != 1 || p[1].Station != 9 || p[0].Fixture || p[1].Fixture {
+		t.Fatalf("wingtips moved off bits 0/1: stations %d and %d", p[0].Station, p[1].Station)
 	}
-	if Fighter.Default != 0b11 {
-		t.Fatalf("default mask %b — the bare jet must fly wingtips only", Fighter.Default)
+	if got := bare(t); got != 0b11 {
+		t.Fatalf("default mask %b — the bare jet must fly wingtips only", got)
 	}
-	for i := range Fighter.Stores {
-		s := &Fighter.Stores[i]
-		if s.Name == "" || s.Station < 1 || s.Station > 9 {
-			t.Fatalf("entry %d (%q station %d) is unnamed or unstationed", i, s.Name, s.Station)
+	for i := range Fighter.Points {
+		if p := &Fighter.Points[i]; p.Name == "" || p.Station < 1 || p.Station > 9 {
+			t.Fatalf("point %d (%q station %d) is unnamed or unstationed", i, p.Name, p.Station)
 		}
-		if s.Mass <= 0 {
-			t.Fatalf("entry %q has no mass", s.Name)
+	}
+	for k := range Fighter.Stores {
+		if s := &Fighter.Stores[k]; s.Name == "" || s.Mass <= 0 {
+			t.Fatalf("store %d (%q) is unnamed or weighs nothing", k, s.Name)
 		}
+		for p := range Fighter.Points {
+			if Fighter.Points[p].Fixture != Fighter.Stores[k].Fixture {
+				continue
+			}
+			name := Fighter.Named(p, k)
+			if point, store, ok := Fighter.Resolve(name); !ok || point != p || store != k {
+				t.Fatalf("%q resolves to point %d store %d (%v), want %d and %d", name, point, store, ok, p, k)
+			}
+		}
+	}
+}
+
+// TestCarriage: a store hangs where its point and its own offset put it, with
+// its mass, fuel and warhead, the drag its point leaves showing (the cheeks
+// half sunk in the fuselage), and the roll limit of a wing tank only - the
+// values the catalogue carried row by row before it was split.
+func TestCarriage(t *testing.T) {
+	near := func(x, y float64) bool { return math.Abs(x-y) < 1e-9 }
+	for _, c := range []struct {
+		name    string
+		station int
+		at      Vec3
+		mass    float64
+		area    float64
+		fuel    float64
+		warhead float64
+		roll    bool
+	}{
+		{"tank3", 3, Vec3{X: -0.2, Y: -1.25, Z: -2.24}, 158, 0.07, 1010, 0, true},
+		{"tank7", 7, Vec3{X: -0.2, Y: -1.25, Z: 2.24}, 158, 0.07, 1010, 0, true},
+		{"tank5", 5, Vec3{X: -0.6, Y: -1.45, Z: 0}, 158, 0.07, 1010, 0, false},
+		{"120c4", 4, Vec3{X: 1.0, Y: -0.80, Z: -0.55}, 156, 0.04, 0, 22, false},
+		{"9m3a", 3, Vec3{X: 0.0, Y: -1.05, Z: -2.39}, 86, 0.05, 0, 9.4, false},
+		{"shoulder3b", 3, Vec3{X: 0.0, Y: -0.92, Z: -2.09}, 41, 0.01, 0, 0, false},
+	} {
+		point, store, ok := Fighter.Resolve(c.name)
+		if !ok {
+			t.Fatalf("no %s in the catalogue", c.name)
+		}
+		got := Fighter.Carriage(point, store)
+		at := got.Position.Subtract(c.at)
+		if got.Station != c.station || at.Length() > 1e-9 || got.Mass != c.mass || !near(got.Area, c.area) || got.Fuel != c.fuel || got.Warhead != c.warhead || got.Roll != c.roll {
+			t.Errorf("%s hangs as %+v, want station %d at %+v, %v kg, %v m², %v kg of fuel, %v kg of explosive, roll limit %v", c.name, got, c.station, c.at, c.mass, c.area, c.fuel, c.warhead, c.roll)
+		}
+	}
+}
+
+// TestFit: a model carries what it is fitted with - a store on a point of
+// the other class leaves the point empty, a bit for an empty point does not
+// attach, a point whose store changes while attached departs (a full tank
+// leaving with its fuel), and refitting the same stores leaves the mask.
+func TestFit(t *testing.T) {
+	m := New(Fighter, Environment{Frame: scene, Chart: scene, Seed: 1}, World{Sea: 0})
+	if got := m.Attached(); got != 0b11 {
+		t.Fatalf("a new model attached %b, want its default's wingtips", got)
+	}
+	tank, _, _ := Fighter.Resolve("tank3")
+	_, pylon, _ := Fighter.Resolve("pylon3")
+	fitting := m.Fitted()
+	fitting[tank] = pylon // a fixture on a store point
+	m.Fit(fitting)
+	if m.Fitted()[tank] != -1 {
+		t.Fatalf("a pylon fitted to a store point: %v", m.Fitted())
+	}
+	m.Stores(0b11 | 1<<uint(tank))
+	if m.Attached() != 0b11 {
+		t.Fatalf("the empty point's bit attached: %b", m.Attached())
+	}
+	all := fitted(t, m, "pylon3", "tank3")
+	m.Stores(all)
+	if m.State.External.Wing != 1010 {
+		t.Fatalf("the fitted tank filled %v, want 1010", m.State.External)
+	}
+	m.Fit(m.Fitted())
+	if m.Attached() != all || m.State.External.Wing != 1010 {
+		t.Fatalf("refitting the same stores changed the mask to %b and the fuel to %v", m.Attached(), m.State.External)
+	}
+	fitting = m.Fitted()
+	_, round, _ := Fighter.Resolve("120c3")
+	fitting[tank] = round
+	m.Fit(fitting)
+	if m.Attached() != all&^(1<<uint(tank)) || m.State.External.Total() != 0 {
+		t.Fatalf("refitting the tank's point left the mask %b and the fuel %v: the tank must depart with its fuel", m.Attached(), m.State.External)
+	}
+	if _, _, refused := Fighter.Loading("pylon3", "twin3"); refused != "twin3" {
+		t.Fatalf("a twin on the point a pylon holds: refused %q, want twin3", refused)
+	}
+	if _, _, refused := Fighter.Loading("pylon3", "bomb3"); refused != "bomb3" {
+		t.Fatalf("a store the airframe has not got: refused %q, want bomb3", refused)
 	}
 }
 
@@ -60,7 +159,8 @@ func TestTankFill(t *testing.T) {
 	if m.State.External.Total() != 0 {
 		t.Fatalf("bare jet spawned with %f kg external", m.State.External.Total())
 	}
-	both := Fighter.Default | mask(t, "pylon3", "tank3", "pylon7", "tank7")
+	all := fitted(t, m, "pylon3", "tank3", "pylon7", "tank7", "centreline5", "tank5")
+	both := all &^ mask(t, "centreline5", "tank5")
 	m.Stores(both)
 	if m.State.External != (Tanks{Wing: 2020}) {
 		t.Fatalf("two wing tanks filled to %+v, want 2020 kg in the wing group", m.State.External)
@@ -69,15 +169,15 @@ func TestTankFill(t *testing.T) {
 	if m.State.External != (Tanks{Wing: 2020}) {
 		t.Fatalf("re-assert changed external to %+v", m.State.External)
 	}
-	m.Stores(both | mask(t, "pylon5", "tank5")) // the centreline tank is the CTR group's
+	m.Stores(all) // the centreline tank is the CTR group's
 	if m.State.External != (Tanks{Wing: 2020, Centre: 1010}) {
 		t.Fatalf("centreline tank filled to %+v, want 1010 kg in the centre group", m.State.External)
 	}
-	m.Stores(Fighter.Default | mask(t, "pylon3", "tank3")) // starboard and centreline tanks depart
+	m.Stores(bare(t) | mask(t, "pylon3", "tank3")) // starboard and centreline tanks depart
 	if m.State.External != (Tanks{Wing: 1010}) {
 		t.Fatalf("one tank remaining holds %+v, want the 1010 wing clamp", m.State.External)
 	}
-	m.Stores(Fighter.Default)
+	m.Stores(bare(t))
 	if m.State.External.Total() != 0 {
 		t.Fatalf("no tanks but %f kg external", m.State.External.Total())
 	}
@@ -88,7 +188,7 @@ func TestTankFill(t *testing.T) {
 // dry.
 func TestBurnOrder(t *testing.T) {
 	m := New(Fighter, Environment{Frame: scene, Chart: scene, Seed: 1}, World{Sea: 0})
-	m.Stores(Fighter.Default | mask(t, "pylon5", "tank5"))
+	m.Stores(fitted(t, m, "centreline5", "tank5"))
 	m.State = Level(m, Vec3{Y: 2000}, Vec3{X: 1}, 200, Fighter.Mass.Fuel) // internal full: the transfer only keeps it there
 	m.State.External = Tanks{Centre: 5}                                   // nearly dry, so the crossover happens inside the test
 	internal := m.State.Fuel
@@ -171,7 +271,7 @@ func TestHeldFuel(t *testing.T) {
 	// holding fuel it is low that much sooner.
 	moved := func(hold float64) float64 {
 		m := New(Fighter, Environment{Frame: scene, Chart: scene, Seed: 1}, World{Sea: 0})
-		m.Stores(Fighter.Default | mask(t, "pylon5", "tank5"))
+		m.Stores(fitted(t, m, "centreline5", "tank5"))
 		m.State = Level(m, Vec3{Y: 2000}, Vec3{X: 1}, 200, caution+200)
 		m.State.External = Tanks{Centre: 400}
 		for tick := 0; tick < 240; tick++ {
@@ -191,7 +291,7 @@ func TestTankWeigh(t *testing.T) {
 	m.State.Fuel = 2000
 	m.weigh()
 	bare := m.mass
-	m.Stores(Fighter.Default | mask(t, "pylon7", "tank7"))
+	m.Stores(fitted(t, m, "pylon7", "tank7"))
 	m.weigh()
 	added := m.mass - bare
 	want := 136.0 + 158 + 1010 // wet pylon + dry tank + full fuel
@@ -216,7 +316,7 @@ func TestTwinWeigh(t *testing.T) {
 	m.State.Fuel = 2000
 	m.weigh()
 	clean := m.inertia[0][0]
-	m.Stores(Fighter.Default | mask(t, "rail2", "9m2", "rail8", "9m8"))
+	m.Stores(fitted(t, m, "rail2", "9m2a", "rail8", "9m8a"))
 	m.weigh()
 	if m.inertia[0][0] <= clean {
 		t.Fatalf("outboard rounds did not grow roll inertia: %.0f vs %.0f", m.inertia[0][0], clean)
@@ -265,22 +365,22 @@ func TestExternalEncode(t *testing.T) {
 // of the external fuel (#42) - exact, because attached tanks drain in step.
 func TestTankJettisonShare(t *testing.T) {
 	m := New(Fighter, Environment{Frame: scene, Chart: scene, Seed: 1}, World{Sea: 0})
-	all := Fighter.Default | mask(t, "pylon3", "tank3", "pylon5", "tank5", "pylon7", "tank7")
+	all := fitted(t, m, "pylon3", "tank3", "centreline5", "tank5", "pylon7", "tank7")
 	m.Stores(all)
 	if m.State.External != (Tanks{Wing: 2020, Centre: 1010}) {
 		t.Fatalf("three tanks filled to %+v, want 2020 wing and 1010 centre", m.State.External)
 	}
 	m.State.External = Tanks{Wing: 1000, Centre: 500} // burned down: every tank at the same 49.5% fill
-	m.Stores(Fighter.Default | mask(t, "pylon3", "tank3", "pylon7", "tank7"))
+	m.Stores(bare(t) | mask(t, "pylon3", "tank3", "pylon7", "tank7"))
 	if math.Abs(m.State.External.Total()-1000) > 0.001 || m.State.External.Centre != 0 {
 		t.Fatalf("dropping the part-full centreline tank left %+v, want 1000 kg of wing fuel (its share leaves with it)", m.State.External)
 	}
-	m.Stores(Fighter.Default | mask(t, "pylon3", "tank3"))
+	m.Stores(bare(t) | mask(t, "pylon3", "tank3"))
 	if math.Abs(m.State.External.Wing-500) > 0.001 {
 		t.Fatalf("dropping one of two part-full wing tanks left %f kg, want 500", m.State.External.Wing)
 	}
 	// Dropping the rest takes the rest.
-	m.Stores(Fighter.Default)
+	m.Stores(bare(t))
 	if m.State.External.Total() != 0 {
 		t.Fatalf("no tanks but %f kg external", m.State.External.Total())
 	}
@@ -298,11 +398,10 @@ func TestTankJettisonShare(t *testing.T) {
 // the hook and gear handles both down - nothing transfers; and a group running
 // dry hands the rest to the other.
 func TestTransferSwitches(t *testing.T) {
-	all := Fighter.Default | mask(t, "pylon3", "tank3", "pylon5", "tank5", "pylon7", "tank7")
 	type result struct{ internal, wing, centre float64 }
 	run := func(in Inputs, wow bool, fuel float64, external Tanks) result {
 		m := New(Fighter, Environment{Frame: scene, Chart: scene, Seed: 1}, World{Sea: 0})
-		m.Stores(all)
+		m.Stores(fitted(t, m, "pylon3", "tank3", "centreline5", "tank5", "pylon7", "tank7"))
 		m.State.Fuel, m.State.External, m.State.Gear.Wow = fuel, external, wow
 		for i := 0; i < 240; i++ { // one second at 2 kg/s of burn
 			m.transfer(in, 2)

@@ -150,7 +150,7 @@ func (m *Model) Power(altitude float64, path float64) (throttle float64, speed f
 	}
 	b := m.book
 	b.Environment = m.Environment
-	b.stores = m.stores
+	b.carry(m)
 	b.State.External = m.State.External
 	b.State.Damage = m.State.Damage
 	state, throttle := Approach(b, Vec3{Y: altitude}, Vec3{X: 1}, path, m.State.Fuel)
@@ -169,7 +169,7 @@ func (m *Model) flat(altitude float64, mach float64) (c *Model, core float64, sp
 	}
 	c = m.cruise
 	c.Environment = m.Environment
-	c.stores = m.stores
+	c.carry(m)
 	c.State.Fuel = m.State.Fuel
 	c.State.External = m.State.External
 	c.State.Damage = m.State.Damage

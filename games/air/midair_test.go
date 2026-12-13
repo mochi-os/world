@@ -800,15 +800,31 @@ func TestWreckClipBurstBeyondTheFringe(t *testing.T) {
 // TestWreckStores: a round on a wreck's rail is there to be hit, and an empty
 // rail is empty air. The jet flies light and abreast of the wreck's left
 // wing, the end of its right wingtip in the round on the wreck's wingtip rail,
-// which hangs below and outboard of the wing that carries it.
+// which hangs below and outboard of the wing that carries it. The match flies
+// guns, so the jet is fitted with rounds before it goes down, and its wreck
+// carries what it was fitted with.
 func TestWreckStores(t *testing.T) {
 	meet := func(loaded bool) (*craft, *wreck, *instance) {
 		i, a, b := pair(t, "furball")
 		a.model.Stores(0)
 		a.body.Stores = 0
 		posed(b, flight.Vec3{Y: 3000}, 0, 200)
+		fitting, _, refused := b.model.Airframe.Loading("9m1", "9m9", "rail2", "9m2a", "shoulder2b")
+		if refused != "" {
+			t.Fatalf("cannot fit %s", refused)
+		}
+		b.model.Fit(fitting)
 		w := hulk(t, i, 1)
-		round, _ := tipmost(a.body.Parts, battle.Ordnance, -1)
+		rounds := 0
+		for _, p := range w.body.Parts {
+			if p.Kind == battle.Ordnance {
+				rounds++
+			}
+		}
+		if rounds != 3 {
+			t.Fatalf("the wreck presents %d rounds, want the three its jet was fitted with", rounds)
+		}
+		round, _ := tipmost(w.body.Parts, battle.Ordnance, -1)
 		_, end := tipmost(a.body.Parts, battle.Structure, 1)
 		if loaded {
 			w.model.Stores(1 << uint(round.Index))

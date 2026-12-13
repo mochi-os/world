@@ -83,7 +83,7 @@ func TestCruiseWeightAndDrag(t *testing.T) {
 	clean := cruiser(3000)
 	base := at(clean)
 	loaded := cruiser(3000)
-	loaded.Stores(Fighter.Default | mask(t, "pylon3", "tank3", "pylon7", "tank7"))
+	loaded.Stores(fitted(t, loaded, "pylon3", "tank3", "pylon7", "tank7"))
 	tanks := at(loaded)
 	if tanks <= base*1.05 {
 		t.Errorf("two full wing tanks cruised on %.4f kg/s against the clean jet's %.4f, want more", tanks, base)
@@ -201,7 +201,7 @@ func TestCruiseEnvelope(t *testing.T) {
 func TestCruiseLeavesTheJetAlone(t *testing.T) {
 	build := func() *Model {
 		m := cruiser(3000)
-		m.Stores(Fighter.Default | mask(t, "pylon5", "tank5"))
+		m.Stores(fitted(t, m, "centreline5", "tank5"))
 		m.State = Level(m, Vec3{Y: 6000}, Vec3{X: 1}, 200, 3000)
 		m.State.External.Centre = 400
 		m.State.Damage.Element = make([]float64, Elements)
@@ -329,7 +329,7 @@ func TestClimbWeightAndDrag(t *testing.T) {
 	}
 	light, heavy := at(cruiser(1500), 10000), at(cruiser(4900), 10000)
 	tanks := cruiser(1500)
-	tanks.Stores(Fighter.Default | mask(t, "pylon3", "tank3", "pylon7", "tank7", "pylon5", "tank5"))
+	tanks.Stores(fitted(t, tanks, "pylon3", "tank3", "pylon7", "tank7", "centreline5", "tank5"))
 	tanks.State.External = Tanks{}
 	hung := at(tanks, 10000)
 	low, high := at(cruiser(1500), 0), at(cruiser(1500), 40000)

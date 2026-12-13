@@ -221,8 +221,8 @@ func TestRollingReduction(t *testing.T) {
 // weights") — only the positive side does.
 func TestNegativeFloorFixed(t *testing.T) {
 	m := New(Fighter, Environment{Frame: scene, Chart: scene, Seed: 1}, World{Sea: 0})
-	m.State = Level(m, Vec3{Y: 3000}, Vec3{X: 1}, 250, Fighter.Mass.Fuel)                        // full internal...
-	m.Stores(Fighter.Default | mask(t, "pylon3", "tank3", "pylon5", "tank5", "pylon7", "tank7")) // ...plus three tanks: heavy enough that a weight-scaled floor would stop at -2.4
+	m.State = Level(m, Vec3{Y: 3000}, Vec3{X: 1}, 250, Fighter.Mass.Fuel)                // full internal...
+	m.Stores(fitted(t, m, "pylon3", "tank3", "centreline5", "tank5", "pylon7", "tank7")) // ...plus three tanks: heavy enough that a weight-scaled floor would stop at -2.4
 	least := 1.0
 	for i := 0; i < 240*3; i++ {
 		m.Step(Inputs{Throttle: 1, Pitch: -1})
@@ -321,7 +321,7 @@ func TestRollLimitTanks(t *testing.T) {
 		m := New(Fighter, Environment{Frame: scene, Chart: scene, Seed: 1}, World{Sea: 0})
 		m.State = Level(m, Vec3{Y: 3000}, Vec3{X: 1}, 200, Fighter.Mass.Fuel)
 		if len(names) > 0 {
-			m.Stores(Fighter.Default | mask(t, names...))
+			m.Stores(fitted(t, m, names...))
 		}
 		best := 0.0
 		for i := 0; i < 240*2; i++ {
@@ -333,7 +333,7 @@ func TestRollLimitTanks(t *testing.T) {
 	}
 	clean := peak()
 	wing := peak("pylon3", "tank3", "pylon7", "tank7")
-	centre := peak("pylon5", "tank5")
+	centre := peak("centreline5", "tank5")
 	t.Logf("peak roll: clean %.0f°/s, wing tanks %.0f°/s, centreline %.0f°/s", clean*180/math.Pi, wing*180/math.Pi, centre*180/math.Pi)
 	if wing > clean*0.75 || wing < clean*0.50 {
 		t.Fatalf("wing tanks must cut the peak roll rate about a third: %.0f vs %.0f°/s", wing*180/math.Pi, clean*180/math.Pi)

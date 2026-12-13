@@ -56,12 +56,15 @@ type Model struct {
 
 	// Deployable and store memory - unencoded for the same reason: the slews
 	// re-derive within seconds and the mask is re-asserted by its owner.
-	probe    float64 // refuelling probe extension 0..1 (~5 s hydraulic stroke)
-	arrestor float64 // arrestor hook extension 0..1 (~2 s swing); named for the carrier hook() method
-	skip     float64 // hook-bounce time remaining, s: a flat arrival skips the hook over the wires
-	scrape   bool    // the hook tip was on the deck last step (the bounce triggers on FIRST contact)
-	starved  float64 // accumulated zero/negative-g time, s: the oil and boost pickups uncover (NATOPS ten-second limit)
-	stores   uint64  // attached-station bitmask (bit i = Airframe.Stores[i]); New arms everything
+	probe    float64    // refuelling probe extension 0..1 (~5 s hydraulic stroke)
+	arrestor float64    // arrestor hook extension 0..1 (~2 s swing); named for the carrier hook() method
+	skip     float64    // hook-bounce time remaining, s: a flat arrival skips the hook over the wires
+	scrape   bool       // the hook tip was on the deck last step (the bounce triggers on FIRST contact)
+	starved  float64    // accumulated zero/negative-g time, s: the oil and boost pickups uncover (NATOPS ten-second limit)
+	stores   uint64     // attached-point bitmask (bit i = Airframe.Points[i]); New arms the airframe's Default
+	fitting  Fitting    // the store each point carries (Fit)
+	fitted   []Carriage // that store as it hangs on its point, by point; zero where there is none
+	fits     uint64     // the points that carry a store: no other bit can attach
 
 	// Wake is the pieces of other aircraft's wakes - and of this one's own,
 	// once it is old enough - that the host hands the model through Meet
@@ -103,13 +106,18 @@ func New(airframe *Airframe, environment Environment, world World) *Model {
 	if len(airframe.Engines) > len((&State{}).Engine) {
 		panic("flight: airframe " + airframe.Name + " declares more than four engines — gang them into pods")
 	}
-	if len(airframe.Stores) > Attachments {
-		panic("flight: airframe " + airframe.Name + " declares more stores than the attach mask can carry")
+	if len(airframe.Points) > Attachments {
+		panic("flight: airframe " + airframe.Name + " declares more points than the attach mask can carry")
+	}
+	bare, mask, refused := airframe.Loading(airframe.Default...)
+	if refused != "" {
+		panic("flight: airframe " + airframe.Name + " cannot fit its default store " + refused)
 	}
 	m := &Model{Airframe: airframe, Environment: environment, World: world, Gravity: gravity, place: environment.Placement()}
 	m.State.Attitude = Quat{W: 1}
 	m.State.Gear = GearState{Extension: 1, Catapult: -1, Stroke: -1, Wire: -1, Contact: -1}
-	m.stores = airframe.Default // the airframe's bare configuration; the mask owner asserts the flown loadout (fa18c: wingtips)
+	m.mount(bare)
+	m.stores = mask // the airframe's bare configuration; the mask owner fits and asserts the flown loadout (fa18c: wingtips)
 	m.State.Fuel = airframe.Mass.Fuel
 	m.lift = make([]float64, len(airframe.Surfaces))
 	m.base = make([]int, len(airframe.Surfaces))
@@ -124,15 +132,71 @@ func New(airframe *Airframe, environment Environment, world World) *Model {
 	return m
 }
 
-// Attached reports the attached-station bitmask (bit i = Airframe.Stores[i]).
+// Attached reports the attached-point bitmask (bit i = Airframe.Points[i]).
 // battle reads it to know which rounds are still on the rails.
 func (m *Model) Attached() uint64 { return m.stores }
 
-// Stores sets the attached-station bitmask (bit i = Airframe.Stores[i]). A
-// fuel-bearing entry arriving comes full; one departing takes its group's
-// proportional share of State.External - exact, because a group's tanks drain
-// in step. Re-asserting an unchanged mask is a no-op.
+// Fitted reports the store each point carries.
+func (m *Model) Fitted() Fitting { return append(Fitting(nil), m.fitting...) }
+
+// Carrying is the store a point carries, -1 for none.
+func (m *Model) Carrying(point int) int { return m.fitting.Of(point) }
+
+// Fit sets the store each point carries: a fixture fits only a fixture
+// point, and a store that does not fit leaves its point empty. A point whose
+// store changes while it is attached departs first, as Stores takes a store
+// off; Stores attaches what Fit placed. Re-fitting the same stores changes
+// nothing.
+func (m *Model) Fit(fitting Fitting) {
+	var changed uint64
+	for i := range m.Airframe.Points {
+		if fitting.Of(i) != m.fitting.Of(i) {
+			changed |= 1 << uint(i)
+		}
+	}
+	m.Stores(m.stores &^ changed)
+	m.mount(fitting)
+}
+
+// carry gives a scratch model the stores another flies: its fitting and its
+// mask, re-mounted only when the fitting differs, so a trim asked every frame
+// does not allocate.
+func (m *Model) carry(of *Model) {
+	same := len(m.fitting) == len(of.fitting)
+	for i := 0; same && i < len(of.fitting); i++ {
+		same = m.fitting[i] == of.fitting[i]
+	}
+	if !same {
+		m.mount(of.fitting)
+	}
+	m.stores = of.stores
+}
+
+// mount records a fitting and each point's store as it hangs there.
+func (m *Model) mount(fitting Fitting) {
+	a := m.Airframe
+	m.fitting = make(Fitting, len(a.Points))
+	m.fitted = make([]Carriage, len(a.Points))
+	m.fits = 0
+	for i := range a.Points {
+		store := fitting.Of(i)
+		if store < 0 || store >= len(a.Stores) || a.Stores[store].Fixture != a.Points[i].Fixture {
+			m.fitting[i] = -1
+			continue
+		}
+		m.fitting[i] = store
+		m.fitted[i] = a.Carriage(i, store)
+		m.fits |= 1 << uint(i)
+	}
+}
+
+// Stores sets the attached-point bitmask (bit i = Airframe.Points[i]); a
+// point that carries no store does not attach. A fuel-bearing store arriving
+// comes full; one departing takes its group's proportional share of
+// State.External - exact, because a group's tanks drain in step.
+// Re-asserting an unchanged mask is a no-op.
 func (m *Model) Stores(mask uint64) {
+	mask &= m.fits
 	if mask != m.stores {
 		before, after := m.capacity(m.stores), m.capacity(mask)
 		fill := Tanks{}
@@ -142,8 +206,8 @@ func (m *Model) Stores(mask uint64) {
 		if before.Centre > 0 {
 			fill.Centre = m.State.External.Centre / before.Centre
 		}
-		for i := range m.Airframe.Stores {
-			entry := &m.Airframe.Stores[i]
+		for i := range m.fitted {
+			entry := &m.fitted[i]
 			if entry.Fuel <= 0 {
 				continue
 			}
@@ -167,13 +231,13 @@ func (m *Model) Stores(mask uint64) {
 // centreline reports a store on the aircraft's centreline: its fuel, if it
 // carries any, is the CTR group's of the EXT TANKS switches, and every other
 // tank's is the WING group's (NATOPS 2.2.4.1).
-func (s *Store) centreline() bool { return math.Abs(s.Position.Z) < 0.1 }
+func (s *Carriage) centreline() bool { return math.Abs(s.Position.Z) < 0.1 }
 
 // capacity is the usable fuel the tanks attached under mask hold, by group.
 func (m *Model) capacity(mask uint64) Tanks {
 	var t Tanks
-	for i := range m.Airframe.Stores {
-		entry := &m.Airframe.Stores[i]
+	for i := range m.fitted {
+		entry := &m.fitted[i]
 		if entry.Fuel <= 0 || mask&(1<<uint(i)) == 0 {
 			continue
 		}
@@ -188,7 +252,7 @@ func (m *Model) capacity(mask uint64) Tanks {
 
 // share is the fuel one attached tank holds: its group drains in step, so each
 // tank carries the group's fill of its own capacity.
-func (m *Model) share(store *Store, held Tanks) float64 {
+func (m *Model) share(store *Carriage, held Tanks) float64 {
 	if store.centreline() {
 		if held.Centre > 0 {
 			return m.State.External.Centre * store.Fuel / held.Centre
@@ -454,11 +518,11 @@ func (m *Model) balance() (mass float64, center Vec3, empty float64, held Tanks)
 	held = m.capacity(m.stores)
 	mass = empty + fuel
 	moment := a.Center.Scale(empty).Add(a.Tank.Scale(fuel))
-	for i := range a.Stores {
+	for i := range m.fitted {
 		if m.stores&(1<<uint(i)) == 0 {
 			continue // fired or jettisoned: the station's mass left with the store
 		}
-		store := &a.Stores[i]
+		store := &m.fitted[i]
 		carried := store.Mass
 		if store.Fuel > 0 {
 			carried += m.share(store, held)
@@ -482,9 +546,9 @@ func (m *Model) weigh() {
 	// Loss — a conservative, documented approximation.
 	tensor := a.Inertia.Add(parallel(a.Center.Subtract(m.center), empty))
 	tensor = tensor.Add(parallel(a.Tank.Subtract(m.center), fuel))
-	for i := range a.Stores {
+	for i := range m.fitted {
 		if m.stores&(1<<uint(i)) != 0 {
-			store := &a.Stores[i]
+			store := &m.fitted[i]
 			carried := store.Mass
 			if store.Fuel > 0 {
 				carried += m.share(store, held)

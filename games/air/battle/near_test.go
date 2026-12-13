@@ -33,7 +33,7 @@ var travel = Muzzle * step
 // The target sits at the origin, wings level and still, so the body frame and
 // the world frame agree and the arithmetic stays readable.
 func shot(offset flight.Vec3, direction flight.Vec3) (float64, flight.Vec3, bool) {
-	body := &Body{Airframe: fa18c.Airframe, Parts: Parts(fa18c.Airframe)}
+	body := &Body{Airframe: fa18c.Airframe, Parts: Parts(fa18c.Airframe, bare())}
 	round := &Round{Position: offset, Velocity: direction.Scale(Muzzle)}
 	return Near(round, flight.Vec3{}, flight.Quat{W: 1}, flight.Vec3{}, body, step)
 }
@@ -121,7 +121,7 @@ func TestNearDeclinesRoundsNowhereNear(t *testing.T) {
 }
 
 func TestNearIgnoresAStationaryRound(t *testing.T) {
-	body := &Body{Airframe: fa18c.Airframe, Parts: Parts(fa18c.Airframe)}
+	body := &Body{Airframe: fa18c.Airframe, Parts: Parts(fa18c.Airframe, bare())}
 	round := &Round{Position: flight.Vec3{Y: 20}}
 	if _, _, found := Near(round, flight.Vec3{}, flight.Quat{W: 1}, flight.Vec3{}, body, step); found {
 		t.Fatal("a round with no relative motion was measured")
@@ -134,7 +134,7 @@ func TestNearFollowsTheTargetAttitude(t *testing.T) {
 	// over a wings-level jet passes out along the WING of one rolled ninety
 	// degrees, and the body frame has to say so or the channel is lying about
 	// which way to correct.
-	body := &Body{Airframe: fa18c.Airframe, Parts: Parts(fa18c.Airframe)}
+	body := &Body{Airframe: fa18c.Airframe, Parts: Parts(fa18c.Airframe, bare())}
 	round := &Round{
 		Position: flight.Vec3{X: -travel / 2, Y: 18},
 		Velocity: flight.Vec3{X: 1}.Scale(Muzzle),

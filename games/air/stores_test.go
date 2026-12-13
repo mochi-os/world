@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -64,7 +65,7 @@ func TestRounds(t *testing.T) {
 		"8": map[string]any{"fixture": "twin", "stores": []any{"9m", "9m"}},
 		"9": map[string]any{"fixture": "rail", "stores": []any{"9m"}},
 	}, "open")
-	want := []string{"tip9", "tip1", "9m8a", "9m2a", "9m8b", "9m2b"}
+	want := []string{"9m9", "9m1", "9m8a", "9m2a", "9m8b", "9m2b"}
 	got := stores_rounds(lo)
 	if len(got) != len(want) {
 		t.Fatalf("rounds %v, want %v", got, want)
@@ -90,30 +91,26 @@ func armed(count int) uint64 {
 // firing order, and the bots' armed standard equals the legacy tips mask so
 // the calibrated doctrine flies exactly what it always flew.
 func TestMask(t *testing.T) {
-	index := map[string]int{}
-	for i, s := range aircraft.Get("fa18c").Stores {
-		index[s.Name] = i
-	}
-	bit := func(name string) uint64 { return 1 << uint(index[name]) }
+	bit := func(name string) uint64 { return 1 << uint(catalog(t, name)) }
 	lo := stores_grant(fox2(), "open")
 	full := stores_mask(lo, 0, 0)
-	for _, name := range []string{"tip1", "tip9", "rail2", "9m2", "rail8", "9m8"} {
+	for _, name := range []string{"9m1", "9m9", "rail2", "9m2a", "rail8", "9m8a"} {
 		if full&bit(name) == 0 {
 			t.Fatalf("full fox2 mask missing %s", name)
 		}
 	}
 	one := stores_mask(lo, 1, 0)
-	if one&bit("tip9") != 0 {
-		t.Fatalf("first round fired but tip9 still attached")
+	if one&bit("9m9") != 0 {
+		t.Fatalf("first round fired but 9m9 still attached")
 	}
 	spent := stores_mask(lo, 4, 0)
-	if spent&(bit("tip1")|bit("tip9")|bit("9m2")|bit("9m8")) != 0 {
+	if spent&(bit("9m1")|bit("9m9")|bit("9m2a")|bit("9m8a")) != 0 {
 		t.Fatalf("empty magazine still carries rounds")
 	}
 	if spent&(bit("rail2")|bit("rail8")) == 0 {
 		t.Fatalf("empty rails departed with their rounds")
 	}
-	if full&bit("shoulder2") == 0 || full&bit("shoulder8") == 0 || spent&bit("shoulder2") == 0 || spent&bit("shoulder8") == 0 {
+	if full&bit("shoulder2b") == 0 || full&bit("shoulder8b") == 0 || spent&bit("shoulder2b") == 0 || spent&bit("shoulder8b") == 0 {
 		t.Fatalf("a single heater's empty inboard LAU-7 missing: full %b spent %b", full, spent)
 	}
 	// The armed bot standard is the six-round Fox 2 fighter: tips plus outboard
@@ -126,7 +123,7 @@ func TestMask(t *testing.T) {
 		t.Fatalf("full bot mask %b differs from armed(%d) %b", got, shots, armed(shots))
 	}
 	half := armed(shots - 2) // two away: the tips go first in SMS order
-	if half&(bit("tip9")|bit("tip1")) != 0 {
+	if half&(bit("9m9")|bit("9m1")) != 0 {
 		t.Fatalf("two rounds fired but a tip remains: %b", half)
 	}
 	for _, name := range []string{"9m2a", "9m2b", "9m8a", "9m8b"} {
@@ -135,7 +132,7 @@ func TestMask(t *testing.T) {
 		}
 	}
 	dry := armed(0) // the magazine spent: every round gone, every launcher carried
-	for _, name := range []string{"tip1", "tip9", "9m2a", "9m2b", "9m8a", "9m8b"} {
+	for _, name := range []string{"9m1", "9m9", "9m2a", "9m2b", "9m8a", "9m8b"} {
 		if dry&bit(name) != 0 {
 			t.Fatalf("magazine-dry bot still carries the round %s: %b", name, dry)
 		}
@@ -189,7 +186,7 @@ func TestAmraamStores(t *testing.T) {
 	if got := stores_entries(8, lo["8"]); len(got) != 3 || got[0] != "twin8" || got[1] != "120c8a" || got[2] != "120c8b" {
 		t.Fatalf("twin pair entries %v", got)
 	}
-	if got := stores_entries(6, lo["6"]); len(got) != 2 || got[0] != "rail6" || got[1] != "120c6" {
+	if got := stores_entries(6, lo["6"]); len(got) != 2 || got[0] != "ejector6" || got[1] != "120c6" {
 		t.Fatalf("cheek entries %v", got)
 	}
 	guns := stores_grant(map[string]any{"4": map[string]any{"fixture": "rail", "stores": []any{"120c"}}}, "guns")
@@ -211,8 +208,7 @@ func TestAmraamStores(t *testing.T) {
 	}
 	// The ten-round fit (#27): twins on all four wing pylons plus the cheeks.
 	// A mixed twin pair is real LAU-115 carriage and survives the grant, and
-	// the pair entries sit past bit 31 — the mask chain is uint64 now, and
-	// the full fit must carry them.
+	// the full fit's mask must carry every round of it.
 	spam := stores_grant(map[string]any{
 		"2": map[string]any{"fixture": "twin", "stores": []any{"120c", "120c"}},
 		"3": map[string]any{"fixture": "twin", "stores": []any{"120c", "9m"}},
@@ -230,28 +226,32 @@ func TestAmraamStores(t *testing.T) {
 	if got := stores_entries(7, spam["7"]); len(got) != 3 || got[1] != "120c7a" || got[2] != "120c7b" {
 		t.Fatalf("inboard twin pair entries %v", got)
 	}
-	index := map[string]int{}
 	frame := aircraft.Get("fa18c")
-	names := map[string]bool{}
-	for i, s := range frame.Stores {
-		names[s.Name] = true
-		index[s.Name] = i
-	}
-	for _, want := range []string{"rail4", "120c4", "rail6", "120c6", "120c2", "120c8", "120c3", "120c7", "twin3", "twin7", "120c2a", "120c2b", "120c8a", "120c8b", "120c3a", "120c3b", "120c7a", "120c7b"} {
-		if !names[want] {
-			t.Fatalf("catalog missing %q", want)
+	for _, want := range []string{"ejector4", "120c4", "ejector6", "120c6", "120c2", "120c8", "120c3", "120c7", "twin3", "twin7", "120c2a", "120c2b", "120c8a", "120c8b", "120c3a", "120c3b", "120c7a", "120c7b"} {
+		if _, _, ok := frame.Resolve(want); !ok {
+			t.Fatalf("catalogue missing %q", want)
 		}
 	}
-	if frame.Stores[0].Name != "tip1" || frame.Stores[1].Name != "tip9" {
-		t.Fatalf("legacy bit order moved: %q %q", frame.Stores[0].Name, frame.Stores[1].Name)
+	if tip, _, _ := frame.Resolve("9m1"); tip != 0 {
+		t.Fatalf("the left wingtip moved off bit 0 to %d", tip)
+	}
+	if tip, _, _ := frame.Resolve("9m9"); tip != 1 {
+		t.Fatalf("the right wingtip moved off bit 1 to %d", tip)
 	}
 	full := stores_mask(spam, 0, 0)
-	for _, name := range []string{"120c3a", "120c7b"} {
-		if index[name] < 32 {
-			t.Fatalf("expected %q past bit 31 (the uint64 regression tripwire), got bit %d", name, index[name])
+	for station := 1; station <= 9; station++ {
+		for _, name := range stores_entries(station, spam[strconv.Itoa(station)]) {
+			point, _, _ := frame.Resolve(name)
+			if full&(1<<uint(point)) == 0 {
+				t.Fatalf("ten-round mask missing %q at bit %d", name, point)
+			}
 		}
-		if full&(1<<uint(index[name])) == 0 {
-			t.Fatalf("ten-round mask missing %q at bit %d", name, index[name])
+	}
+	fitting := stores_fitting(spam)
+	for _, name := range []string{"120c3a", "9m3b", "120c7b", "ejector4", "120c4"} {
+		point, store, _ := frame.Resolve(name)
+		if fitting.Of(point) != store {
+			t.Fatalf("the ten-round fitting carries store %d on %q's point, want %d", fitting.Of(point), name, store)
 		}
 	}
 }
@@ -262,16 +262,88 @@ func TestAmraamStores(t *testing.T) {
 // 15-20 lists the side launchers only in pairs), as the model draws it: the
 // round at the twin's outboard point, the empty rail's 90 lb at the inboard
 // side, and no empty rail beside a single AIM-120 or on a twin.
+// TestArmHangsTheLineup: a jet's hit geometry carries a capsule on every
+// point its lineup hangs a round on, and on no other, so a round on a wing or
+// cheek is there to be hit and cook off.
+func TestArmHangsTheLineup(t *testing.T) {
+	_, a := burning(map[string]any{
+		"1": map[string]any{"fixture": "rail", "stores": []any{"9m"}},
+		"9": map[string]any{"fixture": "rail", "stores": []any{"9m"}},
+		"2": map[string]any{"fixture": "rail", "stores": []any{"9m"}},
+		"4": map[string]any{"fixture": "rail", "stores": []any{"120c"}},
+	})
+	got := []int{}
+	for _, p := range a.body.Parts {
+		if p.Kind == battle.Ordnance {
+			got = append(got, p.Index)
+		}
+	}
+	slices.Sort(got)
+	want := []int{catalog(t, "9m1"), catalog(t, "9m9"), catalog(t, "9m2a"), catalog(t, "120c4")}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("the armed jet presents rounds on points %v, want %v", got, want)
+	}
+}
+
+// TestNeverGranted: a craft no grant reached carries the lineup it fights
+// with, so the rack its heaters count down from hangs on it.
+func TestNeverGranted(t *testing.T) {
+	m := flight.New(aircraft.Get("fa18c"), flight.Environment{Frame: scene, Chart: scene, Seed: 1}, flight.World{Sea: 0})
+	a := &craft{model: m, alive: true, lock: -1}
+	a.arm(0, 0)
+	a.rearm()
+	rack := a.rack(a.heaters())
+	if rack&^(1<<uint(catalog(t, "9m1"))|1<<uint(catalog(t, "9m9"))) == 0 {
+		t.Fatalf("the rack %b holds only the wingtips: the test needs a wing round", rack)
+	}
+	a.model.Stores(rack)
+	if got := a.model.Attached(); got != rack {
+		t.Fatalf("the never-granted craft attaches %b of its rack %b", got, rack)
+	}
+}
+
+// TestEntriesResolve: the cheeks' rail is the LAU-116 ejector and the
+// centreline's pylon the SUU-62, and every entry a slot names is a store on a
+// point the airframe has, on that slot's station.
+func TestEntriesResolve(t *testing.T) {
+	frame := aircraft.Get("fa18c")
+	for _, c := range []struct {
+		station int
+		slot    slot
+		want    []string
+	}{
+		{4, slot{Fixture: "rail", Stores: []string{"120c"}}, []string{"ejector4", "120c4"}},
+		{6, slot{Fixture: "rail", Stores: []string{""}}, []string{"ejector6"}},
+		{5, slot{Fixture: "pylon", Stores: []string{"tank"}}, []string{"centreline5", "tank5"}},
+		{3, slot{Fixture: "pylon", Stores: []string{"tank"}}, []string{"pylon3", "tank3"}},
+		{1, slot{Fixture: "rail", Stores: []string{"9m"}}, []string{"9m1"}},
+		{8, slot{Fixture: "twin", Stores: []string{"120c", "9m"}}, []string{"twin8", "120c8a", "9m8b"}},
+	} {
+		got := stores_entries(c.station, c.slot)
+		if !slices.Equal(got, c.want) {
+			t.Fatalf("station %d %+v names %v, want %v", c.station, c.slot, got, c.want)
+		}
+		for _, name := range got {
+			point, _, ok := frame.Resolve(name)
+			if !ok || frame.Points[point].Station != c.station {
+				t.Fatalf("%q is no store on a point of station %d", name, c.station)
+			}
+		}
+	}
+}
+
 func TestSingleHeater(t *testing.T) {
-	catalog := map[string]flight.Store{}
-	for _, s := range aircraft.Get("fa18c").Stores {
-		catalog[s.Name] = s
+	frame := aircraft.Get("fa18c")
+	carriage := func(name string) flight.Carriage {
+		point, store, ok := frame.Resolve(name)
+		if !ok {
+			t.Fatalf("no store %q in the catalogue", name)
+		}
+		return frame.Carriage(point, store)
 	}
 	for _, key := range []string{"2", "3", "7", "8"} {
-		single, outer, inner, rail := catalog["9m"+key], catalog["9m"+key+"a"], catalog["9m"+key+"b"], catalog["shoulder"+key]
-		if single.Position != outer.Position {
-			t.Fatalf("station %s: single heater at %+v, the twin's outboard point is %+v", key, single.Position, outer.Position)
-		}
+		inner, rail := carriage("9m"+key+"b"), carriage("shoulder"+key+"b")
 		if rail.Mass != 41 || rail.Fuel != 0 || rail.Warhead != 0 || rail.Position.Z != inner.Position.Z || rail.Position.Y <= inner.Position.Y {
 			t.Fatalf("station %s: empty rail %+v against the inboard round %+v", key, rail, inner.Position)
 		}
@@ -280,8 +352,8 @@ func TestSingleHeater(t *testing.T) {
 	for key, f := range fixture {
 		station, _ := strconv.Atoi(key)
 		got := stores_entries(station, slot{Fixture: f, Stores: []string{"9m"}})
-		if len(got) != 3 || got[2] != "shoulder"+key {
-			t.Fatalf("station %s single heater entries %v", key, got)
+		if len(got) != 3 || got[1] != "9m"+key+"a" || got[2] != "shoulder"+key+"b" {
+			t.Fatalf("station %s single heater entries %v, want the round on the outboard LAU-7 and the inboard one empty", key, got)
 		}
 		if got := stores_entries(station, slot{Fixture: f, Stores: []string{"120c"}}); len(got) != 2 {
 			t.Fatalf("station %s single AMRAAM entries %v", key, got)
@@ -320,10 +392,10 @@ func TestInboardHeaters(t *testing.T) {
 	if got := lo["5"].Stores[0]; got != "" {
 		t.Fatalf("a centreline heater survived: %q", got)
 	}
-	if got := stores_entries(7, lo["7"]); len(got) != 3 || got[0] != "pylon7" || got[1] != "9m7" || got[2] != "shoulder7" {
+	if got := stores_entries(7, lo["7"]); len(got) != 3 || got[0] != "pylon7" || got[1] != "9m7a" || got[2] != "shoulder7b" {
 		t.Fatalf("inboard single entries %v", got)
 	}
-	want := []string{"tip9", "tip1", "9m8a", "9m2a", "9m8b", "9m2b", "9m7", "9m3a", "9m3b"}
+	want := []string{"9m9", "9m1", "9m8a", "9m2a", "9m8b", "9m2b", "9m7a", "9m3a", "9m3b"}
 	got := stores_rounds(lo)
 	if len(got) != len(want) {
 		t.Fatalf("rounds %v, want %v", got, want)
@@ -333,13 +405,9 @@ func TestInboardHeaters(t *testing.T) {
 			t.Fatalf("rounds %v, want %v", got, want)
 		}
 	}
-	names := map[string]bool{}
-	for _, s := range aircraft.Get("fa18c").Stores {
-		names[s.Name] = true
-	}
-	for _, name := range []string{"9m3", "9m3a", "9m3b", "9m7", "9m7a", "9m7b"} {
-		if !names[name] {
-			t.Fatalf("catalog missing %q", name)
+	for _, name := range []string{"9m3a", "9m3b", "9m7a", "9m7b"} {
+		if _, _, ok := aircraft.Get("fa18c").Resolve(name); !ok {
+			t.Fatalf("catalogue missing %q", name)
 		}
 	}
 }
@@ -1269,17 +1337,17 @@ func TestSpaced(t *testing.T) {
 // rounds already fired keep their places, and a round already away or never
 // carried leaves the order alone.
 func TestPromote(t *testing.T) {
-	order := []string{"tip9", "tip1", "9m8", "9m2"}
+	order := []string{"9m9", "9m1", "9m8a", "9m2a"}
 	cases := []struct {
 		fired int
 		name  string
 		want  []string
 	}{
-		{0, "9m2", []string{"9m2", "tip9", "tip1", "9m8"}},
-		{1, "9m8", []string{"tip9", "9m8", "tip1", "9m2"}},
-		{1, "tip1", []string{"tip9", "tip1", "9m8", "9m2"}},
-		{2, "tip9", []string{"tip9", "tip1", "9m8", "9m2"}}, // already fired
-		{0, "120c4", []string{"tip9", "tip1", "9m8", "9m2"}},
+		{0, "9m2a", []string{"9m2a", "9m9", "9m1", "9m8a"}},
+		{1, "9m8a", []string{"9m9", "9m8a", "9m1", "9m2a"}},
+		{1, "9m1", []string{"9m9", "9m1", "9m8a", "9m2a"}},
+		{2, "9m9", []string{"9m9", "9m1", "9m8a", "9m2a"}}, // already fired
+		{0, "120c4", []string{"9m9", "9m1", "9m8a", "9m2a"}},
 	}
 	for _, c := range cases {
 		got := promote(order, c.fired, c.name)
@@ -1292,7 +1360,7 @@ func TestPromote(t *testing.T) {
 			}
 		}
 	}
-	if order[0] != "tip9" || order[3] != "9m2" {
+	if order[0] != "9m9" || order[3] != "9m2a" {
 		t.Fatalf("promote rewrote its argument: %v", order)
 	}
 }
@@ -1306,7 +1374,7 @@ func burning(stations map[string]any) (*instance, *craft) {
 		m.State = flight.Level(m, flight.Vec3{Y: 8000}, flight.Vec3{X: 1}, 260, 2500)
 		a := &craft{model: m, alive: true, lock: -1, loadout: stores_grant(stations, "open")}
 		a.arm(load("open", true))
-		a.model.Stores(a.attach())
+		a.rearm()
 		a.release = 1e9
 		i.aircraft[slot] = a
 	}
@@ -1317,13 +1385,11 @@ func burning(stations map[string]any) (*instance, *craft) {
 // catalog is the fa18c catalog index of a store.
 func catalog(t *testing.T, name string) int {
 	t.Helper()
-	for k, s := range aircraft.Get("fa18c").Stores {
-		if s.Name == name {
-			return k
-		}
+	point, _, ok := aircraft.Get("fa18c").Resolve(name)
+	if !ok {
+		t.Fatalf("no store %q in the catalogue", name)
 	}
-	t.Fatalf("no store %q in the catalog", name)
-	return -1
+	return point
 }
 
 // TestStoreIgnited: a round whose motor catches fire on the rail goes to the
@@ -1336,14 +1402,14 @@ func TestStoreIgnited(t *testing.T) {
 		i.Step(tick, map[int][]game.Input{0: {{Sequence: uint32(tick), Data: map[string]any{"missile": true}}}})
 	}
 	i, a := burning(fox2())
-	store := catalog(t, "9m2")
+	store := catalog(t, "9m2a")
 	i.raise(0, battle.Event{Kind: "store", Engine: -1, Surface: -1, Store: store})
-	if got := a.sequence().heaters; got[0] != "9m2" {
+	if got := a.sequence().heaters; got[0] != "9m2a" {
 		t.Fatalf("the burning round did not go first: %v", got)
 	}
 	told := false
 	for _, event := range i.Events() {
-		if event["kind"] == "store" && event["slot"] == 0 && event["name"] == "9m2" {
+		if event["kind"] == "store" && event["slot"] == 0 && event["name"] == "9m2a" {
 			told = true
 		}
 	}
@@ -1359,7 +1425,7 @@ func TestStoreIgnited(t *testing.T) {
 	if attached&(1<<uint(store)) != 0 {
 		t.Fatalf("the burning round left but its bit is still attached")
 	}
-	if attached&(1<<uint(catalog(t, "tip9"))) == 0 {
+	if attached&(1<<uint(catalog(t, "9m9"))) == 0 {
 		t.Fatalf("the round the burning one jumped left with it")
 	}
 	i.Step(3, nil)
@@ -1377,7 +1443,7 @@ func TestHeaterUnguided(t *testing.T) {
 	if len(i.flying) != 1 || i.flying[0].target != -1 || a.missiles != 3 {
 		t.Fatalf("a press with nothing in the seeker: %d away, %d left; want one round away unguided", len(i.flying), a.missiles)
 	}
-	if a.model.Attached()&(1<<uint(catalog(t, "tip9"))) != 0 {
+	if a.model.Attached()&(1<<uint(catalog(t, "9m9"))) != 0 {
 		t.Fatalf("the round left but its rail still carries it")
 	}
 	i, a = burning(fox2())
@@ -1414,25 +1480,25 @@ func TestStoreAmraam(t *testing.T) {
 func TestStoreOrder(t *testing.T) {
 	i, a := burning(fox2())
 	bit := func(name string) uint64 { return 1 << uint(catalog(t, name)) }
-	a.missiles = 3 // tip9 away
-	a.lead("9m2")
-	if got := a.sequence().heaters; got[0] != "tip9" || got[1] != "9m2" {
+	a.missiles = 3 // 9m9 away
+	a.lead("9m2a")
+	if got := a.sequence().heaters; got[0] != "9m9" || got[1] != "9m2a" {
 		t.Fatalf("the burning round took the place of one already fired: %v", got)
 	}
 	mask := a.attach()
-	if mask&bit("tip9") != 0 || mask&bit("9m2") == 0 || mask&bit("tip1") == 0 {
+	if mask&bit("9m9") != 0 || mask&bit("9m2a") == 0 || mask&bit("9m1") == 0 {
 		t.Fatalf("the mask %b does not follow the launch order", mask)
 	}
 	a.missiles = 2
-	if mask := a.attach(); mask&bit("9m2") != 0 || mask&bit("tip1") == 0 {
+	if mask := a.attach(); mask&bit("9m2a") != 0 || mask&bit("9m1") == 0 {
 		t.Fatalf("the second round away was not the burning one: %b", mask)
 	}
 	a.missiles = 3
 	a.order = nil
-	a.lead("9m8")
+	a.lead("9m8a")
 	i.Jettison(0, []game.Departure{{Station: 2, What: "stores"}})
 	got := a.sequence().heaters
-	if a.missiles != 2 || len(got) != 3 || got[1] != "9m8" || next(got, a.missiles) != "9m8" {
+	if a.missiles != 2 || len(got) != 3 || got[1] != "9m8a" || next(got, a.missiles) != "9m8a" {
 		t.Fatalf("after the jettison: %d left, order %v; want 2 left with 9m8 next", a.missiles, got)
 	}
 }
@@ -1572,15 +1638,15 @@ func TestStoreFox3Bot(t *testing.T) {
 	if a.brain.missiles != 2 {
 		t.Fatalf("the Fox 3 bot counts %d heaters, want the 2 its rails carry", a.brain.missiles)
 	}
-	store := catalog(t, "tip1")
+	store := catalog(t, "9m1")
 	a.condition.Cook[store] = 12
 	for tick := uint64(1); tick < 60; tick++ {
 		i.Step(tick, nil)
 	}
 	if a.model.Attached()&(1<<uint(store)) != 0 || a.brain.missiles != 1 {
-		t.Fatalf("the burning tip1 is still on its rail: %d heaters left", a.brain.missiles)
+		t.Fatalf("the burning 9m1 is still on its rail: %d heaters left", a.brain.missiles)
 	}
-	if a.model.Attached()&(1<<uint(catalog(t, "tip9"))) == 0 {
-		t.Fatalf("tip9 went with the burning tip1")
+	if a.model.Attached()&(1<<uint(catalog(t, "9m9"))) == 0 {
+		t.Fatalf("9m9 went with the burning 9m1")
 	}
 }

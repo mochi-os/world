@@ -18,7 +18,7 @@ import (
 func target() (*Body, *flight.Model) {
 	m := flight.New(fa18c.Airframe, flight.Environment{Frame: scene, Chart: scene, Seed: 7}, flight.World{Sea: 0})
 	m.State = flight.Level(m, flight.Vec3{Y: 2000}, flight.Vec3{X: 1}, 180, fa18c.Airframe.Mass.Fuel*0.7)
-	body := &Body{Airframe: fa18c.Airframe, Parts: Parts(fa18c.Airframe), Damage: &m.State.Damage, Condition: &Condition{Damager: -1}}
+	body := &Body{Airframe: fa18c.Airframe, Parts: Parts(fa18c.Airframe, bare()), Damage: &m.State.Damage, Condition: &Condition{Damager: -1}}
 	return body, m
 }
 
@@ -391,7 +391,7 @@ func TestVolleyImpactsLandOnTheAirframe(t *testing.T) {
 	m := flight.New(fa18c.Airframe, flight.Environment{Frame: scene, Chart: scene, Seed: 7}, flight.World{Sea: 0})
 	m.State.Position = flight.Vec3{Y: 3000}
 	m.State.Velocity = flight.Vec3{X: 200}
-	body := &Body{Airframe: fa18c.Airframe, Parts: Parts(fa18c.Airframe), Damage: &m.State.Damage, Condition: &Condition{Damager: -1}}
+	body := &Body{Airframe: fa18c.Airframe, Parts: Parts(fa18c.Airframe, bare()), Damage: &m.State.Damage, Condition: &Condition{Damager: -1}}
 	hits, impacts := salvo(astern(m), body, m, 100, 999, nil)
 	if hits == 0 {
 		t.Fatal("no hits to place")
@@ -435,6 +435,7 @@ func TestFringeRate(t *testing.T) {
 	blown, lit, total := 0, 0, 0
 	for seed := uint64(1); seed <= 240; seed++ {
 		body, m := target()
+		body.Fit(fitting(full...))
 		body.Stores = ^uint64(0) // a full rack: the most explosive case the model allows
 		// A burst somewhere in the fragment band, walked around the jet so
 		// no single geometry dominates the answer.
@@ -582,7 +583,7 @@ func TestShellLife(t *testing.T) {
 // nothing to set off, the same way an empty rail does.
 func TestAmmunitionCookoff(t *testing.T) {
 	drum := -1
-	body := &Body{Airframe: fa18c.Airframe, Parts: Parts(fa18c.Airframe)}
+	body := &Body{Airframe: fa18c.Airframe, Parts: Parts(fa18c.Airframe, bare())}
 	for i, part := range body.Parts {
 		if part.Kind == Ammunition {
 			if drum >= 0 {
@@ -607,7 +608,7 @@ func TestAmmunitionCookoff(t *testing.T) {
 		for seed := uint64(0); seed < 400; seed++ {
 			damage := flight.DamageState{}
 			condition := Condition{Damager: -1}
-			victim := &Body{Airframe: fa18c.Airframe, Parts: Parts(fa18c.Airframe),
+			victim := &Body{Airframe: fa18c.Airframe, Parts: Parts(fa18c.Airframe, bare()),
 				Damage: &damage, Condition: &condition, Belt: belt}
 			strike(victim, &victim.Parts[drum], 1.0, true, seed, 1, 0, 0)
 			if condition.Killed || condition.Burning {
@@ -632,23 +633,37 @@ func TestAmmunitionCookoff(t *testing.T) {
 	}
 }
 
-// store is a catalog entry's index: its Stores bit and its Ordnance part's Index.
+// store is a named store's point: its Stores bit and its Ordnance part's Index.
 func store(t *testing.T, name string) int {
-	for i, s := range fa18c.Airframe.Stores {
-		if s.Name == name {
-			return i
-		}
+	point, _, ok := fa18c.Airframe.Resolve(name)
+	if !ok {
+		t.Fatalf("no %s in the catalogue", name)
 	}
-	t.Fatalf("no %s in the catalog", name)
-	return -1
+	return point
 }
+
+// bare is the bare jet's fitting: its wingtip rounds.
+func bare() flight.Fitting { return fitting() }
+
+// fitting is the bare jet's fitting with the named stores added.
+func fitting(names ...string) flight.Fitting {
+	out, _, refused := fa18c.Airframe.Loading(append(append([]string(nil), fa18c.Airframe.Default...), names...)...)
+	if refused != "" {
+		panic("battle test: cannot fit " + refused)
+	}
+	return out
+}
+
+// full is the most rounds the stations take at once: a twin of AIM-120s on
+// each wing pylon, one on each cheek, and the wingtips' AIM-9s.
+var full = []string{"twin2", "120c2a", "120c2b", "twin3", "120c3a", "120c3b", "ejector4", "120c4", "ejector6", "120c6", "twin7", "120c7a", "120c7b", "twin8", "120c8a", "120c8b"}
 
 // TestStoreHit: a round through a missile on the rail usually breaches its
 // motor and sets it burning there, and only rarely sets the warhead off at
 // once; an empty rail presents nothing to hit.
 func TestStoreHit(t *testing.T) {
-	tip := store(t, "tip9")
-	parts := Parts(fa18c.Airframe)
+	tip := store(t, "9m9")
+	parts := Parts(fa18c.Airframe, bare())
 	part := -1
 	for i, p := range parts {
 		if p.Kind == Ordnance && p.Index == tip {
@@ -702,7 +717,7 @@ func TestStoreHit(t *testing.T) {
 // TestStoreFire: a store left burning on the rail cooks its warhead off when
 // its fuse runs out; one fired off or jettisoned takes its fire with it.
 func TestStoreFire(t *testing.T) {
-	tip := store(t, "tip9")
+	tip := store(t, "9m9")
 	run := func(gone bool) (float64, bool) {
 		body, m := target()
 		m.Stores(m.Attached() | 1<<uint(tip))
@@ -747,7 +762,7 @@ func TestStoreFire(t *testing.T) {
 // counted a hit, and a fragment stopped there and did nothing.
 func TestEmptyRailsStopNothing(t *testing.T) {
 	body, _ := target()
-	rail := fa18c.Airframe.Stores[0].Position     // the left wingtip AIM-9M's rail
+	rail := fa18c.Airframe.Points[0].Position     // the left wingtip AIM-9M's rail
 	outboard := rail.Subtract(flight.Vec3{Z: 10}) // beyond the wingtip, looking in along the span
 	ordnance := func(part int) bool { return part >= 0 && body.Parts[part].Kind == Ordnance }
 

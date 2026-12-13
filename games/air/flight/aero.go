@@ -51,9 +51,9 @@ func (m *Model) aero(s *State, total *Forces, local Air) {
 		plate(0.02*a.Reference.Area*s.Gear.Extension, m.center) // undercarriage: ΔCD 0.02 on the reference area, the published class increment; CG-applied (the extension trim change is small and the FCS trims it regardless)
 		plate(0.05*m.probe, m.center)                           // refuelling probe
 		plate(0.01*m.arrestor, m.center)                        // arrestor hook
-		for i := range a.Stores {
+		for i := range m.fitted {
 			if m.stores&(1<<uint(i)) != 0 {
-				plate(a.Stores[i].Area, a.Stores[i].Position)
+				plate(m.fitted[i].Area, m.fitted[i].Position)
 			}
 		}
 		for i := 0; i < len(a.Engines) && i < len(s.Damage.Engine); i++ {

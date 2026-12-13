@@ -3196,6 +3196,7 @@ func TestRespawnPristine(t *testing.T) {
 // it. A match flies still air, so the spawn's speed is its velocity's.
 func trimmed(i *instance, a *craft) flight.State {
 	m := flight.New(a.model.Airframe, i.environment, i.chart.world)
+	m.Fit(a.model.Fitted())
 	m.Stores(a.model.Attached())
 	s := &a.model.State
 	m.State.Time = s.Time
@@ -3246,8 +3247,9 @@ func TestSpawnTrimmedLoaded(t *testing.T) {
 	// A life that ends damaged, with a round fired and the tanks half burned.
 	a.model.State.Damage.Loss = 1500
 	fired := false
-	for k, store := range a.model.Airframe.Stores {
-		if bit := uint64(1) << uint(k); !fired && store.Warhead > 0 && a.model.Attached()&bit != 0 {
+	for k := range a.model.Airframe.Points {
+		store := a.model.Carrying(k)
+		if bit := uint64(1) << uint(k); !fired && store >= 0 && a.model.Airframe.Stores[store].Warhead > 0 && a.model.Attached()&bit != 0 {
 			a.model.Stores(a.model.Attached() &^ bit)
 			fired = true
 		}

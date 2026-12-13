@@ -19,8 +19,8 @@ import (
 // respawn - a furball on a five-second respawn rebuilt about a hundred structs
 // dozens of times a second, each craft holding its own copy of identical data.
 func TestPartsShared(t *testing.T) {
-	first := Parts(fa18c.Airframe)
-	second := Parts(fa18c.Airframe)
+	first := Parts(fa18c.Airframe, bare())
+	second := Parts(fa18c.Airframe, bare())
 	if len(first) == 0 {
 		t.Fatal("the airframe built no parts")
 	}
@@ -39,15 +39,68 @@ func TestPartsShared(t *testing.T) {
 // airframe at once, which would present as a bizarre cross-aircraft damage bug
 // rather than a crash.
 func TestPartsReadOnly(t *testing.T) {
-	before := append([]Part(nil), Parts(fa18c.Airframe)...)
+	before := append([]Part(nil), Parts(fa18c.Airframe, bare())...)
 	m := flight.New(fa18c.Airframe, flight.Environment{Frame: scene, Chart: scene}, flight.World{})
-	body := &Body{Airframe: fa18c.Airframe, Parts: Parts(fa18c.Airframe),
+	body := &Body{Airframe: fa18c.Airframe, Parts: Parts(fa18c.Airframe, bare()),
 		Damage: &m.State.Damage, Condition: &Condition{Damager: -1}}
 	_ = body
-	after := Parts(fa18c.Airframe)
+	after := Parts(fa18c.Airframe, bare())
 	for i := range before {
 		if before[i] != after[i] {
 			t.Fatalf("part %d changed after a Body was built on the shared slice", i)
 		}
+	}
+}
+
+// TestPartsFollowTheFitting: a capsule stands at each point fitted with a
+// round, sized by the round's own store and carrying its warhead; a point
+// fitted with something inert, or with nothing, has none; and two craft with
+// the same fitting share one slice while a different fitting builds its own.
+func TestPartsFollowTheFitting(t *testing.T) {
+	ordnance := func(parts []Part) map[int]Part {
+		out := map[int]Part{}
+		for _, p := range parts {
+			if p.Kind == Ordnance {
+				out[p.Index] = p
+			}
+		}
+		return out
+	}
+	tips := ordnance(Parts(fa18c.Airframe, bare()))
+	if len(tips) != 2 {
+		t.Fatalf("the bare jet presents %d rounds, want its two wingtip AIM-9s", len(tips))
+	}
+	cheek := store(t, "120c4")
+	loaded := Parts(fa18c.Airframe, fitting("ejector4", "120c4", "centreline5", "tank5"))
+	rounds := ordnance(loaded)
+	if len(rounds) != 3 {
+		t.Fatalf("tips, a cheek AIM-120 and a tank present %d rounds, want 3: the tank has no warhead", len(rounds))
+	}
+	at := fa18c.Airframe.Points[cheek].Position
+	if p := rounds[cheek]; p.Warhead != 22 || p.Radius != 0.35 || p.A != at.Subtract(flight.Vec3{X: 1.4}) || p.B != at.Add(flight.Vec3{X: 1.4}) {
+		t.Fatalf("the cheek AIM-120's capsule is %+v, want its 22 kg warhead in 2.8 m by 0.35 m about %+v", p, at)
+	}
+	if again := Parts(fa18c.Airframe, fitting("ejector4", "120c4", "centreline5", "tank5")); &again[0] != &loaded[0] {
+		t.Error("the same fitting rebuilt the geometry instead of sharing it")
+	}
+	if other := Parts(fa18c.Airframe, bare()); &other[0] == &loaded[0] {
+		t.Error("a different fitting shared the loaded one's geometry")
+	}
+	long := *fa18c.Airframe
+	long.Stores = append([]flight.Store(nil), fa18c.Airframe.Stores...)
+	for i := range long.Stores {
+		if long.Stores[i].Name == "120c" {
+			long.Stores[i].Length, long.Stores[i].Radius = 4, 0.2
+		}
+	}
+	if p := ordnance(Parts(&long, fitting("ejector4", "120c4")))[cheek]; p.A != at.Subtract(flight.Vec3{X: 2}) || p.Radius != 0.2 {
+		t.Fatalf("a 4 m round of 0.2 m radius presents %+v: the capsule must be the store's", p)
+	}
+	rail, _, _ := fa18c.Airframe.Resolve("ejector4")
+	_, round, _ := fa18c.Airframe.Resolve("120c4")
+	astray := bare()
+	astray[rail] = round // a round on a fixture's point, as a host's fitting may say
+	if got := ordnance(Parts(fa18c.Airframe, astray)); len(got) != 2 {
+		t.Fatalf("a round on a fixture's point presents a capsule: %v", got)
 	}
 }

@@ -92,7 +92,7 @@ func TestSweptWing(t *testing.T) {
 		}
 	}
 	a.Body = nil
-	a.Stores = nil
+	a.Stores, a.Points, a.Default = nil, nil, nil
 	wings := New(&a, Environment{Frame: scene, Chart: scene}, World{})
 	whole := New(Fighter, Environment{Frame: scene, Chart: scene}, World{})
 	local := Atmosphere(1000, whole.Environment)
@@ -217,7 +217,7 @@ func TestFinPolar(t *testing.T) {
 		}
 	}
 	a.Body = nil
-	a.Stores = nil
+	a.Stores, a.Points, a.Default = nil, nil, nil
 	m := New(&a, Environment{Frame: scene, Chart: scene}, World{})
 	local := Atmosphere(1000, m.Environment)
 	area := 0.0

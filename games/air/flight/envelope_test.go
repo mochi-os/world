@@ -479,9 +479,9 @@ func TestPush(t *testing.T) {
 // Specific excess power at 450 KCAS on the deck - clean, six singles, ten
 // twins, tankless at equal fuel. The bands catch a zeroed or doubled area.
 func TestCarriageDrag(t *testing.T) {
-	point := func(bits uint64) float64 {
+	point := func(names ...string) float64 {
 		m := energy()
-		m.Stores(Fighter.Default | bits)
+		m.Stores(fitted(t, m, names...))
 		ratio := math.Sqrt(1.225 / air(300, m.Environment).Density)
 		m.State = Level(m, Vec3{Y: 300}, Vec3{X: 1}, 450/1.94384*ratio, 2500)
 		height := func() float64 {
@@ -499,9 +499,9 @@ func TestCarriageDrag(t *testing.T) {
 		}
 		return (height() - start) / ((end - begin) / 240.0)
 	}
-	clean := point(0)
-	singles := point(mask(t, "rail2", "120c2", "pylon3", "120c3", "rail4", "120c4", "rail6", "120c6", "pylon7", "120c7", "rail8", "120c8"))
-	twins := point(mask(t, "twin2", "120c2a", "120c2b", "twin3", "120c3a", "120c3b", "rail4", "120c4", "rail6", "120c6", "twin7", "120c7a", "120c7b", "twin8", "120c8a", "120c8b"))
+	clean := point()
+	singles := point("rail2", "120c2", "pylon3", "120c3", "ejector4", "120c4", "ejector6", "120c6", "pylon7", "120c7", "rail8", "120c8")
+	twins := point("twin2", "120c2a", "120c2b", "twin3", "120c3a", "120c3b", "ejector4", "120c4", "ejector6", "120c6", "twin7", "120c7a", "120c7b", "twin8", "120c8a", "120c8b")
 	t.Logf("Ps at 450 KCAS / 300 m, full reheat: clean %.1f m/s, six singles %.1f (costs %.1f), ten twins %.1f (costs %.1f)",
 		clean, singles, clean-singles, twins, clean-twins)
 	if !(clean > singles && singles > twins) {

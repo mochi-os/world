@@ -135,11 +135,13 @@ func TestFuelShift(t *testing.T) {
 func TestCenter(t *testing.T) {
 	a := block()
 	a.Mass.Fuel = 0
-	a.Stores = []Store{{Name: "tank", Position: Vec3{X: 0.5, Y: -1}, Mass: 250}}
+	a.Stores = []Store{{Name: "tank", Mass: 250}}
+	a.Points = []Point{{Name: "1", Position: Vec3{X: 0.5, Y: -1}}}
 	m := New(a, Environment{Frame: scene, Chart: scene}, World{})
 	if c := m.Center(); c != (Vec3{}) {
 		t.Fatalf("clean: centre %+v, want the empty jet's, the datum", c)
 	}
+	m.Fit(Fitting{0})
 	m.Stores(1)
 	got := m.Center()
 	want := Vec3{X: 0.5 * 250 / 1250, Y: -250.0 / 1250}
@@ -174,7 +176,7 @@ func TestEngineGuard(t *testing.T) {
 	New(a, Environment{Frame: scene, Chart: scene}, World{})
 }
 
-// TestStoreGuard: a catalogue past the attach mask's reach must fail loudly at
+// TestStoreGuard: points past the attach mask's reach must fail loudly at
 // construction. Both overruns beyond it are silent - the client drops the low
 // bits of a mask spanning more than a double's mantissa, and Go's own shift
 // yields zero past bit 63 - so the store simply never attaches, weighs or
@@ -183,15 +185,15 @@ func TestStoreGuard(t *testing.T) {
 	refused := func(count int) (refused bool) {
 		defer func() { refused = recover() != nil }()
 		a := block()
-		a.Stores = make([]Store, count)
+		a.Points = make([]Point, count)
 		New(a, Environment{Frame: scene, Chart: scene}, World{})
 		return
 	}
 	if refused(Attachments) {
-		t.Fatalf("a catalogue of exactly %d was refused", Attachments)
+		t.Fatalf("exactly %d points were refused", Attachments)
 	}
 	if !refused(Attachments + 1) {
-		t.Fatalf("a catalogue of %d was accepted", Attachments+1)
+		t.Fatalf("%d points were accepted", Attachments+1)
 	}
 }
 

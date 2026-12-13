@@ -88,7 +88,7 @@ func TestStandsAtRest(t *testing.T) {
 			name := fmt.Sprintf("catapult %v, loaded %v", catapult, loaded)
 			m := New(Fighter, Environment{Frame: scene, Chart: scene}, harbor())
 			if loaded {
-				m.Stores(1<<uint(len(m.Airframe.Stores)) - 1)
+				m.Stores(fitted(t, m, "twin2", "9m2a", "9m2b", "twin3", "120c3a", "120c3b", "ejector4", "120c4", "centreline5", "tank5", "ejector6", "120c6", "twin7", "120c7a", "120c7b", "twin8", "9m8a", "9m8b")) // the heaviest load the stations take
 			}
 			// spawned as a host spawns it: not yet hooked up, its engines at
 			// the lever's power, then placed by its datum

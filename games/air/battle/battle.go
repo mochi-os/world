@@ -23,7 +23,7 @@ type Condition struct {
 	Burning bool        // fuel fire: unsuppressable, ends in an explosion
 	Fuse    float64     // seconds of fuel fire remaining until the explosion
 	Killed  bool        // the pilot is dead
-	Cook    [64]float64 // seconds until each burning store's warhead cooks off, by its Stores bit (Airframe.Stores index); 0 is a store not burning
+	Cook    [64]float64 // seconds until each burning store's warhead cooks off, by its point's Stores bit (Airframe.Points index); 0 is a store not burning
 	Damager int         // slot of the last player to damage this aircraft, -1 none
 	Damaged float64     // seconds since that damage
 }
@@ -33,11 +33,11 @@ type Condition struct {
 // single-player hulk (the AI bandit, neutral traffic) it stands alone.
 type Body struct {
 	Airframe  *flight.Airframe
-	Parts     []Part
+	Parts     []Part // the geometry for what it carries (Parts, Fit)
 	Damage    *flight.DamageState
 	Condition *Condition
 	Belt      float64 // rounds left in the gun as a fraction of a full drum, kept in step by the host: nothing left, nothing to cook off
-	Stores    uint64  // attached-station bitmask (bit i = Airframe.Stores[i]), kept in step with the flight model by the host: an unset bit is an empty rail, and a round that is not there cannot cook off
+	Stores    uint64  // attached-point bitmask (bit i = Airframe.Points[i]), kept in step with the flight model by the host: an unset bit is an empty rail, and a round that is not there cannot cook off
 }
 
 // Event reports a notable outcome for presentation and scoring. Kind is one
@@ -47,7 +47,7 @@ type Event struct {
 	Engine  int // burning/damaged engine, -1 when not engine-related
 	Surface int // shed/hit surface index, -1 when not surface-related
 	Count   int // hits in this burst (hit events)
-	Store   int // the store whose motor caught fire on the rail, by its Stores bit (store events)
+	Store   int // the point whose round's motor caught fire on the rail, by its Stores bit (store events)
 }
 
 // Advance runs one tick of the damage cascade at rate ticks per second:

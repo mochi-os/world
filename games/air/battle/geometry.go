@@ -34,7 +34,7 @@ const (
 // Part is one capsule of hit geometry in the target's body frame.
 type Part struct {
 	Kind    int
-	Index   int // flat element index (Structure), engine index (Turbine), station index (Fuselage)
+	Index   int // flat element index (Structure), engine index (Turbine), station index (Fuselage), point (Ordnance: its Stores bit)
 	Surface int // owning surface (Structure), else -1
 	Engine  int // Fuselage only: engine whose span the station encloses (-1 none, 2 both) — the bay a 20 mm burst reaches (#81)
 	A, B    flight.Vec3
@@ -45,25 +45,50 @@ type Part struct {
 	Warhead float64 // Ordnance: kg of high explosive in the round
 }
 
-// Parts is the hit geometry for an airframe, built once and shared. Part is
-// read-only after construction - a strike writes into Body.Damage and
-// Body.Condition, never into the geometry - so every craft flying the airframe
-// reads the same slice instead of rebuilding about a hundred structs on each
-// spawn and respawn.
-func Parts(a *flight.Airframe) []Part {
-	if shared, found := geometry.Load(a); found {
+// Parts is the hit geometry for an airframe carrying a fitting, built once
+// and shared. Part is read-only after construction - a strike writes into
+// Body.Damage and Body.Condition, never into the geometry - so every craft
+// flying the airframe with the same stores reads the same slice instead of
+// rebuilding about a hundred structs on each spawn and respawn.
+func Parts(a *flight.Airframe, fitting flight.Fitting) []Part {
+	key := shape{a, fitted(a, fitting)}
+	if shared, found := geometry.Load(key); found {
 		return shared.([]Part)
 	}
-	built := parts_build(a)
-	geometry.Store(a, built)
+	built := parts_build(a, fitting)
+	geometry.Store(key, built)
 	return built
 }
 
-// geometry caches Parts per airframe. sync.Map because the airframe set is
-// fixed after start-up: writes stop, reads never contend.
+// Fit rebuilds a body's geometry for what it now carries: the host calls it
+// with each fitting it gives the flight model.
+func (b *Body) Fit(fitting flight.Fitting) { b.Parts = Parts(b.Airframe, fitting) }
+
+// shape keys the geometry cache: an airframe and, by point, the store it
+// carries. A match flies a handful of loadouts, so the cache stays small.
+type shape struct {
+	airframe *flight.Airframe
+	fitting  string
+}
+
+// fitted spells a fitting as the cache keys it, a byte a point: the store's
+// index past one, 0 for none or for a store the airframe has not got, so two
+// fittings share a key only when they hang the same stores.
+func fitted(a *flight.Airframe, fitting flight.Fitting) string {
+	out := make([]byte, len(a.Points))
+	for i := range out {
+		if store := fitting.Of(i); store >= 0 && store < len(a.Stores) {
+			out[i] = byte(store + 1)
+		}
+	}
+	return string(out)
+}
+
+// geometry caches Parts per airframe and fitting. sync.Map because the set is
+// small and soon fixed: writes stop, reads never contend.
 var geometry sync.Map
 
-func parts_build(a *flight.Airframe) []Part {
+func parts_build(a *flight.Airframe, fitting flight.Fitting) []Part {
 	var parts []Part
 	base := 0
 	for si := range a.Surfaces {
@@ -145,22 +170,27 @@ func parts_build(a *flight.Airframe) []Part {
 		}
 		p.Wet = over(a.Tank.X, 1.8)
 	}
-	// Live rounds on the stations. Every catalog entry with a warhead gets a
-	// capsule; whether it is actually THERE is Body.Stores at strike time, so
-	// a jet that has shot its rack presents empty rails and stops being a
-	// cook-off target.
-	for si := range a.Stores {
-		if a.Stores[si].Warhead <= 0 {
+	// Live rounds on the stations. Every point fitted with a store that has a
+	// warhead gets a capsule, its length and radius the store's; whether it
+	// is actually THERE is Body.Stores at strike time, so a jet that has shot
+	// its rack presents empty rails and stops being a cook-off target.
+	for pi := range a.Points {
+		store := fitting.Of(pi)
+		if store < 0 || store >= len(a.Stores) || a.Stores[store].Fixture != a.Points[pi].Fixture {
+			continue
+		}
+		c := a.Carriage(pi, store)
+		if c.Warhead <= 0 {
 			continue
 		}
 		parts = append(parts, Part{
 			Kind:    Ordnance,
-			Index:   si,
+			Index:   pi,
 			Surface: -1,
-			A:       a.Stores[si].Position.Subtract(flight.Vec3{X: 1.4}),
-			B:       a.Stores[si].Position.Add(flight.Vec3{X: 1.4}),
-			Radius:  0.35,
-			Warhead: a.Stores[si].Warhead,
+			A:       c.Position.Subtract(flight.Vec3{X: c.Length / 2}),
+			B:       c.Position.Add(flight.Vec3{X: c.Length / 2}),
+			Radius:  c.Radius,
+			Warhead: c.Warhead,
 		})
 	}
 	for gi, leg := range [3]flight.Strut{a.Gear.Nose, a.Gear.Left, a.Gear.Right} {

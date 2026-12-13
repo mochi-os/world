@@ -66,6 +66,7 @@ type hulk struct {
 	body      battle.Body
 	condition battle.Condition
 	damage    flight.DamageState
+	fitting   string // the fitting text its geometry was built for (racks)
 	used      bool
 }
 
@@ -101,24 +102,49 @@ func rig(this js.Value, arguments []js.Value) any {
 	h := &fleet[index]
 	h.damage = flight.DamageState{}
 	h.condition = battle.Condition{Damager: -1}
-	h.body = battle.Body{Airframe: airframe, Parts: battle.Parts(airframe), Damage: &h.damage, Condition: &h.condition}
+	bare, _, _ := airframe.Loading(airframe.Default...)
+	h.body = battle.Body{Airframe: airframe, Parts: battle.Parts(airframe, bare), Damage: &h.damage, Condition: &h.condition}
+	h.fitting = ""
 	if len(arguments) > 2 {
 		h.body.Stores = uint64(arguments[2].Float()) // the rig may declare the rack it starts with; battle.stores keeps it in step
+	}
+	if len(arguments) > 3 {
+		h.fit(arguments[3])
 	}
 	h.used = true
 	return true
 }
 
-// stores sets a hulk's attached-station mask (bit i = Airframe.Stores[i]). A
-// hulk has no flight model to derive rails from, so the client pushes the
-// bandit's mask as rounds leave; without it the empty rails keep cooking off.
+// racks sets a hulk's attached-point mask (bit i = Airframe.Points[i]) and,
+// as its third argument, its fitting, spelt as stores() reads it. A hulk has
+// no flight model to derive rails from, so the client pushes the bandit's
+// mask as rounds leave; without it the empty rails keep cooking off.
 func racks(this js.Value, arguments []js.Value) any {
 	index := arguments[0].Int()
 	if index < 0 || index >= hulks || !fleet[index].used {
 		return false
 	}
+	if len(arguments) > 2 {
+		fleet[index].fit(arguments[2])
+	}
 	fleet[index].body.Stores = uint64(arguments[1].Float())
 	return true
+}
+
+// fit gives a hulk the hit geometry of what it carries; a fitting it already
+// has, or one it cannot read, changes nothing.
+func (h *hulk) fit(value js.Value) {
+	if value.Type() != js.TypeString {
+		return
+	}
+	text := value.String()
+	if text == h.fitting {
+		return
+	}
+	if fitting, ok := fitting_parse(text, h.body.Airframe); ok {
+		h.body.Fit(fitting)
+		h.fitting = text
+	}
 }
 
 // events folds battle events into the client's bitmask.
@@ -148,8 +174,7 @@ func aim(words []float64) (*battle.Body, flight.Vec3, flight.Quat) {
 		if model == nil {
 			return nil, flight.Vec3{}, flight.Quat{}
 		}
-		return &battle.Body{Airframe: model.Airframe, Parts: parts(), Damage: &model.State.Damage, Condition: &condition},
-			model.State.Position, model.State.Attitude
+		return own(), model.State.Position, model.State.Attitude
 	}
 	if target >= hulks || !fleet[target].used {
 		return nil, flight.Vec3{}, flight.Quat{}
@@ -159,16 +184,23 @@ func aim(words []float64) (*battle.Body, flight.Vec3, flight.Quat) {
 		flight.Quat{W: words[13], X: words[14], Y: words[15], Z: words[16]}
 }
 
-// cache of the ownship's part geometry (rebuilt when the model changes).
+// own is the ownship's battle body: its geometry, its damage and fires, and
+// the stores its model carries, so a round on its rail is there to be hit.
+func own() *battle.Body {
+	return &battle.Body{Airframe: model.Airframe, Parts: parts(), Damage: &model.State.Damage, Condition: &condition, Stores: model.Attached()}
+}
+
+// cache of the ownship's part geometry (rebuilt when the model or what it
+// carries changes).
 var (
 	geometry []battle.Part
-	geared   *flight.Airframe
+	geared   *flight.Model
 )
 
 func parts() []battle.Part {
-	if geared != model.Airframe {
-		geometry = battle.Parts(model.Airframe)
-		geared = model.Airframe
+	if geared != model {
+		geometry = battle.Parts(model.Airframe, model.Fitted())
+		geared = model
 	}
 	return geometry
 }
@@ -287,8 +319,8 @@ func fly(this js.Value, arguments []js.Value) any {
 			}
 		}
 		if !landed && (round.Shooter != 0 || round.Free(ground)) && model != nil && !invulnerable {
-			body := battle.Body{Airframe: model.Airframe, Parts: parts(), Damage: &model.State.Damage, Condition: &condition}
-			hit, _, _ := battle.Strike(round, model.State.Position, model.State.Attitude, model.State.Velocity, &body, dt, seed)
+			body := own()
+			hit, _, _ := battle.Strike(round, model.State.Position, model.State.Attitude, model.State.Velocity, body, dt, seed)
 			if hit {
 				own_hits++
 				condition.Damager = round.Shooter // the bandit's round, or in a mission open to air-to-ground the pilot's own
@@ -416,12 +448,12 @@ func progress(this js.Value, arguments []js.Value) any {
 		out[i] = 0
 	}
 	if model != nil {
-		body := battle.Body{Airframe: model.Airframe, Parts: parts(), Damage: &model.State.Damage, Condition: &condition}
+		body := own()
 		secure := [2]bool{drill&1 != 0, drill&2 != 0}
 		if drill&4 != 0 {
-			battle.Extinguish(&body, secure) // the FIRE EXTGH pushbutton this frame (NATOPS 2.14.2): the host holds the bottle and raises the bit once
+			battle.Extinguish(body, secure) // the FIRE EXTGH pushbutton this frame (NATOPS 2.14.2): the host holds the bottle and raises the bit once
 		}
-		raised := battle.Advance(&body, model, throttle, secure, 60, model.Environment.Seed, 0, tick)
+		raised := battle.Advance(body, model, throttle, secure, 60, model.Environment.Seed, 0, tick)
 		out[0], out[1] = condition.Fire[0], condition.Fire[1]
 		out[2], out[3] = bit(condition.Burning), bit(condition.Killed)
 		out[4] = events(raised)
@@ -475,8 +507,8 @@ func progress(this js.Value, arguments []js.Value) any {
 }
 
 // cooking is the mask of the stores burning on a jet's rails, bit i the
-// catalog's store i, as a float64 the way the store masks cross: exact well
-// past the catalog's bit count.
+// airframe's point i, as a float64 the way the store masks cross: exact well
+// past the points' bit count.
 func cooking(c *battle.Condition) float64 {
 	mask := 0.0
 	for i, fuse := range c.Cook {

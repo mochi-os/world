@@ -239,32 +239,44 @@ func bots_fuel(weapons string) float64 {
 		return airframe.Mass.Fuel
 	}
 	room := airframe.Limit.Reference - airframe.Mass.Empty
-	mask := stores_mask(bots_loadout(weapons), 0, 0)
-	for i := range airframe.Stores {
-		if mask&(1<<uint(i)) != 0 {
-			room -= airframe.Stores[i].Mass + airframe.Stores[i].Fuel
+	fit := bots_loadout(weapons)
+	fitting := stores_fitting(fit)
+	mask := stores_mask(fit, 0, 0)
+	for point := range airframe.Points {
+		if store := fitting.Of(point); store >= 0 && mask&(1<<uint(point)) != 0 {
+			c := airframe.Carriage(point, store)
+			room -= c.Mass + c.Fuel
 		}
 	}
 	return math.Max(0, math.Min(room, airframe.Mass.Fuel))
 }
 
-// stores_entries names the catalog entries a station's slot attaches: the
-// fixture hardware (tips: none — the integral rail lives in the empty
-// weight), then one entry per occupied point, outer twin point first, and
-// for a single AIM-9 on a wing pylon the empty LAU-7 on its inboard shoulder.
+// stores_entries names the stores a station's slot attaches, each a store on
+// a point (flight.Airframe.Resolve): the fixture hardware (tips: none — the
+// integral rail lives in the empty weight), then one store per occupied
+// point, outer twin point first. A single AIM-9 on a wing pylon rides the
+// outboard side's LAU-7 and leaves the empty one on its inboard shoulder; the
+// cheeks' rail is the LAU-116 ejector and the centreline's pylon the SUU-62.
 func stores_entries(station int, s slot) []string {
 	key := strconv.Itoa(station)
 	var out []string
 	if station == 1 || station == 9 {
 		if len(s.Stores) > 0 && s.Stores[0] == "9m" {
-			out = append(out, "tip"+key)
+			out = append(out, "9m"+key)
 		}
 		return out
 	}
 	if s.Fixture == "" {
 		return out
 	}
-	out = append(out, s.Fixture+key)
+	switch {
+	case s.Fixture == "rail" && (station == 4 || station == 6):
+		out = append(out, "ejector"+key)
+	case s.Fixture == "pylon" && station == 5:
+		out = append(out, "centreline"+key)
+	default:
+		out = append(out, s.Fixture+key)
+	}
 	switch s.Fixture {
 	case "twin":
 		if len(s.Stores) > 0 && s.Stores[0] != "" {
@@ -274,14 +286,35 @@ func stores_entries(station int, s slot) []string {
 			out = append(out, s.Stores[1]+key+"b")
 		}
 	default:
-		if len(s.Stores) > 0 && s.Stores[0] != "" {
-			out = append(out, s.Stores[0]+key) // any occupied single point: 9m2, 120c4, tank3, 9m7...
-		}
-		if len(s.Stores) > 0 && s.Stores[0] == "9m" && station != 4 && station != 5 && station != 6 {
-			out = append(out, "shoulder"+key) // a single wing AIM-9's empty inboard LAU-7
+		wing := station != 4 && station != 5 && station != 6
+		switch {
+		case len(s.Stores) == 0 || s.Stores[0] == "":
+		case s.Stores[0] == "9m" && wing:
+			out = append(out, "9m"+key+"a", "shoulder"+key+"b") // a single wing AIM-9 on the outboard LAU-7, the inboard one empty
+		default:
+			out = append(out, s.Stores[0]+key) // any other occupied single point: 120c2, 120c4, tank3...
 		}
 	}
 	return out
+}
+
+// stores_fitting is the flight core's fitting for a loadout: the store each
+// of its entries puts on its point. An entry the airframe cannot place is
+// left off, as the mask leaves it.
+func stores_fitting(lo loadout) flight.Fitting {
+	airframe := aircraft.Get("fa18c")
+	fitting := make(flight.Fitting, len(airframe.Points))
+	for i := range fitting {
+		fitting[i] = -1
+	}
+	for station := 1; station <= 9; station++ {
+		for _, name := range stores_entries(station, lo[strconv.Itoa(station)]) {
+			if point, store, ok := airframe.Resolve(name); ok && fitting[point] < 0 {
+				fitting[point] = store
+			}
+		}
+	}
+	return fitting
 }
 
 // stores_rounds lists the missile entries in SMS priority order: wingtips
@@ -296,7 +329,7 @@ func stores_rounds(lo loadout) []string {
 			s := lo[strconv.Itoa(station)]
 			var names []string
 			for _, name := range stores_entries(station, s) {
-				if name[0] == '9' || name[0] == 't' && name[1] == 'i' { // 9m* and tip*
+				if strings.HasPrefix(name, "9m") {
 					names = append(names, name)
 				}
 			}
@@ -417,11 +450,7 @@ func stores_mask(lo loadout, fired int, expended int) uint64 {
 
 // stores_rack is stores_mask for a jet's own launch order.
 func stores_rack(lo loadout, order firing, fired int, expended int) uint64 {
-	index := map[string]int{}
-	catalog := aircraft.Get("fa18c").Stores
-	for i := range catalog {
-		index[catalog[i].Name] = i
-	}
+	airframe := aircraft.Get("fa18c")
 	spent := map[string]bool{}
 	for k, name := range order.heaters {
 		if k >= fired {
@@ -441,8 +470,8 @@ func stores_rack(lo loadout, order firing, fired int, expended int) uint64 {
 			if spent[name] {
 				continue
 			}
-			if bit, found := index[name]; found {
-				mask |= 1 << uint(bit)
+			if point, _, found := airframe.Resolve(name); found {
+				mask |= 1 << uint(point)
 			}
 		}
 	}
@@ -667,12 +696,8 @@ func (a *craft) cooking(name string) bool {
 	if name == "" {
 		return false
 	}
-	for k := range a.model.Airframe.Stores {
-		if a.model.Airframe.Stores[k].Name == name {
-			return k < len(a.condition.Cook) && a.condition.Cook[k] > 0
-		}
-	}
-	return false
+	point, _, ok := a.model.Airframe.Resolve(name)
+	return ok && point < len(a.condition.Cook) && a.condition.Cook[point] > 0
 }
 
 // alight is the first round still on the craft's rails whose motor is
@@ -719,14 +744,14 @@ func (i *instance) douse(slot int, a *craft, name string, tick uint64) {
 	}
 }
 
-// ignited moves a store that has caught fire on the rail to the head of the
-// craft's launch order, so the trigger fires it off next, and reports
-// its name.
-func (a *craft) ignited(store int) string {
-	if store < 0 || store >= len(a.model.Airframe.Stores) {
+// ignited moves the round on a point that has caught fire on the rail to the
+// head of the craft's launch order, so the trigger fires it off next, and
+// reports its name.
+func (a *craft) ignited(point int) string {
+	name := a.model.Airframe.Named(point, a.model.Carrying(point))
+	if name == "" {
 		return ""
 	}
-	name := a.model.Airframe.Stores[store].Name
 	a.lead(name)
 	return name
 }
@@ -761,13 +786,19 @@ func alike(x, y loadout) bool {
 	return maps.EqualFunc(x, y, func(p, q slot) bool { return p.Fixture == q.Fixture && slices.Equal(p.Stores, q.Stores) })
 }
 
-// rearm re-asserts the full loadout on the model, cycling through zero so
-// fuel-bearing entries see an off-to-on transition and refill — every spawn
-// is a fresh, full-tank grant.
+// rearm fits the model with the craft's lineup (arm gives the body the same
+// fitting's geometry) and re-asserts the full loadout, cycling through zero so
+// fuel-bearing stores see an off-to-on transition and refill — every spawn is a
+// fresh, full-tank grant. A craft never granted a loadout is fitted with the
+// lineup it fights with but keeps its mask, the wingtips, until its first
+// launch counts against that lineup.
 func (a *craft) rearm() {
+	fitting := stores_fitting(a.lineup())
 	if a.loadout == nil {
+		a.model.Fit(fitting)
 		return
 	}
 	a.model.Stores(0)
+	a.model.Fit(fitting)
 	a.model.Stores(stores_mask(a.loadout, 0, 0))
 }

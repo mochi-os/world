@@ -360,9 +360,10 @@ func TestBanditCarriesItsStores(t *testing.T) {
 		b.Step()
 		m := b.craft.model
 		want := m.Airframe.Mass.Empty + m.State.Fuel + m.State.External.Wing + m.State.External.Centre
-		for i, store := range m.Airframe.Stores {
-			if stores_mask(b.craft.loadout, 0, 0)&(1<<uint(i)) != 0 {
-				want += store.Mass
+		fitting := stores_fitting(b.craft.loadout)
+		for point := range m.Airframe.Points {
+			if store := fitting.Of(point); store >= 0 && stores_mask(b.craft.loadout, 0, 0)&(1<<uint(point)) != 0 {
+				want += m.Airframe.Carriage(point, store).Mass
 			}
 		}
 		if math.Abs(m.Mass()-want) > 1 {

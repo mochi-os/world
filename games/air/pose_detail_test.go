@@ -170,7 +170,12 @@ func TestPoseGolden(t *testing.T) {
 func TestRecordsCarryTheDatum(t *testing.T) {
 	i := build(t, "furball", nil, 2)
 	a := i.aircraft[0]
-	a.model.Stores(a.model.Airframe.Default | 1<<uint(len(a.model.Airframe.Stores)-1))
+	fitting, mask, refused := a.model.Airframe.Loading("9m1", "9m9", "centreline5", "tank5")
+	if refused != "" {
+		t.Fatalf("cannot fit %s", refused)
+	}
+	a.model.Fit(fitting)
+	a.model.Stores(mask)
 	a.model.State.Attitude = flight.Axis(flight.Vec3{Z: 1}, 0.3)
 	center := a.model.Center()
 	if center.Y > -0.01 {

@@ -570,7 +570,7 @@ func (a *craft) arm(flares, chaff int) {
 	a.order = nil // a fresh life fires its loadout in the SMS order again
 	a.body = battle.Body{
 		Airframe:  a.model.Airframe,
-		Parts:     battle.Parts(a.model.Airframe),
+		Parts:     battle.Parts(a.model.Airframe, stores_fitting(a.lineup())),
 		Damage:    &a.model.State.Damage,
 		Condition: &a.condition,
 	}
@@ -1999,7 +1999,7 @@ func (i *instance) down(slot int, a *craft, reason string) {
 		throttle: a.latest.Throttle, reheat: a.latest.Reheat,
 		lean: 0.10 * (2*battle.Roll(i.environment.Seed, uint64(slot), 71) - 1),
 		slot: slot, number: i.downed,
-		body: battle.Body{Airframe: a.model.Airframe, Parts: battle.Parts(a.model.Airframe), Damage: &a.model.State.Damage}})
+		body: battle.Body{Airframe: a.model.Airframe, Parts: battle.Parts(a.model.Airframe, a.model.Fitted()), Damage: &a.model.State.Damage}})
 	a.model = nil
 }
 

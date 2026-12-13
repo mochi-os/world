@@ -88,9 +88,8 @@ func TestLevel(t *testing.T) {
 // and height. The client mounted the loadout after the trim, and a Case I
 // entry lost 14 kt and 31 m in 30 s.
 func TestLevelLoaded(t *testing.T) {
-	load := Fighter.Default | mask(t, "rail2", "9m2", "rail8", "9m8", "rail4", "120c4", "rail6", "120c6", "pylon5", "tank5")
 	m := New(Fighter, Environment{Frame: scene, Chart: scene, Seed: 1}, World{})
-	m.Stores(load)
+	m.Stores(fitted(t, m, "rail2", "9m2a", "rail8", "9m8a", "ejector4", "120c4", "ejector6", "120c6", "centreline5", "tank5"))
 	s := Level(m, Vec3{Y: 244}, Vec3{X: 1}, 180, 4877)
 	if s.External.Centre != 1010 {
 		t.Fatalf("the trimmed state carries %.0f kg in the centreline tank the trim weighed full (1,010)", s.External.Centre)
@@ -195,9 +194,8 @@ func TestApproachInWind(t *testing.T) {
 // weight and drag are in the solution, and the state keeps the external fuel
 // the trim weighed, so a loaded jet holds the altitude it was given hands-off.
 func TestApproachLoaded(t *testing.T) {
-	load := Fighter.Default | mask(t, "rail2", "9m2", "rail8", "9m8", "rail4", "120c4", "rail6", "120c6", "pylon5", "tank5")
 	m := New(Fighter, Environment{Frame: scene, Chart: scene, Seed: 1}, World{})
-	m.Stores(load)
+	m.Stores(fitted(t, m, "rail2", "9m2a", "rail8", "9m8a", "ejector4", "120c4", "ejector6", "120c6", "centreline5", "tank5"))
 	s, throttle := Approach(m, Vec3{Y: 366}, Vec3{X: 1}, 0, 4877)
 	if s.External.Centre != 1010 {
 		t.Fatalf("the trimmed state carries %.0f kg in the centreline tank the trim weighed full (1,010)", s.External.Centre)

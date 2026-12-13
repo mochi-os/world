@@ -35,14 +35,7 @@ func shoot(t *testing.T, fuel float64, stroke float64, clean bool) flyaway {
 	world.Carrier.Catapults[0].Stroke = stroke
 	m := New(Fighter, Environment{Frame: scene, Chart: scene, Wind: Vec3{X: -12.9}}, world)
 	park(m, 42.7, -0.6)
-	var mask uint64
-	for i, store := range m.Airframe.Stores {
-		switch store.Name {
-		case "tip1", "tip9", "rail2", "120c2", "pylon3", "120c3", "rail4", "120c4", "pylon5", "tank5", "rail6", "120c6", "pylon7", "120c7", "rail8", "120c8":
-			mask |= 1 << uint(i)
-		}
-	}
-	m.Stores(mask)
+	m.Stores(fitted(t, m, "rail2", "120c2", "pylon3", "120c3", "ejector4", "120c4", "centreline5", "tank5", "ejector6", "120c6", "pylon7", "120c7", "rail8", "120c8"))
 	m.State.Fuel = fuel
 	for i := 0; i < 240*2; i++ {
 		m.Step(Inputs{Gear: true, Flap: 1})

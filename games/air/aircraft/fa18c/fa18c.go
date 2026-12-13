@@ -122,86 +122,75 @@ func build() *flight.Airframe {
 	a.Wave.Hump = 0.025        // the legacy jet is transonically cleaner than the F (its documented edge). Tunable
 	a.Wave.Body = 0.085
 
-	// The full fitment catalog (#17). Bits 0 and 1 must stay the wingtip AIM-9Ms:
-	// every count-to-mask mapping and the calibrated bot rely on those indices.
-	// Mutually exclusive fixtures (a station's rail versus its twin) never pair.
+	// The stores (#17): each kind of fixture and store once, with what it
+	// weighs and drags wherever it hangs, and the points it hangs on, each
+	// its attach mask bit. A store on a point is named store then point:
+	// "9m2a" is an AIM-9M on station 2's outboard side. Points 0 and 1 must
+	// stay the wingtip rails: every count-to-mask mapping and the calibrated
+	// bot rely on those bits.
 	a.Stores = []flight.Store{
-		{Name: "tip1", Station: 1, Position: flight.Vec3{X: 0.2, Y: -0.77, Z: -5.94}, Mass: 86, Area: 0.05, Warhead: 9.4},
-		{Name: "tip9", Station: 9, Position: flight.Vec3{X: 0.2, Y: -0.77, Z: 5.94}, Mass: 86, Area: 0.05, Warhead: 9.4},
-		{Name: "rail2", Station: 2, Position: flight.Vec3{X: 0.3, Y: -0.85, Z: -3.35}, Mass: 179, Area: 0.04},
-		{Name: "twin2", Station: 2, Position: flight.Vec3{X: 0.3, Y: -0.85, Z: -3.35}, Mass: 290, Area: 0.06},
-		// A single AIM-9 on a wing pylon rides the LAU-115C/A's outboard LAU-7, at
-		// the twin's outboard point, as the model hangs it (hang.ts).
-		{Name: "9m2", Station: 2, Position: flight.Vec3{X: 0.0, Y: -1.00, Z: -3.50}, Mass: 86, Area: 0.05, Warhead: 9.4},
-		{Name: "9m2a", Station: 2, Position: flight.Vec3{X: 0.0, Y: -1.00, Z: -3.50}, Mass: 86, Area: 0.05, Warhead: 9.4},
-		{Name: "9m2b", Station: 2, Position: flight.Vec3{X: 0.0, Y: -1.00, Z: -3.20}, Mass: 86, Area: 0.05, Warhead: 9.4},
-		{Name: "rail8", Station: 8, Position: flight.Vec3{X: 0.3, Y: -0.85, Z: 3.35}, Mass: 179, Area: 0.04},
-		{Name: "twin8", Station: 8, Position: flight.Vec3{X: 0.3, Y: -0.85, Z: 3.35}, Mass: 290, Area: 0.06},
-		{Name: "9m8", Station: 8, Position: flight.Vec3{X: 0.0, Y: -1.00, Z: 3.50}, Mass: 86, Area: 0.05, Warhead: 9.4},
-		{Name: "9m8a", Station: 8, Position: flight.Vec3{X: 0.0, Y: -1.00, Z: 3.50}, Mass: 86, Area: 0.05, Warhead: 9.4},
-		{Name: "9m8b", Station: 8, Position: flight.Vec3{X: 0.0, Y: -1.00, Z: 3.20}, Mass: 86, Area: 0.05, Warhead: 9.4},
-		{Name: "pylon3", Station: 3, Position: flight.Vec3{X: 0.3, Y: -0.90, Z: -2.24}, Mass: 136, Area: 0.03},
-		{Name: "tank3", Station: 3, Position: flight.Vec3{X: -0.2, Y: -1.25, Z: -2.24}, Mass: 158, Area: 0.07, Fuel: 1010},
-		{Name: "pylon7", Station: 7, Position: flight.Vec3{X: 0.3, Y: -0.90, Z: 2.24}, Mass: 136, Area: 0.03},
-		{Name: "tank7", Station: 7, Position: flight.Vec3{X: -0.2, Y: -1.25, Z: 2.24}, Mass: 158, Area: 0.07, Fuel: 1010},
-		{Name: "pylon5", Station: 5, Position: flight.Vec3{X: -0.2, Y: -1.15, Z: 0}, Mass: 120, Area: 0.03},
-		{Name: "tank5", Station: 5, Position: flight.Vec3{X: -0.6, Y: -1.45, Z: 0}, Mass: 158, Area: 0.07, Fuel: 1010},
-		// The cheek stations (#27): LAU-116 ejector 31 kg, AIM-120C-5 round
-		// 156 kg (344 lb). Appended so every existing mask bit keeps its index.
-		// Buttline ±0.55 m — the rounds sit against the nacelle sides, slightly
-		// forward of the wing (the arm is a plausible figure, not a survey).
-		{Name: "rail4", Station: 4, Position: flight.Vec3{X: 1.0, Y: -0.70, Z: -0.55}, Mass: 31, Area: 0.01},
-		{Name: "120c4", Station: 4, Position: flight.Vec3{X: 1.0, Y: -0.80, Z: -0.55}, Mass: 156, Area: 0.04, Warhead: 22.0},
-		{Name: "rail6", Station: 6, Position: flight.Vec3{X: 1.0, Y: -0.70, Z: 0.55}, Mass: 31, Area: 0.01},
-		{Name: "120c6", Station: 6, Position: flight.Vec3{X: 1.0, Y: -0.80, Z: 0.55}, Mass: 156, Area: 0.04, Warhead: 22.0},
-		// Wing-rail AMRAAMs (#27): the LAU-127 positions the 9M already models.
-		{Name: "120c2", Station: 2, Position: flight.Vec3{X: 0.0, Y: -1.05, Z: -3.35}, Mass: 156, Area: 0.05, Warhead: 22.0},
-		{Name: "120c8", Station: 8, Position: flight.Vec3{X: 0.0, Y: -1.05, Z: 3.35}, Mass: 156, Area: 0.05, Warhead: 22.0},
-		// Inboard-pylon AMRAAMs (#27): the Sparrow-capable 3/7 via LAU-115C,
-		// at the 2.24 m buttline the tanks share.
-		{Name: "120c3", Station: 3, Position: flight.Vec3{X: 0.0, Y: -1.10, Z: -2.24}, Mass: 156, Area: 0.05, Warhead: 22.0},
-		{Name: "120c7", Station: 7, Position: flight.Vec3{X: 0.0, Y: -1.10, Z: 2.24}, Mass: 156, Area: 0.05, Warhead: 22.0},
-		// Dual AMRAAM carriage (#27): the LAU-115 with a LAU-127 on each
-		// side on all four wing pylons — the ten-round fit. Inboard twins at
-		// the pylon's own arm; round pairs spread ±0.15 m like the heater
-		// twins, a slightly higher hang than the single rail round.
-		{Name: "twin3", Station: 3, Position: flight.Vec3{X: 0.3, Y: -0.90, Z: -2.24}, Mass: 290, Area: 0.06},
-		{Name: "twin7", Station: 7, Position: flight.Vec3{X: 0.3, Y: -0.90, Z: 2.24}, Mass: 290, Area: 0.06},
-		{Name: "120c2a", Station: 2, Position: flight.Vec3{X: 0.0, Y: -1.00, Z: -3.50}, Mass: 156, Area: 0.05, Warhead: 22.0},
-		{Name: "120c2b", Station: 2, Position: flight.Vec3{X: 0.0, Y: -1.00, Z: -3.20}, Mass: 156, Area: 0.05, Warhead: 22.0},
-		{Name: "120c8a", Station: 8, Position: flight.Vec3{X: 0.0, Y: -1.00, Z: 3.50}, Mass: 156, Area: 0.05, Warhead: 22.0},
-		{Name: "120c8b", Station: 8, Position: flight.Vec3{X: 0.0, Y: -1.00, Z: 3.20}, Mass: 156, Area: 0.05, Warhead: 22.0},
-		{Name: "120c3a", Station: 3, Position: flight.Vec3{X: 0.0, Y: -1.05, Z: -2.39}, Mass: 156, Area: 0.05, Warhead: 22.0},
-		{Name: "120c3b", Station: 3, Position: flight.Vec3{X: 0.0, Y: -1.05, Z: -2.09}, Mass: 156, Area: 0.05, Warhead: 22.0},
-		{Name: "120c7a", Station: 7, Position: flight.Vec3{X: 0.0, Y: -1.05, Z: 2.39}, Mass: 156, Area: 0.05, Warhead: 22.0},
-		{Name: "120c7b", Station: 7, Position: flight.Vec3{X: 0.0, Y: -1.05, Z: 2.09}, Mass: 156, Area: 0.05, Warhead: 22.0},
-		// Inboard heaters (#27 follow-up): the same LAU-115C points the
-		// AMRAAMs hang on — singles on the pylon arm, pairs on the twin.
-		{Name: "9m3", Station: 3, Position: flight.Vec3{X: 0.0, Y: -1.05, Z: -2.39}, Mass: 86, Area: 0.05, Warhead: 9.4},
-		{Name: "9m3a", Station: 3, Position: flight.Vec3{X: 0.0, Y: -1.05, Z: -2.39}, Mass: 86, Area: 0.05, Warhead: 9.4},
-		{Name: "9m3b", Station: 3, Position: flight.Vec3{X: 0.0, Y: -1.05, Z: -2.09}, Mass: 86, Area: 0.05, Warhead: 9.4},
-		{Name: "9m7", Station: 7, Position: flight.Vec3{X: 0.0, Y: -1.05, Z: 2.39}, Mass: 86, Area: 0.05, Warhead: 9.4},
-		{Name: "9m7a", Station: 7, Position: flight.Vec3{X: 0.0, Y: -1.05, Z: 2.39}, Mass: 86, Area: 0.05, Warhead: 9.4},
-		{Name: "9m7b", Station: 7, Position: flight.Vec3{X: 0.0, Y: -1.05, Z: 2.09}, Mass: 86, Area: 0.05, Warhead: 9.4},
+		// The rounds. Their capsule is the one the battle core gives every
+		// round: 2.8 m along the axis, 0.35 m about it.
+		{Name: "9m", Mass: 86, Area: 0.05, Warhead: 9.4, Length: 2.8, Radius: 0.35},
+		{Name: "120c", Mass: 156, Area: 0.05, Warhead: 22.0, Length: 2.8, Radius: 0.35}, // AIM-120C-5, 344 lb
+		// The 330 gal tank, its centre 0.2 m aft of and 0.15 m below the round
+		// a pylon carries. R-LIM (NATOPS 2.8.2.8): under the wing it engages
+		// the FCS roll-rate reduction while aboard; the centreline tank is not
+		// a wing-pylon store, which the manual's condition excludes.
+		{Name: "tank", Offset: flight.Vec3{X: -0.2, Y: -0.15}, Mass: 158, Area: 0.07, Fuel: 1010, Limit: struct{ Roll bool }{Roll: true}},
 		// The empty inboard LAU-7 beside a single AIM-9: the LAU-115C/A carries
 		// its side launchers in pairs (NAVEDTRA 14313 fig 15-20), so the other
-		// shoulder keeps its rail. 90 lb (the LAU-7 data sheet); at the twin's
-		// inboard point raised by the round's radius and the rail's half
-		// height; drag about its 4.2 by 5.4 in face, faired.
-		{Name: "shoulder2", Station: 2, Position: flight.Vec3{X: 0.0, Y: -0.87, Z: -3.20}, Mass: 41, Area: 0.01},
-		{Name: "shoulder8", Station: 8, Position: flight.Vec3{X: 0.0, Y: -0.87, Z: 3.20}, Mass: 41, Area: 0.01},
-		{Name: "shoulder3", Station: 3, Position: flight.Vec3{X: 0.0, Y: -0.92, Z: -2.09}, Mass: 41, Area: 0.01},
-		{Name: "shoulder7", Station: 7, Position: flight.Vec3{X: 0.0, Y: -0.92, Z: 2.09}, Mass: 41, Area: 0.01},
+		// shoulder keeps its rail. 90 lb (the LAU-7 data sheet); raised by the
+		// round's radius and the rail's half height above the round it would
+		// carry; drag about its 4.2 by 5.4 in face, faired.
+		{Name: "shoulder", Offset: flight.Vec3{Y: 0.13}, Mass: 41, Area: 0.01},
+		// The fixtures. The wing stations' single launcher and the LAU-115
+		// with a LAU-127 each side for two rounds; the inboard pylon alone;
+		// the centreline pylon; the cheeks' LAU-116 ejector.
+		{Name: "rail", Fixture: true, Mass: 179, Area: 0.04},
+		{Name: "twin", Fixture: true, Mass: 290, Area: 0.06},
+		{Name: "pylon", Fixture: true, Mass: 136, Area: 0.03},
+		{Name: "centreline", Fixture: true, Mass: 120, Area: 0.03},
+		{Name: "ejector", Fixture: true, Mass: 31, Area: 0.01},
 	}
-	a.Default = 0b11 // the bare jet flies wingtips only, exactly as before the catalog grew
-	// R-LIM (NATOPS 2.8.2.8): the wing-pylon tanks engage the FCS roll-rate
-	// reduction while aboard. The centreline tank is not a wing-pylon store —
-	// the manual's condition excludes it, and it adds almost no roll inertia.
-	for i := range a.Stores {
-		if name := a.Stores[i].Name; name == "tank3" || name == "tank7" {
-			a.Stores[i].Limit.Roll = true
-		}
+	a.Points = []flight.Point{
+		// The wingtips' integral LAU-7: the rail lives in the empty weight.
+		{Name: "1", Station: 1, Position: flight.Vec3{X: 0.2, Y: -0.77, Z: -5.94}},
+		{Name: "9", Station: 9, Position: flight.Vec3{X: 0.2, Y: -0.77, Z: 5.94}},
+		// The outboard wing stations: the fixture, the single rail's round, and
+		// the twin's two sides - a single AIM-9 rides the outboard side's LAU-7,
+		// as the model hangs it (hang.ts), the empty shoulder the inboard.
+		{Name: "2", Station: 2, Fixture: true, Wing: true, Position: flight.Vec3{X: 0.3, Y: -0.85, Z: -3.35}},
+		{Name: "2", Station: 2, Wing: true, Position: flight.Vec3{X: 0.0, Y: -1.05, Z: -3.35}},
+		{Name: "2a", Station: 2, Wing: true, Position: flight.Vec3{X: 0.0, Y: -1.00, Z: -3.50}},
+		{Name: "2b", Station: 2, Wing: true, Position: flight.Vec3{X: 0.0, Y: -1.00, Z: -3.20}},
+		{Name: "8", Station: 8, Fixture: true, Wing: true, Position: flight.Vec3{X: 0.3, Y: -0.85, Z: 3.35}},
+		{Name: "8", Station: 8, Wing: true, Position: flight.Vec3{X: 0.0, Y: -1.05, Z: 3.35}},
+		{Name: "8a", Station: 8, Wing: true, Position: flight.Vec3{X: 0.0, Y: -1.00, Z: 3.50}},
+		{Name: "8b", Station: 8, Wing: true, Position: flight.Vec3{X: 0.0, Y: -1.00, Z: 3.20}},
+		// The inboard wing stations: the Sparrow-capable 3/7 via LAU-115C, at
+		// the 2.24 m buttline, the twin's sides spread ±0.15 m like the
+		// outboard ones, a slightly higher hang than the single round.
+		{Name: "3", Station: 3, Fixture: true, Wing: true, Position: flight.Vec3{X: 0.3, Y: -0.90, Z: -2.24}},
+		{Name: "3", Station: 3, Wing: true, Position: flight.Vec3{X: 0.0, Y: -1.10, Z: -2.24}},
+		{Name: "3a", Station: 3, Wing: true, Position: flight.Vec3{X: 0.0, Y: -1.05, Z: -2.39}},
+		{Name: "3b", Station: 3, Wing: true, Position: flight.Vec3{X: 0.0, Y: -1.05, Z: -2.09}},
+		{Name: "7", Station: 7, Fixture: true, Wing: true, Position: flight.Vec3{X: 0.3, Y: -0.90, Z: 2.24}},
+		{Name: "7", Station: 7, Wing: true, Position: flight.Vec3{X: 0.0, Y: -1.10, Z: 2.24}},
+		{Name: "7a", Station: 7, Wing: true, Position: flight.Vec3{X: 0.0, Y: -1.05, Z: 2.39}},
+		{Name: "7b", Station: 7, Wing: true, Position: flight.Vec3{X: 0.0, Y: -1.05, Z: 2.09}},
+		// The centreline.
+		{Name: "5", Station: 5, Fixture: true, Position: flight.Vec3{X: -0.2, Y: -1.15, Z: 0}},
+		{Name: "5", Station: 5, Position: flight.Vec3{X: -0.4, Y: -1.30, Z: 0}},
+		// The cheeks (#27): the rounds sit against the nacelle sides, slightly
+		// forward of the wing (the arm is a plausible figure, not a survey),
+		// which shields a fifth of a round's face.
+		{Name: "4", Station: 4, Fixture: true, Position: flight.Vec3{X: 1.0, Y: -0.70, Z: -0.55}},
+		{Name: "4", Station: 4, Position: flight.Vec3{X: 1.0, Y: -0.80, Z: -0.55}, Recess: 0.2},
+		{Name: "6", Station: 6, Fixture: true, Position: flight.Vec3{X: 1.0, Y: -0.70, Z: 0.55}},
+		{Name: "6", Station: 6, Position: flight.Vec3{X: 1.0, Y: -0.80, Z: 0.55}, Recess: 0.2},
 	}
+	a.Default = []string{"9m1", "9m9"} // the bare jet flies wingtips only
 	a.Engines = make([]flight.Engine, 2)
 	for i := range a.Engines {
 		side := float64(i)*2 - 1

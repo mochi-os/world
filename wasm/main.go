@@ -34,6 +34,8 @@ import (
 	"fmt"
 	"math"
 	"runtime/debug"
+	"strconv"
+	"strings"
 	"syscall/js"
 
 	"world/games/air/aircraft"
@@ -519,40 +521,90 @@ func climb(this js.Value, arguments []js.Value) any {
 	return []any{speed, rate, model.Calibrated(speed, altitude)}
 }
 
-// stores sets the attached external-store bitmask: the client asserts the
-// flown loadout's bits and clears each store's bit as it departs, dropping
-// its mass and carriage drag (tanks also fill or clamp the external fuel on
-// the transition).
+// stores sets the attached external-store bitmask over the airframe's
+// points, and, as its second argument, the fitting: the client asserts the
+// flown loadout every frame and clears each point's bit as its store departs,
+// dropping its mass and carriage drag (tanks also fill or clamp the external
+// fuel on the transition). A fitting the model already carries is not
+// mounted again.
 func stores(this js.Value, arguments []js.Value) any {
 	if model == nil {
 		return "uninitialised"
 	}
-	model.Stores(uint64(arguments[0].Int())) // the mask crosses as a JS number — f64-exact well past the catalog's bit count
+	if len(arguments) > 1 && arguments[1].Type() == js.TypeString {
+		if text := arguments[1].String(); text != fitted.text || model != fitted.model {
+			if fitting, ok := fitting_parse(text, model.Airframe); ok {
+				model.Fit(fitting)
+				fitted.text, fitted.model = text, model
+				geared = nil // the ownship's hit geometry follows what it carries
+			}
+		}
+	}
+	model.Stores(uint64(arguments[0].Int())) // the mask crosses as a JS number — f64-exact well past the points' bit count
 	return ""
 }
 
+// fitted is the fitting text last mounted on the model, so the client's
+// per-frame assertion mounts only a change.
+var fitted struct {
+	text  string
+	model *flight.Model
+}
+
+// fitting_parse reads a fitting as the client spells it: by point, the index
+// of the store it carries among the airframe's stores, -1 for none, joined by
+// commas. A text naming the wrong number of points is refused; a store the
+// airframe has not got leaves its point empty, as the model and the hit
+// geometry both read it.
+func fitting_parse(text string, airframe *flight.Airframe) (flight.Fitting, bool) {
+	fields := strings.Split(text, ",")
+	if len(fields) != len(airframe.Points) {
+		return nil, false
+	}
+	out := make(flight.Fitting, len(fields))
+	for i, field := range fields {
+		store, err := strconv.Atoi(field)
+		if err != nil {
+			return nil, false
+		}
+		out[i] = store
+	}
+	return out, true
+}
+
 // catalog returns the named aircraft's fitment catalog as JSON — the
-// world-owned property table (mask bit order, station, mass, drag area, fuel
-// capacity, default mask). The client derives its loadout table from this at
-// boot instead of mirroring the numbers, so the two sides cannot drift.
+// world-owned property table: a row for each store each point can carry, its
+// name, its point's mask bit, its store's index (the fitting's value), its
+// station, mass, drag area and fuel capacity as it hangs there, and whether
+// it is fixture hardware; the point count; the bare jet's stores. The client
+// derives its loadout table from this at boot instead of mirroring the
+// numbers, so the two sides cannot drift.
 func catalog(this js.Value, arguments []js.Value) any {
 	airframe := aircraft.Get(arguments[0].String())
 	if airframe == nil {
 		return ""
 	}
-	entries := make([]map[string]any, len(airframe.Stores))
-	for i := range airframe.Stores {
-		store := &airframe.Stores[i]
-		entries[i] = map[string]any{
-			"name":    store.Name,
-			"station": store.Station,
-			"mass":    store.Mass,
-			"area":    store.Area,
-			"fuel":    store.Fuel,
-			"lateral": store.Position.Z, // m signed, port negative — the client's asymmetry arithmetic (NATOPS 4.1.5)
+	entries := []map[string]any{}
+	for point := range airframe.Points {
+		for store := range airframe.Stores {
+			if airframe.Stores[store].Fixture != airframe.Points[point].Fixture {
+				continue
+			}
+			c := airframe.Carriage(point, store)
+			entries = append(entries, map[string]any{
+				"name":    airframe.Named(point, store),
+				"bit":     point,
+				"kind":    store,
+				"station": c.Station,
+				"mass":    c.Mass,
+				"area":    c.Area,
+				"fuel":    c.Fuel,
+				"lateral": c.Position.Z, // m signed, port negative — the client's asymmetry arithmetic (NATOPS 4.1.5)
+				"fixture": airframe.Stores[store].Fixture,
+			})
 		}
 	}
-	payload, err := json.Marshal(map[string]any{"stores": entries, "default": airframe.Default, "internal": airframe.Mass.Fuel, "empty": airframe.Mass.Empty})
+	payload, err := json.Marshal(map[string]any{"stores": entries, "points": len(airframe.Points), "default": airframe.Default, "internal": airframe.Mass.Fuel, "empty": airframe.Mass.Empty})
 	if err != nil {
 		return ""
 	}

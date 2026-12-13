@@ -6,8 +6,8 @@
 
 package flight
 
-// Attachments is the largest store catalogue the attach mask can carry; New
-// refuses an airframe with more. The mask is a uint64, but the binding limit is
+// Attachments is the most points the attach mask can carry; New refuses an
+// airframe with more. The mask is a uint64, but the binding limit is
 // narrower: it crosses the wasm boundary as a JavaScript number, and the client
 // composes it by adding powers of two, so a set spanning more than a double's
 // 53-bit mantissa loses its low bits to rounding. Beyond 64, Go's own shift
@@ -24,8 +24,9 @@ type Airframe struct {
 	Surfaces  []Surface
 	Body      []Station
 	Engines   []Engine                                                                // 0..4; State carries four slots regardless
-	Stores    []Store                                                                 // the full catalog of mountable fixtures and stores, wingtips first — mass and flat-plate drag while attached (Model.Stores masks the flown subset)
-	Default   uint64                                                                  // the attach mask New arms (the catalog holds every legal fitment; a bare New flies this subset)
+	Stores    []Store                                                                 // every kind of fixture and store the airframe can carry: what one weighs, drags and holds wherever it hangs
+	Points    []Point                                                                 // every place one hangs, wingtips first: the attach mask's bits (Model.Stores masks the flown subset, Model.Fit names each point's store)
+	Default   []string                                                                // what New fits and arms, by name (a bare New flies this)
 	Mass      struct{ Empty, Fuel float64 }                                           // kg; Fuel = internal capacity
 	Control   Control                                                                 // control-law data the shared law flies with
 	Gun       Gun                                                                     // the cannon: where it fires from and what it kicks back with
@@ -109,18 +110,110 @@ type Station struct {
 	Drag     float64 // Cd on frontal area
 }
 
-// Store is one catalog entry - a fixture or a store at its station, carrying
-// mass and flat-plate drag while its mask bit is set. Mutually exclusive
-// fitments are distinct bits; a fuel-bearing entry extends State.External, its wing or centreline group by where it hangs.
+// Store is one kind of fixture or store - a rail, a pylon, a tank, a round -
+// with what it weighs and drags wherever it hangs. A point carries one at a
+// time (Model.Fit); a fuel-bearing store extends State.External, its wing or
+// centreline group by where it hangs.
 type Store struct {
-	Name     string // catalog identity — the wire and client vocabulary
-	Station  int    // NATOPS station 1..9 (port tip to starboard tip)
+	Name    string              // the vocabulary's stem: a store on a point is named store then point ("9m2a", "tank3")
+	Fixture bool                // hangs on a station's fixture point (a rail, a twin, a pylon), not on a store point
+	Offset  Vec3                // from its point to its own centre: a tank hangs lower than the round a rail carries
+	Mass    float64             // kg while attached (dry mass for tanks)
+	Area    float64             // m² flat plate while attached
+	Fuel    float64             // kg usable capacity; 0 = dry store
+	Warhead float64             // kg of high explosive aboard; 0 = inert (a rail, a pylon, a tank). A hit here can cook the round off — which is why a loaded jet is a more explosive target than a Winchester one, and why crews jettison stores when they are hit.
+	Length  float64             // m: the capsule a round with a warhead presents to a hit, along its axis
+	Radius  float64             // m: that capsule's radius
+	Limit   struct{ Roll bool } // FCS restrictions while attached at a wing point — Roll: the store engages R-LIM (NATOPS 2.8.2.8, wing-pylon tanks and air-to-ground stores)
+}
+
+// Point is one place a store hangs: a station's fixture, or a round's place
+// on it - a wingtip rail, a pylon's or rail's own point, a twin's two sides.
+// Its index is its attach mask bit.
+type Point struct {
+	Name     string  // its part of the vocabulary: "1" a wingtip, "2" a station's own point, "2a" and "2b" a twin's outboard and inboard sides
+	Station  int     // NATOPS station 1..9 (port tip to starboard tip)
+	Fixture  bool    // the station's fixture point, which holds the rail, twin or pylon the store points hang on
+	Wing     bool    // under the wing: a store that limits roll does so here (R-LIM is the wing-pylon stores')
+	Position Vec3    // where a store with no offset has its centre, body frame
+	Recess   float64 // the part of a store's face the airframe shields here: a cheek round sits against the nacelle
+}
+
+// Fitting names the store each point carries, by index into
+// Airframe.Stores; -1, or a point past its end, carries none.
+type Fitting []int
+
+// Of is the store a fitting puts on a point, -1 for none.
+func (f Fitting) Of(point int) int {
+	if point < 0 || point >= len(f) {
+		return -1
+	}
+	return f[point]
+}
+
+// Carriage is a store on its point: where it hangs and what it weighs and
+// drags there.
+type Carriage struct {
+	Station  int
 	Position Vec3
-	Mass     float64             // kg while attached (dry mass for tanks)
-	Area     float64             // m² flat plate while attached
-	Fuel     float64             // kg usable capacity; 0 = dry store
-	Warhead  float64             // kg of high explosive aboard; 0 = inert (a rail, a pylon, a tank). A hit here can cook the round off — which is why a loaded jet is a more explosive target than a Winchester one, and why crews jettison stores when they are hit.
-	Limit    struct{ Roll bool } // FCS restrictions while attached — Roll: the store engages R-LIM (NATOPS 2.8.2.8, wing-pylon tanks and air-to-ground stores)
+	Mass     float64
+	Area     float64
+	Fuel     float64
+	Warhead  float64
+	Length   float64
+	Radius   float64
+	Roll     bool // it engages R-LIM
+}
+
+// Carriage is a store on a point, as it hangs there.
+func (a *Airframe) Carriage(point, store int) Carriage {
+	p, k := &a.Points[point], &a.Stores[store]
+	return Carriage{Station: p.Station, Position: p.Position.Add(k.Offset), Mass: k.Mass, Area: k.Area * (1 - p.Recess), Fuel: k.Fuel, Warhead: k.Warhead, Length: k.Length, Radius: k.Radius, Roll: k.Limit.Roll && p.Wing}
+}
+
+// Named is what the vocabulary calls a store on a point; "" for none.
+func (a *Airframe) Named(point, store int) string {
+	if point < 0 || point >= len(a.Points) || store < 0 || store >= len(a.Stores) {
+		return ""
+	}
+	return a.Stores[store].Name + a.Points[point].Name
+}
+
+// Resolve finds the point and store a name gives ("120c3b": an AIM-120C on
+// station 3's inboard side). A fixture names only fixture points.
+func (a *Airframe) Resolve(name string) (point, store int, ok bool) {
+	for ki := range a.Stores {
+		k := &a.Stores[ki]
+		if len(name) <= len(k.Name) || name[:len(k.Name)] != k.Name {
+			continue
+		}
+		for pi := range a.Points {
+			if a.Points[pi].Fixture == k.Fixture && a.Points[pi].Name == name[len(k.Name):] {
+				return pi, ki, true
+			}
+		}
+	}
+	return -1, -1, false
+}
+
+// Loading resolves a list of names to the fitting that carries them and the
+// mask that attaches them. refused is the first name it could not place - one
+// that names no store on a point, or one whose point an earlier name holds -
+// and "" when it placed them all.
+func (a *Airframe) Loading(names ...string) (fitting Fitting, mask uint64, refused string) {
+	fitting = make(Fitting, len(a.Points))
+	for i := range fitting {
+		fitting[i] = -1
+	}
+	for _, name := range names {
+		point, store, ok := a.Resolve(name)
+		if !ok || fitting[point] >= 0 {
+			return nil, 0, name
+		}
+		fitting[point] = store
+		mask |= 1 << uint(point)
+	}
+	return fitting, mask, ""
 }
 
 // Engine is one powerplant.
