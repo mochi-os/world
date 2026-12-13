@@ -13,7 +13,8 @@
 //
 // round_launch input words: 0 slot, 1-3 position, 4-6 velocity, 7 visual
 // (1 = no estimate, seeker hot off the rail), 8-10 estimate position,
-// 11-13 estimate velocity, 14 loft (0 disables). No output.
+// 11-13 estimate velocity, 14 loft (0 disables), 15 boresight (1 = a VISUAL
+// shot after nothing, hunting the circle about its boresight, #307). No output.
 //
 // round_step input words: 0 slot, 1 dt, 2 support (1 = fresh datalink),
 // 3-5 support position, 6-8 support velocity, 9 truth (1 = a target
@@ -23,7 +24,8 @@
 // 9 stale seconds, 10 time, 11 life, 12 fused (against the truth),
 // 13 Mach, 14 closest approach so far, 15-17 where the target stood as the
 // warhead fired (the burst is read against him there; zero unless fused),
-// 18 burning (1 = the motor still burns: the flame a client draws).
+// 18 burning (1 = the motor still burns: the flame a client draws),
+// 19 searching (1 = still hunting, its seeker yet to take anything: #307).
 //
 // round_ladder input words: 0-2 shooter position, 3-5 shooter velocity,
 // 6-8 target position, 9-11 target velocity, 12 still (1 judges the
@@ -54,7 +56,7 @@ var flying [32]*round.Model
 var quiver []float64 // round buffer scratch
 
 func rounds() map[string]any {
-	quiver = make([]float64, 19)
+	quiver = make([]float64, 20)
 	return map[string]any{
 		"round_launch":   guard(round_launch),
 		"round_step":     guard(round_step),
@@ -93,7 +95,7 @@ func vec(words []float64, at int) flight.Vec3 {
 }
 
 func round_launch(this js.Value, arguments []js.Value) any {
-	receive(arguments[0], quiver[:15])
+	receive(arguments[0], quiver[:16])
 	slot := int(quiver[0])
 	if slot < 0 || slot >= len(flying) {
 		return "slot"
@@ -107,6 +109,7 @@ func round_launch(this js.Value, arguments []js.Value) any {
 	if quiver[14] < 0.5 {
 		m.Loft = false
 	}
+	m.Boresight = quiver[15] > 0.5 && estimate == nil
 	flying[slot] = m
 	return nil
 }
@@ -127,7 +130,7 @@ func round_step(this js.Value, arguments []js.Value) any {
 	}
 	m.Beacon = quiver[16] > 0.5 && truth != nil
 	alive, fired, burst := m.Advance(quiver[1], support, truth)
-	out := quiver[:19]
+	out := quiver[:20]
 	out[0] = 0
 	if alive {
 		out[0] = 1
@@ -155,6 +158,10 @@ func round_step(this js.Value, arguments []js.Value) any {
 	out[18] = 0
 	if m.Fuel > 0 {
 		out[18] = 1
+	}
+	out[19] = 0
+	if m.Searching() {
+		out[19] = 1
 	}
 	send(out, arguments[1])
 	return nil

@@ -196,7 +196,7 @@ const (
 	missile_cone   = 0.866  // cos of the acquisition half-angle (~30°) for a craft that reports no seeker line: the server's bots and older clients
 	missile_gimbal = 0.766  // cos of the ±40° seeker gimbal — beyond it the lock breaks
 	missile_field  = 0.9990 // cos of the seeker's 2.5° field about the line the client reports it slaved to (#103, #143)
-	missile_visual = 0.9914 // cos of the AIM-120's 7.5° field-of-view circle about the nose, where a VISUAL shot's seeker finds its target (#155, the DCS guide)
+	missile_visual = 0.9914 // cos of the AIM-120's 7.5° field-of-view circle about the nose, where a VISUAL shot's seeker finds its target (#155, the DCS guide); round.Field is the same circle about the round's own boresight (#307)
 	missile_track  = 0.35   // rad/s seeker track ceiling (~20°/s) — beam it to saturate
 	missile_g      = 35.0   // structural lateral limit, g
 	missile_n      = 3.5    // the proportional-navigation constant
@@ -2585,6 +2585,7 @@ func (i *instance) release3(slot int, a *craft, target int, estimate *round.Targ
 		i.environment,
 		a.model.State.Time,
 	)
+	m.radar.Boresight = target < 0 && estimate == nil // a VISUAL shot after nothing hunts the circle about its boresight (#307)
 	m.position, m.velocity = m.radar.Position, m.radar.Velocity
 	i.flying = append(i.flying, m)
 	i.events = append(i.events, map[string]any{"kind": "fox3", "slot": slot, "target": target, "number": m.number}) // its number names the round: a heater launched later in the same think counts on past it (Bandit.Step)
@@ -2613,6 +2614,30 @@ func (i *instance) visual(slot int, a *craft) int {
 	return best
 }
 
+// sought returns the slot a VISUAL round launched after nothing takes as it
+// hunts its boresight (#307): of the living jets its seeker sees, read at the
+// round's epoch as fly_radar hands them, the one nearest that boresight, any
+// side as at the rail, never the jet that launched it; or -1 with none.
+func (i *instance) sought(m *missile, dt float64) int {
+	forward := m.radar.Velocity.Subtract(m.radar.Wind()).Normalize()
+	best, closest := -1, -2.0
+	for _, other := range i.slots() {
+		b := i.aircraft[other]
+		if b == m.launcher || !b.alive {
+			continue
+		}
+		truth := round.Target{Position: b.model.State.Position.Subtract(b.model.State.Velocity.Scale(dt)), Velocity: b.model.State.Velocity}
+		if !m.radar.Sees(truth) {
+			continue
+		}
+		direction, _ := i.bearing(m.radar.Position, truth.Position)
+		if along := direction.Dot(forward); along > closest {
+			best, closest = other, along
+		}
+	}
+	return best
+}
+
 // fly_radar steps one AIM-120 through the shared core and judges its
 // warhead. Datalink support is the shooter's radar: while the lock on this
 // round's target lives, the round gets fresh estimates and steers a
@@ -2625,10 +2650,17 @@ func (i *instance) fly_radar(m *missile, dt float64, tick uint64) bool {
 		if m.target >= 0 {
 			return false // its target has left the session
 		}
-		alive, _, _ := m.radar.Advance(dt, nil, nil) // a VISUAL shot with nothing in its field: it flies on, seeing nothing
-		m.position, m.velocity = m.radar.Position, m.radar.Velocity
-		m.life = m.radar.Life
-		return alive && i.environment.Theatre().Altitude(m.position) > 0
+		// A VISUAL shot after nothing hunts its boresight (#307): its seeker
+		// takes the jet it sees nearest that boresight, by the rule its step
+		// takes him by, and the round is his from then, as one launched after
+		// him is; with none in its circle it flies on, seeing nothing.
+		if m.target = i.sought(m, dt); m.target < 0 {
+			alive, _, _ := m.radar.Advance(dt, nil, nil)
+			m.position, m.velocity = m.radar.Position, m.radar.Velocity
+			m.life = m.radar.Life
+			return alive && i.environment.Theatre().Altitude(m.position) > 0
+		}
+		target = i.aircraft[m.target]
 	}
 	var support, truth *round.Target
 	if target.alive {

@@ -988,6 +988,139 @@ func TestMaddogHoldsItsLine(t *testing.T) {
 	}
 }
 
+// TestBoresight (#307): a VISUAL shot launched with nothing in the shooter's
+// circle hunts the 7.5° circle about its own flight path for as long as it
+// flies. It takes a jet that comes into that circle, and no jet outside it,
+// however long he sits in its wider cone; once it has taken him it tracks him
+// across its whole gimbal. Neither its seeker nor its fuse acts on a jet it
+// has not seen.
+func TestBoresight(t *testing.T) {
+	_, sound := atmosphere(5000)
+	hunter := func(boresight bool) *Model {
+		m := New(flight.Vec3{Y: 5000}, flight.Vec3{X: 0.9 * sound}, nil, flight.Environment{Frame: scene, Chart: scene}, 0)
+		m.Boresight = boresight
+		return m
+	}
+	// bearing is the unit vector the given number of degrees to the right of
+	// the round's flight path, level.
+	bearing := func(m *Model, degrees float64) flight.Vec3 {
+		air := m.Velocity.Subtract(m.Wind()).Normalize()
+		side := flight.Vec3{X: -air.Z, Z: air.X}.Normalize()
+		angle := degrees * math.Pi / 180
+		return air.Scale(math.Cos(angle)).Add(side.Scale(math.Sin(angle)))
+	}
+	// held is a jet at that bearing and range from the round, flying at it.
+	held := func(m *Model, degrees float64, reach float64) Target {
+		line := bearing(m, degrees)
+		return Target{Position: m.Position.Add(line.Scale(reach)), Velocity: line.Scale(-200)}
+	}
+
+	m := hunter(true)
+	below := math.Tan(5 * math.Pi / 180)
+	for _, c := range []struct {
+		name  string
+		truth Target
+		sees  bool
+	}{
+		{"a jet 5° off its nose", held(m, 5, 12000), true},
+		{"a jet 20° off its nose", held(m, 20, 12000), false},
+		{"a jet in its circle beyond its reach", held(m, 0, Activation+500), false},
+		{"a jet in its circle beaming against the sea", Target{Position: flight.Vec3{X: 9000, Y: 5000 - 9000*below}, Velocity: flight.Vec3{Z: 250}}, false},
+	} {
+		if got := m.Sees(c.truth); got != c.sees {
+			t.Errorf("a round hunting its boresight sees %s: %v, want %v", c.name, got, c.sees)
+		}
+	}
+	spent := hunter(true)
+	spent.Life = 0
+	if spent.Sees(held(spent, 0, 12000)) {
+		t.Error("a round whose battery is spent sees a jet dead ahead")
+	}
+	midcourse := New(flight.Vec3{Y: 5000}, flight.Vec3{X: 0.9 * sound}, &Target{Position: flight.Vec3{X: 60000, Y: 5000}}, flight.Environment{Frame: scene, Chart: scene}, 0)
+	if midcourse.Sees(held(midcourse, 0, 12000)) {
+		t.Error("a round in midcourse, its seeker not yet on, sees a jet dead ahead")
+	}
+	clouded := hunter(true)
+	clouded.Advance(1.0/60, nil, nil)
+	if beam := (Target{Position: flight.Vec3{X: 12000, Y: 5000, Z: 4000}, Velocity: flight.Vec3{X: -79, Z: 237}}); !clouded.Distract(beam.Position, beam) {
+		t.Fatal("a hunting round refused a bloom beside a beaming jet")
+	}
+	if clouded.Sees(held(clouded, 0, 12000)) {
+		t.Error("a round flying on a chaff cloud sees a jet dead ahead")
+	}
+	if !hunter(false).Sees(held(m, 20, 12000)) {
+		t.Error("a VISUAL round after a jet in the circle does not see one 20° off its nose, inside its 60° cone")
+	}
+
+	// A jet sitting 20° off its nose for ten seconds, inside its cone and
+	// reach and out of the notch: never taken, and the round holds its line.
+	m = hunter(true)
+	for m.Time < 10 {
+		truth := held(m, 20, 12000)
+		m.Advance(1.0/60, nil, &truth)
+	}
+	if !m.Searching() || m.Phase != Active {
+		t.Errorf("a round hunting its boresight took a jet 20° off its nose: searching %v, phase %d", m.Searching(), m.Phase)
+	}
+	if heading := m.Velocity.Normalize(); heading.X < 0.999 {
+		t.Errorf("a round hunting its boresight turned toward a jet it never saw: heading %+v", heading)
+	}
+	control := hunter(false)
+	truth := held(control, 20, 12000)
+	control.Advance(1.0/60, nil, &truth)
+	if control.Searching() {
+		t.Error("a VISUAL round after a jet in the circle did not take one 20° off its nose")
+	}
+
+	// A jet swinging in from 20° off its nose at 2° a second: taken once he
+	// is inside its circle, and not a tick before.
+	m = hunter(true)
+	took := -1.0
+	for m.Time < 12 && took < 0 {
+		degrees := 20 - 2*m.Time
+		truth := held(m, degrees, 12000)
+		m.Advance(1.0/60, nil, &truth)
+		if !m.Searching() {
+			took = degrees
+		}
+	}
+	if circle := math.Acos(Field) * 180 / math.Pi; took < 0 || took > circle || took <= circle-2.0/60 {
+		t.Errorf("a round hunting its boresight took a jet swinging into its circle at %.3f° off its nose, want the tick he crossed %.3f°", took, circle)
+	}
+
+	// Taken, it tracks him across its whole gimbal: a jet now 20° off its
+	// nose is its estimate.
+	truth = held(m, 20, 12000)
+	m.Advance(1.0/60, nil, &truth)
+	if miss := m.Estimate.Subtract(truth.Position.Add(truth.Velocity.Scale(1.0 / 60))).Length(); miss > 1 {
+		t.Errorf("a round that took its jet lost him 20° off its nose: estimate %.0f m from him", miss)
+	}
+
+	// A jet on a collision course 20° off its nose, closing at 700 m/s with
+	// the fuse armed: neither its seeker nor its fuse acts on him.
+	m = hunter(true)
+	for m.Time < 2 {
+		m.Advance(1.0/60, nil, nil)
+	}
+	fused := false
+	for reach := 2000.0; reach > -50 && !fused; reach -= 700.0 / 60 {
+		line := bearing(m, 20)
+		truth := Target{Position: m.Position.Add(line.Scale(reach)), Velocity: m.Velocity.Subtract(line.Scale(700))}
+		_, fused, _ = m.Advance(1.0/60, nil, &truth)
+	}
+	if fused || m.Least != 0 || !m.Searching() {
+		t.Errorf("a round hunting its boresight acted on a jet on a collision course 20° off its nose: fused %v, closest %.1f m, searching %v", fused, m.Least, m.Searching())
+	}
+
+	// Its own step searches the circle alone too, for a caller that steps it.
+	m = hunter(true)
+	truth = held(m, 20, 12000)
+	m.Step(dt, nil, &truth)
+	if !m.Searching() {
+		t.Error("a round hunting its boresight took a jet 20° off its nose in a step of its own")
+	}
+}
+
 // TestSpentRoundCoasts (#302): when the battery runs out the round is not
 // gone. Its seeker, fins and fuse die and it coasts on, Loose, falling under
 // gravity until its caller finds it in the sea. Step still answers false once

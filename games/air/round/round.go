@@ -28,6 +28,7 @@ const (
 	Activation = 18000.0      // m — the seeker goes active (HUSKY) at this estimated range
 	Terminal   = 9000.0       // m — the seeker holds its own track (PITBULL) inside this
 	Gimbal     = 0.5          // cos 60°: the seeker's look cone about the velocity vector
+	Field      = 0.9914       // cos 7.5°: the AIM-120's field-of-view circle about its boresight, all a seeker hunting with nothing in view searches (#307, the DCS guide)
 	Battery    = 100.0        // s — thermal battery life, the default Life
 	Fuse       = 20.0         // m — proximity fuse trigger, sized to the 22 kg warhead it carries (battle's Radar class fragments to ~24 m; the trigger sits just inside)
 	Arming     = 1.5          // s — the fuse arms this long after launch
@@ -78,6 +79,13 @@ type Model struct {
 	Fuel     float64 // propellant remaining, kg
 	Phase    int
 	Loft     bool // the loft autopilot (off for VISUAL/boresight shots)
+
+	// Boresight marks a VISUAL shot launched with no jet in the shooter's
+	// circle (#307), set by the caller: until its seeker takes a jet it searches
+	// only the Field circle about its flight path, and takes whatever flies
+	// into it; then it tracks him across its whole Gimbal. A VISUAL shot after
+	// a jet in the circle searches its whole Gimbal for him from the rail.
+	Boresight bool
 
 	Environment flight.Environment // the weather it flies through: the wind carries the round as it carries the jets
 	Clock       float64            // the session time at launch, the wind's own clock
@@ -281,6 +289,37 @@ func (m *Model) relative(from flight.Vec3, to flight.Vec3) flight.Vec3 {
 // Held reports whether the round is flying on a chaff cloud it took.
 func (m *Model) Held() bool { return m.held > 0 }
 
+// Searching reports whether the round still hunts with nothing in view: a
+// VISUAL shot its seeker has not yet taken anything for, nor a datalink.
+func (m *Model) Searching() bool { return m.searching }
+
+// cone is the cosine of the cone about its flight path in which the seeker
+// takes a jet: the Field circle while a Boresight round hunts, else its Gimbal.
+func (m *Model) cone() float64 {
+	if m.Boresight && m.searching {
+		return Field
+	}
+	return Gimbal
+}
+
+// Sees reports whether the seeker would take a jet in truth's state now, in
+// the caller's frame: active, its battery live and not on a cloud, the jet
+// inside Activation and its cone, and out of the clutter notch - the rule its
+// step acquires by. A caller with several jets hands a Boresight round (#307)
+// one it sees.
+func (m *Model) Sees(truth Target) bool {
+	if m.Phase != Active || m.held > 0 || m.Life <= 0 {
+		return false
+	}
+	sight := m.relative(m.Position, truth.Position)
+	reach := sight.Length()
+	if reach > Activation {
+		return false
+	}
+	air := m.Velocity.Subtract(m.Wind())
+	return sight.Dot(air) >= m.cone()*math.Max(reach, 1)*math.Max(air.Length(), 1) && !Notched(m.Position, truth.Position, truth.Velocity)
+}
+
 // Range is the distance to the current estimate.
 func (m *Model) Range() float64 { return m.relative(m.Position, m.Estimate).Length() }
 
@@ -434,7 +473,7 @@ func (m *Model) step(dt float64, support *Target, truth *Target) bool {
 		// Acquisition respects the clutter notch: a searching seeker cannot pick up a
 		// near-zero radial velocity return against the sea. An established Pitbull
 		// track holds through the notch, so beaming alone never breaks a lock.
-		if reach <= Activation && unit.Dot(forward) >= Gimbal && !Notched(m.Position, truth.Position, truth.Velocity) {
+		if reach <= Activation && unit.Dot(forward) >= m.cone() && !Notched(m.Position, truth.Position, truth.Velocity) {
 			// HUSKY: the seeker sees the target and becomes the estimate's
 			// source — datalink no longer matters. PITBULL at terminal range.
 			m.Estimate = truth.Position
@@ -599,6 +638,9 @@ func (m *Model) Advance(dt float64, support *Target, truth *Target) (bool, bool,
 	// target and the datalink estimate along their own velocity: at 700 m/s
 	// closure a 20 Hz frame leaves the truth 35 m stale.
 	var moving, feed *Target
+	if truth != nil && m.Boresight && m.searching && !m.Sees(*truth) {
+		truth = nil // a round hunting its boresight (#307) knows no jet it has not seen: neither its seeker nor its fuse acts on one outside the circle
+	}
 	if truth != nil {
 		copied := *truth
 		moving = &copied

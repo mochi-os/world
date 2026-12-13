@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"world/game"
+	"world/games/air/aircraft"
 	"world/games/air/flight"
 	"world/games/air/round"
 )
@@ -1817,6 +1818,102 @@ func TestTwsShot(t *testing.T) {
 	i.fly_radar(m, 1.0/60, 3)
 	if m.radar.Estimate.Z > 100 {
 		t.Errorf("a round fired from the slot's earlier craft took its present one's support: its estimate moved to z %.0f", m.radar.Estimate.Z)
+	}
+}
+
+// TestFox3Hunts (#307): a VISUAL AIM-120 fired with nothing in the shooter's
+// circle hunts the circle about its own flight path. A jet that comes into it
+// is taken, any side, as at the rail, and the round is his from then; a jet
+// sitting outside it is not, however long, nor one it cannot see in it, nor
+// the jet that fired it. Of the jets it sees it takes the one nearest its
+// boresight. A VISUAL round after a jet in the circle, or a datalinked one,
+// does not hunt.
+func TestFox3Hunts(t *testing.T) {
+	build := func(count int) (*instance, *craft) {
+		i := &instance{aircraft: map[int]*craft{}, environment: flight.Environment{Frame: scene, Chart: scene, Seed: 1}, missiles: true, started: true}
+		for slot := 0; slot < count; slot++ {
+			m := flight.New(aircraft.Get("fa18c"), i.environment, flight.World{Sea: 0})
+			m.State = flight.Level(m, flight.Vec3{Y: 8000}, flight.Vec3{X: 1}, 260, 2500)
+			i.aircraft[slot] = &craft{model: m, alive: true, lock: -1}
+		}
+		return i, i.aircraft[0]
+	}
+	// hold puts the jet the given degrees right of and below the round's
+	// flight path at the given range, flying at it, or beaming it.
+	hold := func(m *missile, c *craft, right, below, reach float64, beaming bool) {
+		air := m.radar.Velocity.Subtract(m.radar.Wind()).Normalize()
+		side := flight.Vec3{X: -air.Z, Z: air.X}.Normalize()
+		r, e := right*math.Pi/180, below*math.Pi/180
+		line := air.Scale(math.Cos(e) * math.Cos(r)).Add(side.Scale(math.Cos(e) * math.Sin(r))).Add(flight.Vec3{Y: -math.Sin(e)})
+		c.model.State.Position = m.radar.Position.Add(line.Scale(reach))
+		c.model.State.Velocity = line.Scale(-200)
+		if beaming {
+			c.model.State.Velocity = flight.Vec3{X: -line.Z, Z: line.X}.Normalize().Scale(250)
+		}
+	}
+	fly := func(i *instance, m *missile, seconds float64, place func()) {
+		for end := m.radar.Time + seconds; m.radar.Time < end; {
+			place()
+			i.fly_radar(m, 1.0/60, 3)
+		}
+	}
+	launch := func(i *instance, shooter *craft) *missile {
+		i.release3(0, shooter, -1, nil)
+		m := i.flying[len(i.flying)-1]
+		if !m.radar.Boresight {
+			t.Fatal("a VISUAL round after nothing does not hunt its boresight")
+		}
+		return m
+	}
+
+	i, shooter := build(2)
+	jet := i.aircraft[1]
+	m := launch(i, shooter)
+	fly(i, m, 5, func() { hold(m, jet, 20, 0, 12000, false) })
+	if m.target != -1 || !m.radar.Searching() {
+		t.Errorf("a hunting round took a jet 20° off its nose: target %d, searching %v", m.target, m.radar.Searching())
+	}
+	fly(i, m, 1.0/60, func() { hold(m, jet, 5, 0, 12000, false) })
+	if m.target != 1 || m.radar.Searching() {
+		t.Errorf("a hunting round did not take a jet come into its circle: target %d, searching %v", m.target, m.radar.Searching())
+	}
+
+	i, shooter = build(2)
+	i.mode, shooter.team, i.aircraft[1].team = "teams", "blue", "blue"
+	m = launch(i, shooter)
+	fly(i, m, 1.0/60, func() { hold(m, i.aircraft[1], 5, 0, 12000, false) })
+	if m.target != 1 {
+		t.Errorf("a hunting round passed a teammate in its circle: target %d; its seeker is team-blind, as the circle warns", m.target)
+	}
+
+	i, shooter = build(2)
+	m = launch(i, shooter)
+	i.aircraft[1].alive = false
+	fly(i, m, 1, func() { hold(m, i.aircraft[1], 0, 0, 12000, false); hold(m, shooter, 2, 0, 12000, false) })
+	if m.target != -1 || !m.radar.Searching() {
+		t.Errorf("a hunting round took a wreck or its own launcher in its circle: target %d, searching %v", m.target, m.radar.Searching())
+	}
+
+	i, shooter = build(3)
+	m = launch(i, shooter)
+	fly(i, m, 1.0/60, func() { hold(m, i.aircraft[1], 6, 0, 12000, false); hold(m, i.aircraft[2], 2, 0, 12000, false) })
+	if m.target != 2 {
+		t.Errorf("of two jets in its circle a hunting round took %d, want 2, the nearer its boresight", m.target)
+	}
+	i, shooter = build(3)
+	m = launch(i, shooter)
+	fly(i, m, 1.0/60, func() { hold(m, i.aircraft[1], 6, 0, 12000, false); hold(m, i.aircraft[2], 0, 5, 12000, true) })
+	if m.target != 1 {
+		t.Errorf("a hunting round took %d, want 1: the jet nearer its boresight beams it against the sea, where its seeker cannot see him", m.target)
+	}
+
+	i, shooter = build(2)
+	i.release3(0, shooter, 1, nil)
+	i.release3(0, shooter, -1, &round.Target{Position: flight.Vec3{X: 30000, Y: 8000}})
+	for _, m := range i.flying {
+		if m.radar.Boresight {
+			t.Errorf("a round launched after slot %d hunts its boresight: a VISUAL round after a jet in the circle, or a datalinked one, searches its whole cone", m.target)
+		}
 	}
 }
 

@@ -173,8 +173,10 @@ test-quick:
 # comparison under wasm IS the native-versus-wasm divergence bound. The
 # battle package rides along — the single-player client judges damage with
 # the same Go via wasm, so its tests passing there pin that parity claim.
+# The wasm package pins the bridge's word layout. The flight package alone
+# runs about eleven minutes under wasm, past Go's default ten.
 test-wasm:
-	GOOS=js GOARCH=wasm PATH="$(shell go env GOROOT)/lib/wasm:$$PATH" go test $(testflags) ./games/air/flight/ ./games/air/battle/
+	GOOS=js GOARCH=wasm PATH="$(shell go env GOROOT)/lib/wasm:$$PATH" go test -timeout 30m $(testflags) ./games/air/flight/ ./games/air/battle/ ./wasm/
 
 # Compile-check the simulation core and its boundary for the browser target.
 wasm:
