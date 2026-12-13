@@ -1768,3 +1768,170 @@ func TestStoreFox3Bot(t *testing.T) {
 		t.Fatalf("9m9 went with the burning 9m1")
 	}
 }
+
+// levelled sets a craft flying level at a height and a speed, heading east
+// over where it is.
+func levelled(i *instance, a *craft, height, speed float64) {
+	frame := i.environment.Theatre()
+	place := frame.Place(a.model.State.Position)
+	place.Altitude = height
+	position := frame.Position(place)
+	_, level := frame.Survey(position)
+	course(a, position, flight.Between(level, frame).Vector(flight.Vec3{X: speed}))
+	a.model.State.Omega = flight.Vec3{}
+}
+
+// bomber joins a jet carrying the strike loadout to a match with the rules
+// given, level at a height and a speed.
+func bomber(t *testing.T, rules map[string]any, height, speed float64) (*instance, *craft) {
+	t.Helper()
+	i := build(t, "furball", rules, 0)
+	if _, err := i.Join(game.Player{Name: "human", Slot: 0, Stores: strike()}); err != nil {
+		t.Fatal(err)
+	}
+	a := i.aircraft[0]
+	levelled(i, a, height, speed)
+	i.Events() // the join's
+	return i, a
+}
+
+// released steps the match once with a sample carrying a release.
+func released(i *instance, sequence uint32, request map[string]any) {
+	i.Step(uint64(sequence), map[int][]game.Input{0: {{Sequence: sequence, Data: map[string]any{"throttle": 0.8, "release": request}}}})
+}
+
+// kinds counts the events of a kind and drains them.
+func kinds(i *instance, kind string) []map[string]any {
+	var out []map[string]any
+	for _, event := range i.Events() {
+		if event["kind"] == kind {
+			out = append(out, event)
+		}
+	}
+	return out
+}
+
+// TestBombRelease (#36): in a match open to air-to-ground a release names its
+// stations on its sample, and each station whose pylon holds a bomb lets it go:
+// it falls from where it hung, with the fuze the program set, everyone is told
+// where and how fast it left, and it comes off the loadout and the jet, which
+// go on the roster once.
+func TestBombRelease(t *testing.T) {
+	i, a := bomber(t, map[string]any{"ground": true, "weapons": "open"}, 3000, 250)
+	before := *a.model
+	before.State = a.model.State
+	carried := a.loadout // as an event already queued carries it
+	released(i, 1, map[string]any{"stations": []any{2.0, 8.0}, "mechanical": "off", "electronic": "delay1"})
+	if carried["2"].Stores[0] != "blu111" || carried["8"].Stores[0] != "blu111" {
+		t.Errorf("the release changed the loadout an earlier event carries: %+v", carried)
+	}
+	events := i.Events()
+	if len(i.bombs) != 2 {
+		t.Fatalf("%d bombs falling, want 2", len(i.bombs))
+	}
+	var bombs, rosters int
+	for _, event := range events {
+		switch event["kind"] {
+		case "bomb":
+			bombs++
+			station := event["station"].(int)
+			b := i.bombs[bombs-1] // flown on through the tick it left in
+			point, store, _ := a.model.Airframe.Resolve("blu111" + strconv.Itoa(station))
+			want, _ := battle.Release(&before, point, store, 0, uint64(bombs), battle.Fuzing("off", "delay1"))
+			if b.Number != uint64(bombs) || b.Fuze != want.Fuze || b.Store != "blu111" || b.Released != want.Released || b.Age != battle.Step {
+				t.Errorf("station %d's bomb %+v, want %+v a step on", station, b, want)
+			}
+			p, v := event["position"].([]float64), event["velocity"].([]float64)
+			if (flight.Vec3{X: p[0], Y: p[1], Z: p[2]}) != want.Position || (flight.Vec3{X: v[0], Y: v[1], Z: v[2]}) != want.Velocity || event["clock"] != want.Released || event["store"] != "blu111" || event["number"] != b.Number {
+				t.Errorf("station %d's event %v, want it to leave from %v at %v", station, event, want.Position, want.Velocity)
+			}
+		case "roster":
+			rosters++
+		}
+	}
+	if bombs != 2 || rosters != 1 {
+		t.Errorf("%d bomb events and %d rosters, want 2 and 1", bombs, rosters)
+	}
+	for _, station := range []string{"2", "8"} {
+		if s := a.loadout[station]; s.Fixture != "pylon" || len(s.Stores) != 1 || s.Stores[0] != "" {
+			t.Errorf("station %s after its release: %+v", station, s)
+		}
+	}
+	for _, station := range []string{"3", "7"} {
+		if s := a.loadout[station]; len(s.Stores) != 1 || s.Stores[0] != "blu111" {
+			t.Errorf("station %s, not named, released: %+v", station, s)
+		}
+	}
+	for _, name := range []string{"blu1112", "blu1118"} {
+		if point, _, _ := a.model.Airframe.Resolve(name); a.model.Attached()&(1<<uint(point)) != 0 {
+			t.Errorf("%s still attached to the jet", name)
+		}
+	}
+	if point, _, _ := a.model.Airframe.Resolve("blu1113"); a.model.Attached()&(1<<uint(point)) == 0 {
+		t.Errorf("blu1113 left the jet unreleased")
+	}
+	released(i, 2, map[string]any{"stations": []any{2.0, 8.0}, "mechanical": "off", "electronic": "delay1"})
+	if len(i.bombs) != 2 || len(kinds(i, "roster")) != 0 {
+		t.Errorf("released empty stations: %d bombs falling", len(i.bombs))
+	}
+}
+
+// TestBombReleaseRefused (#36): a release takes each station holding a bomb
+// once, and nothing at all from a request of more stations than a jet has, a
+// joust before its merge, a dead jet, or a match not open to air-to-ground,
+// even from a jet carrying bombs.
+func TestBombReleaseRefused(t *testing.T) {
+	i, a := bomber(t, map[string]any{"ground": true, "weapons": "open"}, 3000, 250)
+	released(i, 1, map[string]any{"stations": []any{1.0, 9.0, 2.5, "3", 5.0, 7.0, 7.0}, "electronic": "instant"})
+	if len(i.bombs) != 1 || i.bombs[0].Position == (flight.Vec3{}) || a.loadout["7"].Stores[0] != "" || a.loadout["3"].Stores[0] != "blu111" {
+		t.Errorf("a garbled request released %d bombs, leaving %+v", len(i.bombs), a.loadout)
+	}
+	released(i, 2, map[string]any{"stations": []any{2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 2.0, 3.0, 8.0}})
+	if len(i.bombs) != 1 {
+		t.Errorf("a request of ten stations released %d bombs", len(i.bombs)-1)
+	}
+	i.mode, i.started, i.merged = "joust", true, false // under way, short of the merge
+	released(i, 3, map[string]any{"stations": []any{2.0}})
+	if len(i.bombs) != 1 {
+		t.Errorf("a joust released a bomb before its merge")
+	}
+	i.mode = "furball"
+	a.alive = false
+	released(i, 4, map[string]any{"stations": []any{2.0}})
+	if len(i.bombs) != 1 {
+		t.Errorf("a dead jet released a bomb")
+	}
+	closed, armed := bomber(t, map[string]any{"ground": true, "weapons": "open"}, 3000, 250)
+	closed.ground = false // the jet carries its bombs; the match is not open to them
+	released(closed, 1, map[string]any{"stations": []any{3.0}, "electronic": "instant"})
+	if len(closed.bombs) != 0 || armed.loadout["3"].Stores[0] != "blu111" {
+		t.Errorf("a match not open to air-to-ground released %d bombs", len(closed.bombs))
+	}
+}
+
+// TestBombBurst (#36): a released bomb falls on through the match's ticks and
+// its fuze bursts it where it meets the sea, which everyone is told; one that
+// meets it before it arms is a dud.
+func TestBombBurst(t *testing.T) {
+	for _, c := range []struct {
+		height float64
+		dud    bool
+	}{{3000, false}, {60, true}} {
+		i, _ := bomber(t, map[string]any{"ground": true, "weapons": "open"}, c.height, 250)
+		released(i, 1, map[string]any{"stations": []any{3.0}, "electronic": "instant"})
+		i.Events()
+		var bursts []map[string]any
+		for tick := uint64(2); tick < 60*40 && len(bursts) == 0; tick++ {
+			i.plunge(1.0 / 60)
+			bursts = kinds(i, "burst")
+		}
+		if len(bursts) != 1 || len(i.bombs) != 0 {
+			t.Fatalf("from %.0f m: %d bursts, %d bombs still falling", c.height, len(bursts), len(i.bombs))
+		}
+		burst := bursts[0]
+		p := burst["position"].([]float64)
+		if altitude := i.environment.Theatre().Altitude(flight.Vec3{X: p[0], Y: p[1], Z: p[2]}); math.Abs(altitude) > 0.05 || burst["dud"] != c.dud || burst["number"] != uint64(1) || burst["slot"] != 0 {
+			t.Errorf("from %.0f m: burst %v, %.2f m above the sea", c.height, burst, altitude)
+		}
+	}
+}

@@ -426,6 +426,7 @@ func progress(this js.Value, arguments []js.Value) any {
 	throttle, tick, drill := arsenal[0], uint64(arsenal[1]), int(arsenal[3])
 	if arsenal[2] != 0 { // mission reset: everything pristine
 		airborne = airborne[:0]
+		bomb_reset()
 		condition = battle.Condition{Damager: -1}
 		if model != nil {
 			model.State.Damage = flight.DamageState{} // the ownship's flight damage too: "pristine" excluded it, which only a full remount cleared

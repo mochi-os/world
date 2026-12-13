@@ -358,6 +358,20 @@ func (w *World) surface(p Vec3, t float64, place Rigid) (float64, int, Vec3, boo
 	return 0, 0, Vec3{}, false
 }
 
+// Meets reports whether a point of the caller's frame has met something solid
+// at time t, as a falling store meets it (battle.Bomb): a building, a mast or
+// the ship's island, the ground or the deck under it, or the sea itself, at
+// the altitude frame measures from. Sea is a jet's floor above it, where its
+// flight ends, not the water a store falls into. place carries the point to
+// the chart.
+func (w *World) Meets(p Vec3, t float64, frame Frame, place Rigid) bool {
+	if frame.Altitude(p) <= 0 || w.struck(p, t, place) {
+		return true
+	}
+	height, _, _, found := w.surface(p, t, place)
+	return found && p.Y <= height
+}
+
 // Footing is the velocity of the surface under a point at time t, as the gear
 // meets it: the deck's own on the carrier, still on land, and none at sea or
 // in the air. A jet spotted on the deck of a ship under way starts with it,

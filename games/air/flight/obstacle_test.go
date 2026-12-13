@@ -53,3 +53,33 @@ func TestObstacles(t *testing.T) {
 		t.Errorf("over the mast: probe %d met it", c)
 	}
 }
+
+// TestMeets: a falling store meets a building up to its roof, a mast up to its
+// top, the island's ground, the carrier's deck and the sea, and nothing in the
+// air above or beside them.
+func TestMeets(t *testing.T) {
+	w := built()
+	w.Sea = 3 // a jet's floor, as the map sets it: a store falls on through it to the water
+	place := Environment{Frame: scene, Chart: scene}.Placement()
+	cases := []struct {
+		name  string
+		point Vec3
+		met   bool
+	}{
+		{"inside the hangar", Vec3{X: 1000, Y: 20, Z: 1000}, true},
+		{"over the hangar's roof", Vec3{X: 1000, Y: 35, Z: 1000}, false},
+		{"on the mast's axis", Vec3{X: 2000, Y: 30, Z: 2000}, true},
+		{"over the mast", Vec3{X: 2000, Y: 45, Z: 2000}, false},
+		{"under the island's ground", Vec3{X: 0, Y: 3, Z: 7500}, true},
+		{"over the island's ground", Vec3{X: 0, Y: 4, Z: 7500}, false},
+		{"under the deck", Vec3{X: 0, Y: 18.5, Z: 0}, true},
+		{"over the deck", Vec3{X: 0, Y: 19.5, Z: 0}, false},
+		{"under the sea", Vec3{X: 0, Y: -2, Z: 3000}, true}, // the sea falls 0.7 m below the tangent plane 3 km out
+		{"over the sea", Vec3{X: 0, Y: 1, Z: 3000}, false},
+	}
+	for _, c := range cases {
+		if met := w.Meets(c.point, 0, scene, place); met != c.met {
+			t.Errorf("%s: met %v, want %v", c.name, met, c.met)
+		}
+	}
+}

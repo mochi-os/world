@@ -729,9 +729,11 @@ type instance struct {
 	ship     ship.Ship // the carrier's steering: it writes the chart's carrier's track (underway.go)
 	flying   []*missile
 	rounds   []battle.Round // gun rounds in flight: spawned by guns(), flown and resolved by fly() (#real-TOF)
+	bombs    []battle.Bomb  // bombs in their fall: released by release(), flown and burst by plunge() (#36)
 	wrecks   []*wreck
 	downed   uint8 // the last wreck's number (down): 1-255, wrapping back to 1
 	launched uint64
+	drops    uint64 // the bombs released in the match: each one's number (#36)
 	events   []map[string]any
 	finished bool
 	decided  *verdict // a joust's first kill, until it is known whether the fallen jet's rounds down the winner too
@@ -1540,6 +1542,11 @@ func (i *instance) Step(tick uint64, inputs map[int][]game.Input) {
 					a.release = 0
 				}
 			}
+			// A bomb release (#36) names its stations on its own sample, which the
+			// server takes once, by its sequence, so it needs no edge.
+			if drop, ok := dropping(sample.Data); ok && a.alive && i.ground && i.free() {
+				i.release(slot, a, drop)
+			}
 			if in.Eject && a.alive && !a.ejected {
 				a.ejected = true
 				i.eject(slot, a)
@@ -1680,6 +1687,7 @@ func (i *instance) Step(tick uint64, inputs map[int][]game.Input) {
 	i.merge()
 	i.guns(dt, tick)
 	i.fly(dt, tick)
+	i.plunge(dt)
 	i.pursue(dt, tick)
 	i.scatter(dt, tick)
 	i.drift(dt)
@@ -2105,6 +2113,24 @@ func (i *instance) guns(dt float64, tick uint64) {
 	if over := len(i.rounds) - ROUNDS_MAXIMUM; over > 0 {
 		i.rounds = i.rounds[over:]
 	}
+}
+
+// plunge flies the bombs in the air on a tick (#36), and tells everyone of each
+// one done, where it met something and whether its fuze functioned there. The
+// burst is the damage model's to hand on (#33).
+func (i *instance) plunge(dt float64) {
+	kept := i.bombs[:0]
+	for k := range i.bombs {
+		b := &i.bombs[k]
+		fate := battle.Fall(b, dt, i.environment, &i.chart.world)
+		if fate == battle.Falling {
+			kept = append(kept, *b)
+			continue
+		}
+		i.events = append(i.events, map[string]any{"kind": "burst", "slot": b.Shooter, "number": b.Number, "store": b.Store,
+			"position": []float64{b.Position.X, b.Position.Y, b.Position.Z}, "dud": fate == battle.Dud})
+	}
+	i.bombs = kept
 }
 
 // fly advances every gun round one tick and resolves arrivals: each round is

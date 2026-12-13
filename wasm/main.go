@@ -106,6 +106,9 @@ func main() {
 	for name, export := range ship_exports() {
 		exports[name] = export
 	}
+	for name, export := range bomb_exports() {
+		exports[name] = export
+	}
 	js.Global().Set("air_flight", js.ValueOf(exports))
 	select {} // the exports keep serving; the program never exits
 }
@@ -195,6 +198,9 @@ func reframe(this js.Value, arguments []js.Value) any {
 	for k := range wreckage {
 		wreckage[k].Carry(r)
 	}
+	for k := range falling {
+		falling[k].Carry(r)
+	}
 	if bandit != nil {
 		bandit.Reframe(frame)
 	}
@@ -222,6 +228,7 @@ func initialize(this js.Value, arguments []js.Value) any {
 	rings = [ring]slot{}
 	wake_reset(payload.Environment)
 	debris_reset()
+	bomb_reset()
 	vessel, steered = ship.Ship{}, false // a new mission's ship: planned, or taken from the server, afresh
 	return ""
 }
