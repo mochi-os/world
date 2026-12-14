@@ -67,6 +67,9 @@ func TestBombDrop(t *testing.T) {
 			if fate != battle.Burst || theatre.Altitude(flight.Vec3{X: out[2], Y: out[3], Z: out[4]}) > 0.05 {
 				t.Errorf("fate %d at %v", fate, out[2:5])
 			}
+			if len(clouds) != 1 || clouds[0].Point != (flight.Vec3{X: out[2], Y: out[3], Z: out[4]}) || clouds[0].Shooter != 0 || clouds[0].Number != 4 {
+				t.Errorf("the burst left clouds %+v", clouds) // for bomb_harm (#33)
+			}
 			if out := fall(t, battle.Step); out[0] != 0 || len(falling) != 0 {
 				t.Errorf("a burst bomb told again: %v", out[:9])
 			}
@@ -112,29 +115,35 @@ func TestBombCopy(t *testing.T) {
 func TestBombReframe(t *testing.T) {
 	armed(t)
 	bomb_drop(js.Undefined(), []js.Value{js.ValueOf("blu111"), js.ValueOf(2), js.ValueOf(1), js.ValueOf("nose"), js.ValueOf("off")})
-	before, was := falling[0], theatre
+	clouds = append(clouds, battle.Cloud{Point: falling[0].Position, Axis: flight.Vec3{X: 1}, Up: flight.Vec3{Y: 1}, Store: "blu111"})
+	before, burst, was := falling[0], clouds[0], theatre
 	defer func() { theatre = was }()
 	place := was.Place(before.Position)
 	reframe(js.Undefined(), []js.Value{js.ValueOf(place.Latitude + 0.5), js.ValueOf(place.Longitude - 0.5)})
-	want := before
+	want, spreading := before, burst
 	want.Carry(flight.Between(was, theatre))
+	spreading.Carry(flight.Between(was, theatre))
 	if len(falling) != 1 || falling[0] != want {
 		t.Errorf("carried as %+v, want %+v", falling, want)
+	}
+	if len(clouds) != 1 || clouds[0] != spreading {
+		t.Errorf("the burst carried as %+v, want %+v", clouds, spreading)
 	}
 }
 
 // TestBombReset (#36): a new mission, or a mission's reset, clears the bombs
-// still falling.
+// still falling and the bursts still spreading.
 func TestBombReset(t *testing.T) {
 	armed(t)
 	bomb_drop(js.Undefined(), []js.Value{js.ValueOf("blu111"), js.ValueOf(2), js.ValueOf(1), js.ValueOf("nose"), js.ValueOf("off")})
+	clouds = append(clouds, battle.Cloud{Store: "blu111"})
 	if len(falling) != 1 {
 		t.Fatal("nothing released")
 	}
 	battles() // the battle scratch progress reads
 	progress(js.Undefined(), []js.Value{words([]float64{0, 0, 1, 0}), js.Global().Get("Uint8Array").New(progress_words * 8)})
-	if len(falling) != 0 {
-		t.Errorf("a mission's reset left %d bombs falling", len(falling))
+	if len(falling) != 0 || len(clouds) != 0 {
+		t.Errorf("a mission's reset left %d bombs falling and %d bursts", len(falling), len(clouds))
 	}
 }
 
@@ -159,5 +168,116 @@ func TestBombPredict(t *testing.T) {
 	}
 	if done, out := predict(3); done != false || out != [7]float64{} {
 		t.Errorf("station 3, carrying nothing, predicted %v (%v)", out, done)
+	}
+}
+
+// harm runs bomb_harm for a step of dt, the bandit present at a pose or absent
+// (nil), and reads its output.
+func harm(t *testing.T, dt float64, invulnerable bool, bandit *flight.State) []float64 {
+	t.Helper()
+	in := make([]float64, 13)
+	in[0] = dt
+	if invulnerable {
+		in[1] = 1
+	}
+	if bandit != nil {
+		in[2] = 1
+		p, q, v := bandit.Position, bandit.Attitude, bandit.Velocity
+		copy(in[3:], []float64{p.X, p.Y, p.Z, q.W, q.X, q.Y, q.Z, v.X, v.Y, v.Z})
+	}
+	out := js.Global().Get("Uint8Array").New(harmed * 8)
+	bomb_harm(js.Undefined(), []js.Value{words(in), out})
+	return floats(out, harmed)
+}
+
+// posed rigs hulk 0 as a Hornet and poses it level at a point, still.
+func posed(t *testing.T, at flight.Vec3) *flight.State {
+	t.Helper()
+	if rig(js.Undefined(), []js.Value{js.ValueOf(0), js.ValueOf("fa18c")}) != true {
+		t.Fatal("the hulk would not rig")
+	}
+	return &flight.State{Position: at, Attitude: model.State.Attitude}
+}
+
+// TestBombHarm (#33): single player judges its bursts against the pilot's jet
+// and the bandit as the server judges a match's: the blast kills the jet inside
+// it, credited to the bomb's shooter, and spares one far off or under the
+// invulnerability cheat; the cloud spreads until it is spent.
+func TestBombHarm(t *testing.T) {
+	up := theatre.Up(flight.Vec3{})
+	for _, c := range []struct {
+		name         string
+		near         bool // the burst under the ownship rather than the bandit
+		invulnerable bool
+		want         [2]float64 // the ownship's and the bandit's kill words
+	}{
+		{"under the ownship", true, false, [2]float64{1, 0}},
+		{"under the ownship, invulnerable", true, true, [2]float64{0, 0}},
+		{"under the bandit", false, false, [2]float64{0, 1}},
+	} {
+		armed(t)
+		up = theatre.Up(model.State.Position)
+		target := posed(t, model.State.Position.Add(up.Scale(-2000)))
+		condition, fleet[0].condition = battle.Condition{Damager: -1}, battle.Condition{Damager: -1}
+		point := target.Position
+		if c.near {
+			point = model.State.Position
+		}
+		clouds = append(clouds, battle.Cloud{Point: point.Add(up.Scale(-10)), Axis: up.Scale(-1), Up: up, Density: 1, Store: "blu111"})
+		out := harm(t, 1.0/60, c.invulnerable, target)
+		if out[0] != c.want[0] || out[4] != c.want[1] {
+			t.Errorf("%s: killed the ownship %v, the bandit %v", c.name, out[0], out[4])
+		}
+		if c.want[0] == 1 && (out[3] != 0 || condition.Damager != 0) || c.want[1] == 1 && (out[7] != 0 || fleet[0].condition.Damager != 0 || out[8] < 1) {
+			t.Errorf("%s: harmed by %v and %v, damagers %d and %d, %v impacts", c.name, out[3], out[7], condition.Damager, fleet[0].condition.Damager, out[8])
+		}
+		if c.want[0] == 0 && (out[3] != -1 || condition.Damager != -1) || c.want[1] == 0 && (out[7] != -1 || fleet[0].condition.Damager != -1) {
+			t.Errorf("%s: a jet left alone reads harmed by %v and %v", c.name, out[3], out[7])
+		}
+		if out[clouded] != 1 {
+			t.Errorf("%s: %v bursts spreading after one step", c.name, out[clouded])
+		}
+		for step := 0; step < 60*12 && out[clouded] > 0; step++ {
+			out = harm(t, 1.0/60, c.invulnerable, target)
+		}
+		if out[clouded] != 0 || len(clouds) != 0 {
+			t.Errorf("%s: the burst never spent itself", c.name)
+		}
+	}
+}
+
+// TestBombHarmSmash: a falling bomb that flies into the bandit smashes it and
+// meets it in the air, while a match's copy, whose fuze is safe, passes through
+// for the server to judge. A bomb strikes the pilot's own jet only once it is
+// battle.Away from it.
+func TestBombHarmSmash(t *testing.T) {
+	for _, copied := range []bool{false, true} {
+		armed(t)
+		point, store, _ := model.Airframe.Resolve("blu1112")
+		b, _ := battle.Release(model, point, store, 0, 1, battle.Fuzing("nose", "instant"))
+		b.Age = battle.Arming + 1
+		if copied {
+			b.Fuze = battle.Fuze{}
+		}
+		falling = append(falling, b)
+		target := posed(t, b.Position.Add(b.Velocity.Scale(-0.5/60))) // half a step back along the path the bomb has just flown
+		model.State.Position = model.State.Position.Add(theatre.Up(model.State.Position).Scale(1000))
+		out := harm(t, 1.0/60, false, target)
+		if struck := out[5] == 1 && out[7] == 0 && out[8] == 1 && falling[0].Met && falling[0].Aloft; struck == copied {
+			t.Errorf("copied %v: the bomb flying into the bandit struck %v, harm %v, met %v", copied, struck, out[4:9], falling[0].Met)
+		}
+	}
+	for _, away := range []bool{false, true} {
+		armed(t)
+		point, store, _ := model.Airframe.Resolve("blu1112")
+		b, _ := battle.Release(model, point, store, 0, 1, battle.Fuzing("nose", "instant"))
+		if away {
+			b.Age = battle.Away
+		}
+		falling = append(falling, b)
+		model.State.Position, model.State.Velocity = b.Position.Subtract(b.Velocity.Scale(0.5/60)), flight.Vec3{} // the jet held still across the step the bomb has just flown, which ran through its fuselage
+		if out := harm(t, 1.0/60, false, nil); (out[1] > 0) != away {
+			t.Errorf("away %v: the pilot's own bomb struck his jet %v times", away, out[1])
+		}
 	}
 }

@@ -201,6 +201,9 @@ func reframe(this js.Value, arguments []js.Value) any {
 	for k := range falling {
 		falling[k].Carry(r)
 	}
+	for k := range clouds {
+		clouds[k].Carry(r)
+	}
 	if bandit != nil {
 		bandit.Reframe(frame)
 	}

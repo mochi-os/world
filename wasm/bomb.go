@@ -24,7 +24,8 @@ import (
 
 var (
 	falling []battle.Bomb
-	copied  [9]float64 // bomb_copy's words
+	clouds  []battle.Cloud // single player's bursts spreading out (bomb_harm)
+	copied  [9]float64     // bomb_copy's words
 )
 
 // bombs_told is how many bombs one bomb_fall reports, and bomb_record the words
@@ -41,11 +42,13 @@ func bomb_exports() map[string]any {
 		"bomb_copy":    guard(bomb_copy),
 		"bomb_fall":    guard(bomb_fall),
 		"bomb_predict": guard(bomb_predict),
+		"bomb_harm":    guard(bomb_harm),
 	}
 }
 
 func bomb_reset() {
 	falling = falling[:0]
+	clouds = clouds[:0]
 }
 
 // bomb_drop releases the ownship's bomb from a station (store, station,
@@ -119,7 +122,8 @@ func flag(b bool) float64 {
 
 // bomb_fall flies every bomb on by dt seconds and writes how each stands:
 // [count, then bomb_record words a bomb]. A bomb done (burst, or a dud) is
-// told once and gone. The output is written whatever happens, so a stale
+// told once and gone; one that burst leaves its cloud for bomb_harm (a copy's
+// safe fuze never bursts it). The output is written whatever happens, so a stale
 // buffer is never read as this frame's.
 func bomb_fall(this js.Value, arguments []js.Value) any {
 	var out [1 + bombs_told*bomb_record]float64
@@ -138,9 +142,118 @@ func bomb_fall(this js.Value, arguments []js.Value) any {
 			if fate == battle.Falling {
 				kept = append(kept, *b)
 			}
+			if fate == battle.Burst {
+				clouds = append(clouds, battle.Explode(b, model.Environment))
+			}
 		}
 		falling = kept
 	}
 	send(out[:], arguments[1])
 	return int(out[0])
+}
+
+// harmed is bomb_harm's output length: two blocks of four words, the impact
+// count and its points, and the bursts still spreading at clouded. It is
+// written in full on every path, so a stale buffer is never read as this
+// frame's.
+const (
+	clouded = 9 + 3*battle.ImpactPoints
+	harmed  = clouded + 1
+)
+
+// bomb_harm judges single player's bombs against the pilot's jet and the
+// bandit as the world server judges a match's: every falling bomb's next step
+// (battle.Smash), the jet that let it go only once the bomb is battle.Away
+// from it, and every burst's cloud (battle.Reach), which then ages. Input: [0
+// dt, 1 invulnerable (bombs and bursts pass the ownship by), 2 bandit present,
+// 3-5 its position, 6-9 its attitude, 10-12 its velocity]. Output: [0 the
+// ownship killed, 1 strikes on it, 2 its event mask, 3 the identity that last
+// harmed it this step (0 the pilot, 1 the bandit, -1 none), 4-7 the same for
+// the bandit, 8 the impact count, then x|y|z per impact in the bandit's body
+// frame, then at clouded the bursts still spreading]. The ownship's damage
+// flows through the model and progress() as the gun's does. A match's client
+// never calls it: its copies' fuzes are safe, and the server judges.
+func bomb_harm(this js.Value, arguments []js.Value) any {
+	receive(arguments[0], arsenal[:13])
+	out := make([]float64, harmed)
+	out[3], out[7] = -1, -1
+	dt := arsenal[0]
+	if model == nil || dt <= 0 {
+		out[clouded] = float64(len(clouds))
+		send(out, arguments[1])
+		return 0
+	}
+	invulnerable := arsenal[1] > 0.5
+	present := arsenal[2] > 0.5 && fleet[0].used
+	position := flight.Vec3{X: arsenal[3], Y: arsenal[4], Z: arsenal[5]}
+	attitude := flight.Quat{W: arsenal[6], X: arsenal[7], Y: arsenal[8], Z: arsenal[9]}
+	velocity := flight.Vec3{X: arsenal[10], Y: arsenal[11], Z: arsenal[12]}
+	seed := model.Environment.Seed
+	var impacts []flight.Vec3
+	// judged writes one jet's harm into its block (0 the ownship, 4 the
+	// bandit) and credits it to the shooter.
+	judged := func(block int, c *battle.Condition, shooter int, kill bool, raised []battle.Event) bool {
+		if !kill && len(raised) == 0 {
+			return false
+		}
+		if kill {
+			out[block] = 1
+		}
+		for _, e := range raised {
+			if e.Kind == "hit" {
+				out[block+1] += float64(e.Count)
+			}
+		}
+		out[block+2] = float64(int(out[block+2]) | int(events(raised)))
+		out[block+3] = float64(shooter)
+		c.Damager, c.Damaged = shooter, 0
+		return true
+	}
+	key := func(shooter, target int) uint64 { return uint64(shooter)<<16 | uint64(target+1) }
+	for k := range falling {
+		b := &falling[k]
+		if b.Met || !b.Fuze.Live {
+			continue // a match's copy: the server judges it
+		}
+		if !invulnerable && !(b.Shooter == 0 && b.Age < battle.Away) {
+			if hit, raised, _ := battle.Smash(b, model.State.Position, model.State.Attitude, model.State.Velocity, own(), dt, seed, key(b.Shooter, 0)); hit {
+				judged(0, &condition, b.Shooter, false, raised)
+				continue
+			}
+		}
+		if present && !(b.Shooter == 1 && b.Age < battle.Away) {
+			if hit, raised, impact := battle.Smash(b, position, attitude, velocity, &fleet[0].body, dt, seed, key(b.Shooter, 1)); hit {
+				judged(4, &fleet[0].condition, b.Shooter, false, raised)
+				impacts = append(impacts, impact)
+			}
+		}
+	}
+	kept := clouds[:0]
+	for k := range clouds {
+		c := &clouds[k]
+		if !invulnerable {
+			kill, raised, _ := battle.Reach(c, model.State.Position, model.State.Attitude, model.State.Velocity, own(), dt, seed, key(c.Shooter, 0))
+			judged(0, &condition, c.Shooter, kill, raised)
+		}
+		if present {
+			kill, raised, hits := battle.Reach(c, position, attitude, velocity, &fleet[0].body, dt, seed, key(c.Shooter, 1))
+			if judged(4, &fleet[0].condition, c.Shooter, kill, raised) {
+				impacts = append(impacts, hits...)
+			}
+		}
+		if battle.Spread(c, dt) {
+			kept = append(kept, *c)
+		}
+	}
+	clouds = kept
+	if len(impacts) > battle.ImpactPoints {
+		impacts = impacts[:battle.ImpactPoints]
+	}
+	out[8] = float64(len(impacts))
+	for n, p := range impacts {
+		out[9+3*n], out[10+3*n], out[11+3*n] = p.X, p.Y, p.Z
+	}
+	out[clouded] = float64(len(clouds))
+	send(out, arguments[1])
+	return int(out[0] + out[4])
 }

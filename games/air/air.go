@@ -730,6 +730,7 @@ type instance struct {
 	flying   []*missile
 	rounds   []battle.Round // gun rounds in flight: spawned by guns(), flown and resolved by fly() (#real-TOF)
 	bombs    []battle.Bomb  // bombs in their fall: released by release(), flown and burst by plunge() (#36)
+	clouds   []battle.Cloud // bombs' bursts spreading out: left by plunge(), resolved against every jet by spread() (#33)
 	wrecks   []*wreck
 	downed   uint8 // the last wreck's number (down): 1-255, wrapping back to 1
 	launched uint64
@@ -1688,6 +1689,7 @@ func (i *instance) Step(tick uint64, inputs map[int][]game.Input) {
 	i.guns(dt, tick)
 	i.fly(dt, tick)
 	i.plunge(dt)
+	i.spread(dt)
 	i.pursue(dt, tick)
 	i.scatter(dt, tick)
 	i.drift(dt)
@@ -2115,22 +2117,107 @@ func (i *instance) guns(dt float64, tick uint64) {
 	}
 }
 
-// plunge flies the bombs in the air on a tick (#36), and tells everyone of each
-// one done, where it met something and whether its fuze functioned there. The
-// burst is the damage model's to hand on (#33).
+// plunge flies the bombs in the air on a tick (#36), each still falling then
+// tested against the jets over its step (smash), and tells everyone of each one done, where it
+// met something and whether its fuze functioned there. A burst leaves its
+// cloud to spread (#33).
 func (i *instance) plunge(dt float64) {
 	kept := i.bombs[:0]
 	for k := range i.bombs {
 		b := &i.bombs[k]
 		fate := battle.Fall(b, dt, i.environment, &i.chart.world)
 		if fate == battle.Falling {
+			i.smash(b, dt)
 			kept = append(kept, *b)
 			continue
+		}
+		if fate == battle.Burst {
+			i.clouds = append(i.clouds, battle.Explode(b, i.environment))
 		}
 		i.events = append(i.events, map[string]any{"kind": "burst", "slot": b.Shooter, "number": b.Number, "store": b.Store,
 			"position": []float64{b.Position.X, b.Position.Y, b.Position.Z}, "dud": fate == battle.Dud})
 	}
 	i.bombs = kept
+}
+
+// smash tests the step a falling bomb has just flown against every living jet
+// where it now is (battle.Smash), the one that let it go only once the bomb is
+// battle.Away from it: the first it strikes takes the blow, the shooter's to
+// credit as any hit is (harm).
+func (i *instance) smash(b *battle.Bomb, dt float64) {
+	if b.Met {
+		return
+	}
+	for _, slot := range i.slots() {
+		a := i.aircraft[slot]
+		if a == nil || !a.alive || a.model == nil || slot == b.Shooter && b.Age < battle.Away {
+			continue
+		}
+		if i.cheat.invulnerable && !a.bot {
+			continue // a bomb passes through a human under the cheat, as rounds do
+		}
+		state := &a.model.State
+		a.body.Belt = float64(a.ammunition) / rounds // what is left in the drum, for the cook-off check
+		hit, events, _ := battle.Smash(b, state.Position, state.Attitude, state.Velocity, &a.body, dt, i.environment.Seed, uint64(b.Shooter)<<16|uint64(slot+1))
+		if hit {
+			i.harm(slot, b.Shooter, false, events)
+			return
+		}
+	}
+}
+
+// spread resolves every bomb's burst against every living jet over the tick
+// (battle.Reach) - the jet that let it go and its teammates included, in the
+// air, taxiing or parked - and ages it; a spent one goes. Each jet it harms is
+// the shooter's to credit (harm).
+func (i *instance) spread(dt float64) {
+	if len(i.clouds) == 0 {
+		return
+	}
+	order := i.slots()
+	kept := i.clouds[:0]
+	for k := range i.clouds {
+		c := &i.clouds[k]
+		for _, slot := range order {
+			a := i.aircraft[slot]
+			if a == nil || !a.alive || a.model == nil {
+				continue
+			}
+			if i.cheat.invulnerable && !a.bot {
+				continue // the burst cannot hurt a human under the cheat
+			}
+			state := &a.model.State
+			a.body.Belt = float64(a.ammunition) / rounds
+			kill, events, hits := battle.Reach(c, state.Position, state.Attitude, state.Velocity, &a.body, dt, i.environment.Seed, uint64(c.Shooter)<<16|uint64(slot+1))
+			if kill || len(events) > 0 || len(hits) > 0 {
+				i.harm(slot, c.Shooter, kill, events)
+			}
+		}
+		if battle.Spread(c, dt) {
+			kept = append(kept, *c)
+		}
+	}
+	i.clouds = kept
+}
+
+// harm hands a bomb's blow or burst on a jet to the scoring: the shooter's
+// wound, its hits told as a gun's are, the rest raised, and the blast's kill.
+// A jet harmed by its own bomb dies by its own weapon, and a teammate's kill
+// costs the shooter, as die scores them.
+func (i *instance) harm(slot int, shooter int, kill bool, events []battle.Event) {
+	i.aircraft[slot].wounded(shooter)
+	for _, event := range events {
+		switch event.Kind {
+		case "hit":
+			i.events = append(i.events, map[string]any{"kind": "hit", "slot": slot, "by": shooter, "count": event.Count})
+		case "explode": // the blast's certain kill, below
+		default:
+			i.raise(slot, event)
+		}
+	}
+	if kill {
+		i.kill(slot, shooter)
+	}
 }
 
 // fly advances every gun round one tick and resolves arrivals: each round is

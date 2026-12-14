@@ -14,12 +14,13 @@ import (
 
 // Ballistics is a bomb's free flight: its clean drag coefficient against Mach
 // number, reckoned on its body's cross-section, what its carriage adds to it,
-// its charge, and how far its burst throws fragments that can hurt a jet.
+// its charge, and the case its burst breaks into fragments (burst.go).
 type Ballistics struct {
-	Drag      [][2]float64 // (Mach, drag coefficient), Mach rising; held flat beyond either end
-	Lugs      float64      // the drag its suspension lugs multiply the clean bomb's by
-	Charge    float64      // kg of explosive, for the burst
-	Fragments float64      // m from the burst its fragments carry dangerously
+	Drag   [][2]float64 // (Mach, drag coefficient), Mach rising; held flat beyond either end
+	Lugs   float64      // the drag its suspension lugs multiply the clean bomb's by
+	Charge float64      // kg of explosive, for the burst
+	Case   float64      // kg of steel case the burst throws as fragments
+	Mott   float64      // kg, Mott's mass for the case's fragments: half their mean mass
 }
 
 // mk82 is the Mk 82 low-drag bomb's zero-incidence drag coefficient on its
@@ -39,10 +40,12 @@ var Bombs = map[string]Ballistics{
 	// clean bomb's drag in DSTO's aeroballistic range trials of half-scale
 	// models, Mach 0.5 to 0.8 (DTIC ADA329918).
 	//
-	// No safe-escape figure for the Mk 82's case is public: simulator testers
-	// put its minimum level release near 700 to 850 ft. 300 m, about 1,000 ft,
-	// is the reach the aiming keeps a jet beyond (Escape).
-	"blu111": {Drag: mk82, Lugs: 1.25, Charge: 89, Fragments: 300},
+	// Its case is the catalogue's 241 kg less the charge, the tail and the fuze;
+	// Mott's mass for a heavy-walled case like it is an estimate, 8 g, which
+	// breaks it into some 8,000 fragments. The danger range they make (Danger),
+	// about 250 m at sea level, sits where simulator testers put the Mk 82's
+	// minimum level release, near 700 to 850 ft.
+	"blu111": {Drag: mk82, Lugs: 1.25, Charge: 89, Case: 135, Mott: 0.008},
 }
 
 // coefficient is the bomb's drag coefficient at a Mach number, its lugs'
@@ -152,6 +155,7 @@ type Bomb struct {
 	Up       flight.Vec3
 	Fuze     Fuze
 	Met      bool
+	Aloft    bool        // what it met was a jet in the air (Smash), not the ground or the sea
 	Struck   float64     // its age when it met something
 	Impact   flight.Vec3 // where it met it
 }
@@ -225,13 +229,16 @@ func (l Level) Meets(p flight.Vec3, t float64, frame flight.Frame, place flight.
 // Fall flies the bomb on by dt, in whole steps, through the environment's air
 // over the ground, and says how it stands. A bomb that meets something rests
 // where it met it, and its fuze functions there after its delay if it was
-// armed when it met it.
+// armed when it met it: a jet it struck (Smash) as the ground.
 func Fall(b *Bomb, dt float64, environment flight.Environment, world Ground) Fate {
 	b.Owed += dt
 	frame, place := environment.Theatre(), environment.Placement()
 	for b.Owed >= Step {
 		b.Owed -= Step
 		if b.Met {
+			if !b.Armed() {
+				return Dud // it struck a jet unarmed: Smash met it outside the fall
+			}
 			b.Age += Step
 			if b.Age >= b.Struck+b.Fuze.Delay {
 				return Burst
@@ -326,8 +333,8 @@ const (
 const escaped = 0.05
 
 // Escape is how far the jet clears a bomb's fragments as it bursts, m: its
-// distance then from where the bomb met the world, less the fragments' reach,
-// negative within it, the jet flying the recovery from the release. low reports
+// distance then from where the bomb met the world, less the fragments' danger
+// range in the air there (Danger), negative within it, the jet flying the recovery from the release. low reports
 // that the recovery meets the world before it bottoms out or the bomb bursts,
 // whichever is later. b is the fall the release flies (Predict) onto the same
 // ground; a bomb that meets nothing clears everything.
@@ -350,6 +357,7 @@ func Escape(m *flight.Model, b Bomb, world Ground) (clear float64, low bool) {
 	along = along.Normalize()
 	path := math.Asin(math.Max(-1, math.Min(1, s.Velocity.Dot(up)/speed)))
 	position, burst := s.Position, b.Struck+b.Fuze.Delay
+	danger := Danger(b.Store, flight.Atmosphere(frame.Altitude(b.Impact), m.Environment).Density)
 	clear = math.Inf(1)
 	for t := 0.0; (t < burst || path < 0) && t < Fallen && !low; t += escaped {
 		dt := escaped
@@ -362,11 +370,11 @@ func Escape(m *flight.Model, b Bomb, world Ground) (clear float64, low bool) {
 		position = position.Add(along.Scale(math.Cos(path) * speed * dt)).Add(up.Scale(math.Sin(path) * speed * dt))
 		low = world.Meets(position, s.Time+t+dt, frame, place)
 		if t+dt >= burst && math.IsInf(clear, 1) {
-			clear = position.Subtract(b.Impact).Length() - Bombs[b.Store].Fragments
+			clear = position.Subtract(b.Impact).Length() - danger
 		}
 	}
 	if math.IsInf(clear, 1) { // the recovery met the world first: its fragments catch it there
-		clear = position.Subtract(b.Impact).Length() - Bombs[b.Store].Fragments
+		clear = position.Subtract(b.Impact).Length() - danger
 	}
 	return clear, low
 }

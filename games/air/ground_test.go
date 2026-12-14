@@ -10,6 +10,7 @@ import (
 	"math"
 	"testing"
 
+	"world/game"
 	"world/games/air/battle"
 	"world/games/air/flight"
 )
@@ -351,4 +352,224 @@ func TestBurstStrikesItsShooter(t *testing.T) {
 		}
 	}
 	t.Error("no kill event for the shooter")
+}
+
+// below is a point on the sea under slot 0's jet, its local up, and a level east
+// there.
+func below(i *instance) (flight.Vec3, flight.Vec3, flight.Vec3) {
+	frame := i.environment.Theatre()
+	place := frame.Place(i.aircraft[0].model.State.Position)
+	place.Altitude = 0
+	point := frame.Position(place)
+	_, level := frame.Survey(point)
+	return point, frame.Up(point), flight.Between(level, frame).Vector(flight.Vec3{X: 1})
+}
+
+// plant holds a craft still at a point.
+func plant(a *craft, at flight.Vec3) {
+	a.model.State.Position, a.model.State.Velocity, a.model.State.Omega = at, flight.Vec3{}, flight.Vec3{}
+}
+
+// exhaust spreads the match's bursts until they are spent.
+func exhaust(t *testing.T, i *instance) {
+	t.Helper()
+	for tick := 0; tick < 60*12 && len(i.clouds) > 0; tick++ {
+		i.spread(1.0 / 60)
+	}
+	if len(i.clouds) > 0 {
+		t.Fatal("a burst never spent itself")
+	}
+}
+
+// killed is the kill event of a slot, or nil.
+func killed(i *instance, slot int) map[string]any {
+	for _, event := range i.events {
+		if event["kind"] == "kill" && event["slot"] == slot {
+			return event
+		}
+	}
+	return nil
+}
+
+// TestBombBurstReachesJets (#33): a bomb's burst on the sea kills a jet inside
+// its blast and wounds one in its side spray, each credited to the jet that let
+// it go, and leaves alone one far beyond its fragments and the jet itself, high
+// above.
+func TestBombBurstReachesJets(t *testing.T) {
+	i := build(t, "furball", map[string]any{"ground": true}, 4)
+	point, up, east := below(i)
+	nose := east.Scale(0.5).Subtract(up.Scale(math.Sqrt(0.75))) // a 60 degree dive eastward
+	plant(i.aircraft[0], point.Add(up.Scale(3000)))
+	plant(i.aircraft[1], point.Add(up.Scale(13)))
+	plant(i.aircraft[2], point.Add(east.Scale(35)).Add(up.Scale(12)))
+	plant(i.aircraft[3], point.Add(east.Scale(2000)).Add(up.Scale(30)))
+	i.clouds = append(i.clouds, battle.Cloud{Point: point, Axis: nose, Up: up, Surface: true, Density: 1.225, Store: "blu111", Shooter: 0, Number: 1})
+	exhaust(t, i)
+	if kill := killed(i, 1); i.aircraft[1].alive || kill == nil || kill["by"] != 0 {
+		t.Errorf("a jet 13 m over the burst: alive %v, kill %v", i.aircraft[1].alive, kill)
+	}
+	if wing := i.aircraft[2]; !harmed(wing) || credit(wing) != 0 || !struck(i, 2) {
+		t.Errorf("a jet 37 m off in the side spray: harmed %v, credited to %d, struck %v", harmed(wing), credit(wing), struck(i, 2))
+	}
+	if far := i.aircraft[3]; harmed(far) || credit(far) != -1 {
+		t.Errorf("a jet 2 km away: harmed %v, credited to %d", harmed(far), credit(far))
+	}
+	if harmed(i.aircraft[0]) {
+		t.Error("the bomber 3 km above its burst was harmed")
+	}
+}
+
+// TestBombBurstStrikesItsBomber: a jet over its own bomb's burst takes it on
+// the match's next tick and dies by its own weapon, unless it is a human under
+// the invulnerability cheat.
+func TestBombBurstStrikesItsBomber(t *testing.T) {
+	for _, invulnerable := range []bool{false, true} {
+		i, a := bomber(t, map[string]any{"ground": true, "weapons": "open"}, 10, 150)
+		i.cheat.invulnerable = invulnerable
+		point, up, _ := below(i)
+		i.clouds = append(i.clouds, battle.Cloud{Point: point, Axis: up.Scale(-1), Up: up, Surface: true, Density: 1.225, Store: "blu111", Shooter: 0, Number: 1})
+		i.Step(2, map[int][]game.Input{0: {{Sequence: 2, Data: map[string]any{"throttle": 0.8}}}})
+		if a.alive != invulnerable {
+			t.Errorf("invulnerable %v: alive %v after the tick its blast went out", invulnerable, a.alive)
+		}
+		exhaust(t, i)
+		if invulnerable {
+			if harmed(a) {
+				t.Error("the burst harmed a human under the invulnerability cheat")
+			}
+			continue
+		}
+		if kill := killed(i, 0); a.alive || kill == nil || kill["cause"] != "self" || kill["by"] != -1 {
+			t.Errorf("a jet 10 m over its own bomb's burst: alive %v, kill %v", a.alive, kill)
+		}
+	}
+}
+
+// TestBombSmashesJets: a bomb that falls onto a jet smashes it, credited to the
+// bomber, and an armed one bursts on it there in the air, its blast finishing
+// it; one not yet armed falls dead, and a human under the invulnerability
+// cheat lets it through. A bomb never strikes the jet that let it go before it
+// is battle.Away from it.
+func TestBombSmashesJets(t *testing.T) {
+	for _, c := range []struct{ armed, invulnerable bool }{{false, false}, {true, false}, {true, true}} {
+		armed := c.armed
+		i, a := bomber(t, map[string]any{"ground": true, "weapons": "open"}, 3000, 250)
+		if _, err := i.Join(game.Player{Name: "target", Slot: 1}); err != nil {
+			t.Fatal(err)
+		}
+		i.cheat.invulnerable = c.invulnerable
+		released(i, 1, map[string]any{"stations": []any{3.0}, "electronic": "instant"})
+		i.Events()
+		if len(i.bombs) != 1 {
+			t.Fatalf("%d bombs released", len(i.bombs))
+		}
+		b := &i.bombs[0]
+		if armed {
+			b.Age = battle.Arming + 1
+		}
+		_, up, _ := below(i)
+		plant(a, a.model.State.Position.Add(up.Scale(1000)))
+		target := i.aircraft[1]
+		plant(target, b.Position.Add(b.Velocity.Scale(0.5/60))) // half a tick along its fall
+		i.plunge(1.0 / 60)
+		if c.invulnerable {
+			if harmed(target) || b.Met {
+				t.Error("a bomb struck a human under the invulnerability cheat")
+			}
+			continue
+		}
+		if !harmed(target) || credit(target) != 0 || !struck(i, 1) || !b.Met || !b.Aloft {
+			t.Fatalf("armed %v: a bomb falling onto a jet: harmed %v, credited %d, struck %v, met %v aloft %v", armed, harmed(target), credit(target), struck(i, 1), b.Met, b.Aloft)
+		}
+		i.Events()
+		i.plunge(1.0 / 60)
+		bursts := kinds(i, "burst")
+		if len(bursts) != 1 || bursts[0]["dud"] == armed || len(i.clouds) != map[bool]int{false: 0, true: 1}[armed] {
+			t.Fatalf("armed %v: bursts %v, clouds %d", armed, bursts, len(i.clouds))
+		}
+		if armed {
+			if i.clouds[0].Surface {
+				t.Error("a bomb that burst on a jet in the air left a surface burst")
+			}
+			exhaust(t, i)
+			if kill := killed(i, 1); target.alive || kill == nil || kill["by"] != 0 {
+				t.Errorf("the jet the bomb burst on: alive %v, kill %v", target.alive, kill)
+			}
+		}
+	}
+
+	// The bomber held still across its bomb's next step, which runs through
+	// its fuselage: that counts only once the bomb is battle.Away from it.
+	for _, away := range []bool{false, true} {
+		i, a := bomber(t, map[string]any{"ground": true, "weapons": "open"}, 3000, 250)
+		released(i, 1, map[string]any{"stations": []any{3.0}, "electronic": "instant"})
+		i.Events()
+		b := &i.bombs[0]
+		if away {
+			b.Age = battle.Away
+		}
+		plant(a, b.Position.Add(b.Velocity.Scale(0.5/60)))
+		i.plunge(1.0 / 60)
+		if struck(i, 0) != away || b.Met != away {
+			t.Errorf("away %v: the bomb struck the jet that let it go %v", away, struck(i, 0))
+		}
+	}
+}
+
+// TestReframeCarriesBombs: a bomb falling and a burst spreading move with the
+// session into another frame.
+func TestReframeCarriesBombs(t *testing.T) {
+	i, _ := bomber(t, map[string]any{"ground": true, "weapons": "open"}, 3000, 250)
+	released(i, 1, map[string]any{"stations": []any{3.0}, "electronic": "instant"})
+	point, up, east := below(i)
+	i.clouds = append(i.clouds, battle.Cloud{Point: point, Axis: east, Up: up, Store: "blu111"})
+	old := i.environment.Theatre()
+	position, velocity := i.bombs[0].Position, i.bombs[0].Velocity
+	moved := flight.Tangent(0.4, -3.1)
+	i.reframe(moved)
+	r := flight.Between(old, moved)
+	for _, c := range []struct {
+		name      string
+		got, want flight.Vec3
+	}{
+		{"the bomb's position", i.bombs[0].Position, r.Point(position)},
+		{"the bomb's velocity", i.bombs[0].Velocity, r.Vector(velocity)},
+		{"the burst's point", i.clouds[0].Point, r.Point(point)},
+		{"the burst's axis", i.clouds[0].Axis, r.Vector(east)},
+		{"the burst's up", i.clouds[0].Up, r.Vector(up)},
+	} {
+		if c.got.Subtract(c.want).Length() > 1e-6 {
+			t.Errorf("%s %v, want %v", c.name, c.got, c.want)
+		}
+	}
+}
+
+// TestBombFragsItsBomber (#33): a jet that releases a low-drag bomb level and
+// low flies on over its burst inside its fragments' reach and is now and then
+// struck by them; released high enough, it is clear of them.
+func TestBombFragsItsBomber(t *testing.T) {
+	strikes := func(height float64) int {
+		total := 0
+		for seed := uint64(1); seed <= 20; seed++ {
+			i, a := bomber(t, map[string]any{"ground": true, "weapons": "open"}, height, 250)
+			i.environment.Seed = seed
+			released(i, 1, map[string]any{"stations": []any{3.0}, "electronic": "instant"})
+			i.Events()
+			dt := 1.0 / 60
+			for tick := 0; tick < 60*40 && (len(i.bombs) > 0 || len(i.clouds) > 0); tick++ {
+				a.model.State.Position = a.model.State.Position.Add(a.model.State.Velocity.Scale(dt))
+				i.plunge(dt)
+				i.spread(dt)
+			}
+			for _, e := range kinds(i, "hit") {
+				if e["slot"] == 0 && e["by"] == 0 {
+					total += e["count"].(int)
+				}
+			}
+		}
+		return total
+	}
+	if low, high := strikes(160), strikes(400); low == 0 || high != 0 {
+		t.Errorf("strikes on the bomber from its own bomb in twenty level releases at 250 m/s: from 160 m %d, from 400 m %d", low, high)
+	}
 }

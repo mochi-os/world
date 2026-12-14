@@ -144,7 +144,7 @@ func (i *instance) carry(frame flight.Frame) {
 }
 
 // reframe moves the whole session into another frame for good: every model,
-// missile, round, wreck and bloom, the environment, and the memory of every
+// missile, round, bomb, burst, wreck and bloom, the environment, and the memory of every
 // brain that thought in the old frame and every radar echo taken in it.
 // Single player's arena follows the client's frame with it; the server's
 // stays Earth-centred.
@@ -157,6 +157,12 @@ func (i *instance) reframe(frame flight.Frame) {
 	i.carry(frame)
 	for k := range i.rounds {
 		i.rounds[k].Carry(r)
+	}
+	for k := range i.bombs {
+		i.bombs[k].Carry(r)
+	}
+	for k := range i.clouds {
+		i.clouds[k].Carry(r)
 	}
 	for k := range i.debris {
 		i.debris[k].Carry(r)
