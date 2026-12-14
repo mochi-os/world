@@ -205,36 +205,101 @@ func origin(address string) string {
 	return parsed.Mask(net.CIDRMask(64, 128)).String()
 }
 
+// SITE_HOUSEHOLDS is how many times its allowance every per-address budget
+// gives the /48 an IPv6 address is in (site), beside the allowance its /64
+// has: four households' worth, so a campus or a hosting provider sharing one
+// /48 is not held to a single subscriber's share.
+const SITE_HOUSEHOLDS = 4
+
+// site is the second key every per-address budget counts an IPv6 address
+// against: the /48 enclosing its /64, the largest prefix an end site is
+// normally delegated. ISPs delegate a /56 or a /60 to a subscriber, and tunnel
+// brokers and hosting providers a /48, so with the /64 alone one client spent
+// each budget once for every /64 it held, up to 65536 times over. The key
+// carries its prefix length, so it never reads as a /64 whose last sixteen
+// bits are zero. "" for IPv4, whose whole address is its only key.
+func site(address string) string {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		host = address
+	}
+	parsed := net.ParseIP(host)
+	if parsed == nil || parsed.To4() != nil {
+		return ""
+	}
+	return parsed.Mask(net.CIDRMask(48, 128)).String() + "/48"
+}
+
+// budget is one key a per-address budget counts an address against, and how
+// many times the budget's allowance that key may spend.
+type budget struct {
+	key      string
+	multiple int
+}
+
+// origins is every key a per-address budget counts address against: its
+// origin, at the budget's allowance, and for IPv6 its site, at
+// SITE_HOUSEHOLDS times that.
+func origins(address string) []budget {
+	keys := []budget{{key: origin(address), multiple: 1}}
+	if area := site(address); area != "" {
+		keys = append(keys, budget{key: area, multiple: SITE_HOUSEHOLDS})
+	}
+	return keys
+}
+
+// origin_admit counts one more hold for each of keys in held, reporting false,
+// and counting nothing, when any of them already holds its share of
+// allowance. Called with held's lock held; paired with origin_release.
+func origin_admit(held map[string]int, keys []budget, allowance int) bool {
+	for _, key := range keys {
+		if held[key.key] >= allowance*key.multiple {
+			return false
+		}
+	}
+	for _, key := range keys {
+		held[key.key]++
+	}
+	return true
+}
+
+// origin_release returns a hold origin_admit counted for keys, and deletes a
+// key at zero so held cannot grow with every address that ever held one.
+// Called with held's lock held.
+func origin_release(held map[string]int, keys []budget) {
+	for _, key := range keys {
+		if held[key.key] <= 1 {
+			delete(held, key.key)
+			continue
+		}
+		held[key.key]--
+	}
+}
+
 // transport_permit is the per-host connect-rate budget of /play.
 func transport_permit(r *http.Request) bool {
 	return lobby_permit(plays, r, ini_int("limits", "plays", PLAYS_MINUTE))
 }
 
 // transport_host_admit reserves a per-host slot, reporting false when this
-// address already holds its share. Paired with transport_host_release.
+// address, or its site, already holds its share. Paired with
+// transport_host_release.
 func transport_host_admit(address string) bool {
-	host := origin(address)
+	keys := origins(address)
+	allowance := transport_hosts()
 	hosts_lock.Lock()
 	defer hosts_lock.Unlock()
-	if hosts[host] >= transport_hosts() {
-		return false
-	}
-	hosts[host]++
-	return true
+	return origin_admit(hosts, keys, allowance)
 }
 
 // transport_host_release returns a slot taken by transport_host_admit, and
 // deletes the entry at zero so the map cannot grow with every address that has
 // ever connected.
 func transport_host_release(address string) {
-	host := origin(address)
+	keys := origins(address)
 	hosts_lock.Lock()
 	defer hosts_lock.Unlock()
-	if hosts[host] <= 1 {
-		delete(hosts, host)
-		return
-	}
-	hosts[host]--
+	origin_release(hosts, keys)
 }
 
 func transport_start(fatal chan<- error) error {

@@ -97,29 +97,24 @@ func (l *listener_hold) Accept() (net.Conn, error) {
 		if err != nil {
 			return nil, err
 		}
-		host := origin(connection.RemoteAddr().String())
+		keys := origins(connection.RemoteAddr().String())
 		l.lock.Lock()
-		if l.held[host] >= l.share {
+		if !origin_admit(l.held, keys, l.share) {
 			l.lock.Unlock()
 			connection.Close()
 			continue
 		}
-		l.held[host]++
 		l.lock.Unlock()
-		return &listener_held{Conn: connection, release: func() { l.release(host) }}, nil
+		return &listener_held{Conn: connection, release: func() { l.release(keys) }}, nil
 	}
 }
 
 // release returns one address's slot, and forgets the address at zero so the
 // map holds only addresses with a connection open.
-func (l *listener_hold) release(host string) {
+func (l *listener_hold) release(keys []budget) {
 	l.lock.Lock()
 	defer l.lock.Unlock()
-	if l.held[host] <= 1 {
-		delete(l.held, host)
-		return
-	}
-	l.held[host]--
+	origin_release(l.held, keys)
 }
 
 // listener_held is an accepted connection that returns its address's slot when
@@ -335,30 +330,54 @@ func lobby_state(r *http.Request) map[string]any {
 var presence = map[string]map[string]time.Time{}
 var presence_lock sync.Mutex
 
+// presence_sites is presence by the site an IPv6 address polled from, which
+// holds SITE_HOUSEHOLDS times what one address may. It only bounds presence:
+// what is counted is presence's.
+var presence_sites = map[string]map[string]time.Time{}
+
 const presence_window = 20 * time.Second
 
 func presence_touch(address string, pilot string) {
 	if pilot == "" {
 		return
 	}
-	host := origin(address)
+	host, area := origin(address), site(address)
+	allowance := transport_hosts()
 	now := time.Now()
 	presence_lock.Lock()
 	defer presence_lock.Unlock()
-	seen := presence[host]
+	if !presence_room(presence, host, pilot, allowance, now) || area != "" && !presence_room(presence_sites, area, pilot, allowance*SITE_HOUSEHOLDS, now) {
+		return
+	}
+	presence_seen(presence, host, pilot, now)
+	if area != "" {
+		presence_seen(presence_sites, area, pilot, now)
+	}
+}
+
+// presence_room reports whether table may hold pilot under key: it does
+// already, or key holds fewer than allowance pilots once those sighted before
+// the window are dropped. Called with presence_lock held.
+func presence_room(table map[string]map[string]time.Time, key string, pilot string, allowance int, now time.Time) bool {
+	seen := table[key]
+	if _, known := seen[pilot]; known {
+		return true
+	}
+	for token, when := range seen {
+		if now.Sub(when) > presence_window {
+			delete(seen, token)
+		}
+	}
+	return len(seen) < allowance
+}
+
+// presence_seen records pilot sighted now under key in table. Called with
+// presence_lock held.
+func presence_seen(table map[string]map[string]time.Time, key string, pilot string, now time.Time) {
+	seen := table[key]
 	if seen == nil {
 		seen = map[string]time.Time{}
-		presence[host] = seen
-	}
-	if _, known := seen[pilot]; !known {
-		for token, when := range seen {
-			if now.Sub(when) > presence_window {
-				delete(seen, token)
-			}
-		}
-		if len(seen) >= transport_hosts() {
-			return
-		}
+		table[key] = seen
 	}
 	seen[pilot] = now
 }
@@ -386,14 +405,16 @@ func presence_prune() {
 	presence_lock.Lock()
 	defer presence_lock.Unlock()
 	now := time.Now()
-	for host, seen := range presence {
-		for token, when := range seen {
-			if now.Sub(when) > presence_window {
-				delete(seen, token)
+	for _, table := range []map[string]map[string]time.Time{presence, presence_sites} {
+		for host, seen := range table {
+			for token, when := range seen {
+				if now.Sub(when) > presence_window {
+					delete(seen, token)
+				}
 			}
-		}
-		if len(seen) == 0 {
-			delete(presence, host)
+			if len(seen) == 0 {
+				delete(table, host)
+			}
 		}
 	}
 }
@@ -478,7 +499,7 @@ func lobby_sessions(w http.ResponseWriter, r *http.Request) {
 		request.Mode = clean(request.Mode, 32)
 		request.Label = clean(request.Label, 64)
 		pilot := clean(request.Pilot, 64)
-		s, err := sessions_make(request.Game, request.Mode, request.Label, request.Capacity, request.Parameters, false, offer{creator: origin(r.RemoteAddr), pilot: pilot})
+		s, err := sessions_make(request.Game, request.Mode, request.Label, request.Capacity, request.Parameters, false, offer{creator: origin(r.RemoteAddr), site: site(r.RemoteAddr), pilot: pilot})
 		if err != nil {
 			lobby_respond(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
@@ -712,22 +733,37 @@ func lobby_browse(r *http.Request) bool {
 	return lobby_permit(browses, r, lobby_browses())
 }
 
-// lobby_permit is the shared per-host sliding-minute limiter.
+// lobby_permit is the shared per-host sliding-minute limiter: a request is
+// counted against each of its address's keys (origins), and refused, counted
+// against none, when any has spent its share of limit.
 func lobby_permit(table map[string][]time.Time, r *http.Request, limit int) bool {
-	host := origin(r.RemoteAddr)
+	keys := origins(r.RemoteAddr)
 	creates_lock.Lock()
 	defer creates_lock.Unlock()
-	recent := []time.Time{}
-	for _, t := range table[host] {
-		if time.Since(t) < time.Minute {
-			recent = append(recent, t)
+	now := time.Now()
+	allowed := true
+	for _, key := range keys {
+		recent := []time.Time{}
+		for _, t := range table[key.key] {
+			if now.Sub(t) < time.Minute {
+				recent = append(recent, t)
+			}
+		}
+		if len(recent) >= limit*key.multiple {
+			allowed = false
+		}
+		if len(recent) == 0 {
+			delete(table, key.key)
+		} else {
+			table[key.key] = recent
 		}
 	}
-	if len(recent) >= limit {
-		table[host] = recent
+	if !allowed {
 		return false
 	}
-	table[host] = append(recent, time.Now())
+	for _, key := range keys {
+		table[key.key] = append(table[key.key], now)
+	}
 	return true
 }
 

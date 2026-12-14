@@ -7,6 +7,7 @@
 package battle
 
 import (
+	"slices"
 	"testing"
 
 	"world/games/air/aircraft/fa18c"
@@ -19,8 +20,8 @@ import (
 // respawn - a furball on a five-second respawn rebuilt about a hundred structs
 // dozens of times a second, each craft holding its own copy of identical data.
 func TestPartsShared(t *testing.T) {
-	first := Parts(fa18c.Airframe, bare())
-	second := Parts(fa18c.Airframe, bare())
+	first := Parts(fa18c.Airframe, nil)
+	second := Parts(fa18c.Airframe, nil)
 	if len(first) == 0 {
 		t.Fatal("the airframe built no parts")
 	}
@@ -80,8 +81,8 @@ func TestPartsFollowTheFitting(t *testing.T) {
 	if p := rounds[cheek]; p.Warhead != 22 || p.Radius != 0.35 || p.A != at.Subtract(flight.Vec3{X: 1.4}) || p.B != at.Add(flight.Vec3{X: 1.4}) {
 		t.Fatalf("the cheek AIM-120's capsule is %+v, want its 22 kg warhead in 2.8 m by 0.35 m about %+v", p, at)
 	}
-	if again := Parts(fa18c.Airframe, fitting("ejector4", "120c4", "centreline5", "tank5")); &again[0] != &loaded[0] {
-		t.Error("the same fitting rebuilt the geometry instead of sharing it")
+	if again := Parts(fa18c.Airframe, fitting("ejector4", "120c4", "centreline5", "tank5")); !slices.Equal(again, loaded) {
+		t.Error("the same fitting built other geometry")
 	}
 	if other := Parts(fa18c.Airframe, bare()); &other[0] == &loaded[0] {
 		t.Error("a different fitting shared the loaded one's geometry")
@@ -102,5 +103,44 @@ func TestPartsFollowTheFitting(t *testing.T) {
 	astray[rail] = round // a round on a fixture's point, as a host's fitting may say
 	if got := ordnance(Parts(fa18c.Airframe, astray)); len(got) != 2 {
 		t.Fatalf("a round on a fixture's point presents a capsule: %v", got)
+	}
+}
+
+// TestPartsKeepNoFitting: the geometry was cached per fitting for the life of
+// the process, and the fitting is the loadout a client asks for at every join,
+// so each join with a loadout not seen before kept about 11 KB for good. The
+// airframe's own geometry is cached, once; a fitting's rounds are laid into a
+// slice of the craft's own, where they always stood, before the gear legs.
+func TestPartsKeepNoFitting(t *testing.T) {
+	cached := func() int {
+		count := 0
+		geometry.Range(func(any, any) bool { count++; return true })
+		return count
+	}
+	bones := Parts(fa18c.Airframe, nil)
+	before := cached()
+	for _, names := range [][]string{{}, {"ejector4", "120c4"}, {"ejector6", "120c6"}, full, {"centreline5", "tank5"}, {"twin2", "120c2a"}} {
+		parts := Parts(fa18c.Airframe, fitting(names...))
+		rounds := 0
+		for _, p := range parts {
+			if p.Kind == Ordnance {
+				rounds++
+			}
+		}
+		if rounds == 0 {
+			t.Fatalf("%v presents no rounds", names)
+		}
+		gear := len(bones) - 3
+		if len(parts) != len(bones)+rounds || !slices.Equal(parts[:gear], bones[:gear]) || !slices.Equal(parts[gear+rounds:], bones[gear:]) {
+			t.Errorf("%v: the airframe's own parts are not the shared ones, with its %d rounds laid before the gear legs", names, rounds)
+		}
+		for _, p := range parts[gear : gear+rounds] {
+			if p.Kind != Ordnance {
+				t.Errorf("%v: a %d part stands among the rounds", names, p.Kind)
+			}
+		}
+	}
+	if after := cached(); after != before {
+		t.Errorf("six fittings left the cache holding %d entries, from %d: a fitting is kept for the life of the process", after, before)
 	}
 }

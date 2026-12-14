@@ -1128,14 +1128,20 @@ func (i *instance) Join(player game.Player) (map[string]any, error) {
 	a.rearm()
 	i.enter(player.Slot, m, team, tank)
 	i.aircraft[player.Slot] = a
-	// The full roster on every join: names, sides, AND loadouts for bots and
-	// humans alike (the transport's own player list carries no team, so a
-	// late joiner would otherwise never learn the sides already in the
-	// fight; the loadout is how remotes render each other's stores).
+	// The full roster, to the joiner alone in its welcome: names, sides, AND
+	// loadouts for bots and humans alike (the transport's own player list
+	// carries no team, so a late joiner would otherwise never learn the sides
+	// already in the fight; the loadout is how remotes render each other's
+	// stores). Everyone else is told of the newcomer alone: broadcasting the
+	// whole roster on every join put a match's every aircraft in each player's
+	// reliable queue once per join, and a few dozen joins in one tick filled
+	// every queue, which closes its player as slow.
+	roster := []map[string]any{}
 	for _, slot := range i.slots() {
 		b := i.aircraft[slot]
-		i.events = append(i.events, map[string]any{"kind": "roster", "slot": slot, "name": b.player.Name, "team": b.team, "stores": b.loadout})
+		roster = append(roster, map[string]any{"slot": slot, "name": b.player.Name, "team": b.team, "stores": b.loadout})
 	}
+	i.events = append(i.events, map[string]any{"kind": "roster", "slot": player.Slot, "name": a.player.Name, "team": a.team, "stores": a.loadout})
 	if i.mode == "joust" && len(i.aircraft) == 2 && !i.started {
 		// The pair is complete THIS instant: the match starts, and both merge
 		// fresh and simultaneously however long the first arrival sat frozen.
@@ -1159,7 +1165,7 @@ func (i *instance) Join(player game.Player) (map[string]any, error) {
 		}
 	}
 	waiting := i.mode == "joust" && !i.started
-	welcome := map[string]any{"state": state_payload(a.model), "model": flight.Version, "aircraft": kind, "waiting": waiting, "mode": i.mode,
+	welcome := map[string]any{"state": state_payload(a.model), "model": flight.Version, "aircraft": kind, "waiting": waiting, "mode": i.mode, "roster": roster,
 		"map": map[string]any{"name": i.chart.name, "hash": i.chart.hash}, "ship": i.voyage(), "wind": []float64{i.environment.Wind.X, i.environment.Wind.Y, i.environment.Wind.Z}}
 	if i.mode == "teams" {
 		welcome["team"] = team

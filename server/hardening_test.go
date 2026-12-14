@@ -14,8 +14,10 @@ package main
 import (
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -474,6 +476,153 @@ func TestHostCapCoversAWholeIPv6Subnet(t *testing.T) {
 	}()
 	if granted != HOST_CONNECTIONS_MAXIMUM {
 		t.Errorf("one /64 held %d connections through fresh addresses, want a ceiling of %d", granted, HOST_CONNECTIONS_MAXIMUM)
+	}
+}
+
+// TestOriginKeysASite: the /64 was every budget's only key, and ISPs delegate
+// a /56 or a /60 to a subscriber and tunnel brokers a /48, so one client spent
+// each budget once for every /64 it held. An IPv6 address counts against the
+// /48 enclosing it as well, at SITE_HOUSEHOLDS times the allowance, under a key
+// no /64 reads as; IPv4 keeps its one key.
+func TestOriginKeysASite(t *testing.T) {
+	want := []budget{{key: "2001:db8:1::", multiple: 1}, {key: "2001:db8:1::/48", multiple: SITE_HOUSEHOLDS}}
+	if got := origins("[2001:db8:1::1]:40000"); !slices.Equal(got, want) {
+		t.Errorf("an IPv6 address keyed as %v, want %v", got, want)
+	}
+	if site("[2001:db8:1:ff00::1]:40000") != site("[2001:db8:1:2::1]:40001") {
+		t.Error("two /64s of one /48 keyed apart")
+	}
+	if site("[2001:db8:2::1]:40000") == site("[2001:db8:1::1]:40000") {
+		t.Error("two /48s keyed the same")
+	}
+	if got := origins("203.0.113.7:40000"); !slices.Equal(got, []budget{{key: "203.0.113.7", multiple: 1}}) {
+		t.Errorf("IPv4 keyed as %v, want the whole address alone", got)
+	}
+}
+
+// TestHostCapCoversAWholeIPv6Site: a fresh /64 for each connection held a
+// transport slot each, so a /48's 65536 took every one the transport has.
+func TestHostCapCoversAWholeIPv6Site(t *testing.T) {
+	granted := []string{}
+	for i := 0; i < SITE_HOUSEHOLDS*HOST_CONNECTIONS_MAXIMUM+5; i++ {
+		address := fmt.Sprintf("[2001:db8:a:%x::1]:40000", i+1)
+		if transport_host_admit(address) {
+			granted = append(granted, address)
+		}
+	}
+	other := transport_host_admit("[2001:db8:b:1::1]:40000")
+	if other {
+		transport_host_release("[2001:db8:b:1::1]:40000")
+	}
+	for _, address := range granted {
+		transport_host_release(address)
+	}
+	if len(granted) != SITE_HOUSEHOLDS*HOST_CONNECTIONS_MAXIMUM {
+		t.Errorf("one /48 held %d connections through fresh /64s, want a ceiling of %d", len(granted), SITE_HOUSEHOLDS*HOST_CONNECTIONS_MAXIMUM)
+	}
+	if !other {
+		t.Error("another /48 was refused because the first held its share")
+	}
+	hosts_lock.Lock()
+	defer hosts_lock.Unlock()
+	for key := range hosts {
+		if strings.HasPrefix(key, "2001:db8:a:") || strings.HasPrefix(key, "2001:db8:b:") {
+			t.Errorf("%s still holds %d once every connection was released, or was charged when refused", key, hosts[key])
+		}
+	}
+}
+
+// arriving is a listener handing out what is queued, and an error once
+// nothing is.
+type arriving struct {
+	connections chan net.Conn
+}
+
+func (a *arriving) Accept() (net.Conn, error) {
+	select {
+	case connection := <-a.connections:
+		return connection, nil
+	default:
+		return nil, net.ErrClosed
+	}
+}
+
+func (a *arriving) Close() error   { return nil }
+func (a *arriving) Addr() net.Addr { return &net.TCPAddr{} }
+
+// addressed is a connection from remote.
+type addressed struct {
+	net.Conn
+	remote net.Addr
+}
+
+func (a addressed) RemoteAddr() net.Addr { return a.remote }
+
+// TestListenerHoldsASiteToItsShare: the lobby's share was per /64, so eight
+// /64s of one /48 held all 512 lobby connections.
+func TestListenerHoldsASiteToItsShare(t *testing.T) {
+	queue := &arriving{connections: make(chan net.Conn, 64)}
+	hold := &listener_hold{Listener: queue, share: 2, held: map[string]int{}}
+	arrive := func(address string) {
+		near, far := net.Pipe()
+		t.Cleanup(func() { near.Close(); far.Close() })
+		parsed, err := net.ResolveTCPAddr("tcp", address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		queue.connections <- addressed{Conn: near, remote: parsed}
+	}
+	accept := func() []net.Conn {
+		accepted := []net.Conn{}
+		for {
+			connection, err := hold.Accept()
+			if err != nil {
+				return accepted
+			}
+			accepted = append(accepted, connection)
+		}
+	}
+	for i := range 2*SITE_HOUSEHOLDS + 3 {
+		arrive(fmt.Sprintf("[2001:db8:c:%x::1]:443", i+1))
+	}
+	arrive("[2001:db8:d:1::1]:443")
+	accepted := accept()
+	if len(accepted) != 2*SITE_HOUSEHOLDS+1 {
+		t.Fatalf("accepted %d, want the /48's share of %d and the other /48's one", len(accepted), 2*SITE_HOUSEHOLDS)
+	}
+	if last := accepted[len(accepted)-1].RemoteAddr().String(); last != "[2001:db8:d:1::1]:443" {
+		t.Errorf("the last accepted came from %s, want the other /48", last)
+	}
+	accepted[0].Close()
+	arrive("[2001:db8:c:ffff::1]:443")
+	if again := accept(); len(again) != 1 {
+		t.Errorf("accepted %d after one of the /48's connections closed, want 1: its share never releases", len(again))
+	}
+}
+
+// TestLimiterCoversASite: every sliding-minute budget counted a /64, so a /48
+// spent each one 65536 times over a minute. A request refused at the /48 is
+// counted against nothing.
+func TestLimiterCoversASite(t *testing.T) {
+	table := map[string][]time.Time{}
+	const limit = 3
+	allowed := 0
+	request := httptest.NewRequest("GET", "/sessions", nil)
+	for i := range SITE_HOUSEHOLDS*limit + 5 {
+		request.RemoteAddr = fmt.Sprintf("[2001:db8:e:%x::1]:5555", i+1)
+		if lobby_permit(table, request, limit) {
+			allowed++
+		}
+	}
+	if allowed != SITE_HOUSEHOLDS*limit {
+		t.Errorf("one /48 was allowed %d through fresh /64s, want %d", allowed, SITE_HOUSEHOLDS*limit)
+	}
+	if refused := fmt.Sprintf("2001:db8:e:%x::", SITE_HOUSEHOLDS*limit+1); len(table[refused]) != 0 {
+		t.Errorf("a refused request was counted against %s", refused)
+	}
+	request.RemoteAddr = "[2001:db8:f::1]:5555"
+	if !lobby_permit(table, request, limit) {
+		t.Error("another /48 was refused because the first spent its share")
 	}
 }
 

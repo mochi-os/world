@@ -84,6 +84,39 @@ func TestPresenceCountsAnAddressOnce(t *testing.T) {
 	}
 }
 
+// TestPresenceCountsASiteOnce: the share was per /64, so a /48 cycling its
+// /64s stood for a million pilots and held a sighting for each. A /48 stands
+// for SITE_HOUSEHOLDS addresses' worth, and the prune clears its sightings too.
+func TestPresenceCountsASiteOnce(t *testing.T) {
+	presence_lock.Lock()
+	presence = map[string]map[string]time.Time{}
+	presence_sites = map[string]map[string]time.Time{}
+	presence_lock.Unlock()
+	for n := range 100 {
+		presence_touch(fmt.Sprintf("[2001:db8:12:%x::1]:1", n+1), fmt.Sprintf("site-%d", n))
+	}
+	presence_touch("[2001:db8:13::1]:1", "neighbour")
+	if got := presence_count(); got != SITE_HOUSEHOLDS*HOST_CONNECTIONS_MAXIMUM+1 {
+		t.Errorf("100 tokens from 100 /64s of one /48 and one from another counted as %d present, want %d", got, SITE_HOUSEHOLDS*HOST_CONNECTIONS_MAXIMUM+1)
+	}
+	presence_lock.Lock()
+	for _, table := range []map[string]map[string]time.Time{presence, presence_sites} {
+		for _, seen := range table {
+			for token := range seen {
+				seen[token] = time.Now().Add(-presence_window - time.Second)
+			}
+		}
+	}
+	presence_lock.Unlock()
+	presence_prune()
+	presence_lock.Lock()
+	left := len(presence) + len(presence_sites)
+	presence_lock.Unlock()
+	if left != 0 {
+		t.Errorf("%d keys left after the prune, want none: every sighting was past the window", left)
+	}
+}
+
 // TestPresenceIsPrunedOnItsOwnClock: only a /status request pruned the map, so
 // with nobody reading the status it grew with every token anyone sent.
 func TestPresenceIsPrunedOnItsOwnClock(t *testing.T) {

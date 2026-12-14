@@ -1006,6 +1006,72 @@ func TestStateExplicit(t *testing.T) {
 	}
 }
 
+// TestStateRemediesQuoted: a remedy for an entry below a state directory named
+// it in a command whatever its name, so an account that could rename a file a
+// trusted account owns, or link it, into a state directory chose what the
+// command held, which PowerShell runs inside double quotes ($( )). A path is
+// named in a command only when it holds nothing but letters, digits, spaces
+// and characters neither PowerShell nor the command prompt reads there, and
+// otherwise in words; and a file with other names is refused as one before
+// its list is judged, with the remedy that names no command.
+func TestStateRemediesQuoted(t *testing.T) {
+	for _, c := range []struct {
+		path string
+		want bool
+	}{
+		{`C:\ProgramData\Mochi\world\acme\example.org`, true},
+		{`C:\ProgramData\Mochi\world\acme\acme_account+key`, true},
+		{`C:\ProgramData\Mochi\world\acme\café 日本 (2), #1 @x=y ~z`, true},
+		{`C:\ProgramData\Mochi\world\acme\a$(saps x)`, false},
+		{"C:\\ProgramData\\Mochi\\world\\a`b", false},
+		{`C:\ProgramData\Mochi\world\%COMSPEC%`, false},
+		{`C:\ProgramData\Mochi\world\a!b!`, false},
+		{`C:\ProgramData\Mochi\world\o'brien`, false},
+		{`C:\ProgramData\Mochi\world\[a]`, false},
+		{"C:\\ProgramData\\Mochi\\world\\\u201ca\u201d", false},
+		{`C:\ProgramData\Mochi\world\a&b`, false},
+		{"", false},
+	} {
+		if got := state_quotable(c.path); got != c.want {
+			t.Errorf("%q quotable: %v, want %v", c.path, got, c.want)
+		}
+	}
+	judge := state_judging(nil, map[string]string{state_users: `BUILTIN\Users`})
+	path := `C:\ProgramData\Mochi\world\acme\example.org`
+	hostile := `C:\ProgramData\Mochi\world\acme\a$(saps (Join-Path $env:PUBLIC x.cmd))`
+	file := func(links uint32, entries ...state_entry) state_object {
+		return state_object{attributes: 0x00000020, links: links, persistent: true, owner: "S-1-5-18", entries: entries}
+	}
+	own := state_entry{identity: state_users, mask: 0x001200A9}
+	modify := state_entry{identity: "S-1-5-11", mask: 0x001301BF, flags: state_inherited}
+	words := "; remove the entries for them in its Security properties, opened elevated"
+	shell := "from an elevated cmd prompt, never from PowerShell, which runs what a name holds inside double quotes, with "
+	for _, c := range []struct {
+		name   string
+		path   string
+		object state_object
+		want   string
+	}{
+		{"an entry of its own, a name another account chose", hostile, file(1, own), "refused: " + hostile + ` gives BUILTIN\Users (S-1-5-32-545) rights of its own, which the lock leaves in place` + words + ", then start Mochi World"},
+		{"an entry of its own and one whose SID does not read, a name another account chose", hostile, file(1, own, state_entry{mask: 0x001F01FF}), "refused: " + hostile + ` gives BUILTIN\Users (S-1-5-32-545) and an account the server cannot read rights of its own, which the lock leaves in place` + words + ", and remove each entry whose SID cannot be read in its Security properties, then start Mochi World"},
+		{"another account may change it, a name another account chose", hostile, file(1, modify), "refused: " + hostile + " lets S-1-5-11 delete it, write to it and append to it; replace it with a copy of itself made in the directory"},
+		{"other names and an entry of its own", path, file(2, own), state_linked_test(path)},
+		{"other names another account may change, a name another account chose", hostile, file(2, modify), state_linked_test(hostile)},
+		{"a directory whose reparse point names nothing, a name another account chose", hostile, state_object{attributes: ini_directory | ini_reparse, tag: 0x9000001A, persistent: true, owner: "S-1-5-18"}, "refused: " + hostile + " is a reparse point the server does not follow; remove the reparse point " + shell + "fsutil reparsepoint delete, then restart the computer and start Mochi World"},
+	} {
+		if err := state_explicit(c.path, c.object, judge); err == nil || err.Error() != c.want {
+			t.Errorf("%s: %v, want %q", c.name, err, c.want)
+		}
+	}
+	link := `C:\ProgramData\Mochi\world'$(saps x)'`
+	if err, want := state_reparse(link, "[world] data", state_object{attributes: ini_reparse | ini_directory, tag: state_junction}, state_atop), "refused: "+link+" is a link, a junction or a folder another volume is mounted in, which the server does not follow; remove it "+shell+"rmdir, which leaves what it leads to as it is, then start Mochi World"; err == nil || err.Error() != want {
+		t.Errorf("a state directory that is a junction: %v, want %q", err, want)
+	}
+	if err, want := state_reparse(link, "[world] data", state_object{attributes: ini_reparse | ini_directory, tag: 0x9000601A}, state_atop), "refused: "+link+" is a reparse point the server does not follow; remove the reparse point "+shell+"fsutil reparsepoint delete, then start Mochi World"; err == nil || err.Error() != want {
+		t.Errorf("a cloud file's folder, never locked: %v, want %q", err, want)
+	}
+}
+
 // TestStateLocked: the lock is put on only when the directory's access list
 // is not the lock's already: protected, with the same entries in the same
 // order.
@@ -4589,6 +4655,16 @@ func TestStateTreeRefuses(t *testing.T) {
 			node := f.at(deep + `\x`)
 			node.object.entries = append(node.object.entries, state_entry{identity: state_users, mask: 0x001200A9})
 		}, "refused: " + deep + `\x gives BUILTIN\Users (S-1-5-32-545) rights of its own, which the lock leaves in place; remove what it grants them from an elevated command prompt with: icacls "` + deep + `\x" /remove:g *S-1-5-32-545 /l, then start Mochi World`},
+		// Another account may have named it: neither is named in a command.
+		{"a file with other names and an entry of its own", func(f *state_fake) {
+			node := f.at(deep + `\x`)
+			node.links = 2
+			node.object.entries = append(node.object.entries, state_entry{identity: state_users, mask: 0x001200A9})
+		}, state_linked_test(deep + `\x`)},
+		{"an entry of its own on a name a shell would run", func(f *state_fake) {
+			node := f.file(deep+`\a$(saps x)`, "x")
+			node.object.entries = append(node.object.entries, state_entry{identity: state_users, mask: 0x001200A9})
+		}, "refused: " + deep + `\a$(saps x) gives BUILTIN\Users (S-1-5-32-545) rights of its own, which the lock leaves in place; remove the entries for them in its Security properties, opened elevated, then start Mochi World`},
 		// Moved in before the start from a tree granting Authenticated Users
 		// Modify, owned by Administrators.
 		{"a file another account may change, its entry inherited", moved,

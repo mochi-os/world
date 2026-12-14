@@ -117,6 +117,7 @@ type session struct {
 	joined    bool
 	withdrawn bool
 	creator   string // the creating address's origin(): the per-address offer cap counts these
+	site      string // the creating address's site(), "" for IPv4: the offer cap counts these too, SITE_HOUSEHOLDS times over
 
 	// registry-owned counters mirrored for the lobby (updated under sessions_lock):
 	connected int
@@ -150,9 +151,11 @@ func sessions_create(name string, mode string, label string, capacity int, param
 }
 
 // offer is who asks for a session through the lobby: the address it came from,
-// and the pilot token whose earlier offer it will replace.
+// as its origin and its site, and the pilot token whose earlier offer it will
+// replace.
 type offer struct {
 	creator string
+	site    string
 	pilot   string
 }
 
@@ -176,6 +179,29 @@ func sessions_offered(o offer) int {
 		}
 	}
 	return held
+}
+
+// sessions_sited is sessions_offered for the site o's address is in: the
+// matches every address in it holds that count against their creators.
+// Called with sessions_lock held.
+func sessions_sited(o offer) int {
+	held := 0
+	for _, s := range sessions {
+		if o.site != "" && s.site == o.site && s.connected == 0 && !s.withdrawn && (o.pilot == "" || s.owner != o.pilot) {
+			held++
+		}
+	}
+	return held
+}
+
+// sessions_crowded reports whether by's address may hold no more matches with
+// nobody in them: offers against its origin, or SITE_HOUSEHOLDS times as many
+// against its site. Called with sessions_lock held.
+func sessions_crowded(by offer, offers int) bool {
+	if by.creator == "" {
+		return false
+	}
+	return sessions_offered(by) >= offers || by.site != "" && sessions_sited(by) >= offers*SITE_HOUSEHOLDS
 }
 
 // standing_games is the games that keep a standing match: those listed in
@@ -325,7 +351,7 @@ func sessions_make(name string, mode string, label string, capacity int, paramet
 	offers := ini_int("limits", "offers", OFFERS_MAXIMUM)
 	sessions_lock.RLock()
 	full := len(sessions) >= limit
-	crowded := by.creator != "" && sessions_offered(by) >= offers
+	crowded := sessions_crowded(by, offers)
 	sessions_lock.RUnlock()
 	if full {
 		return nil, errors.New("full")
@@ -362,7 +388,7 @@ func sessions_make(name string, mode string, label string, capacity int, paramet
 		}
 		return nil, errors.New("full")
 	}
-	if by.creator != "" && sessions_offered(by) >= offers { // re-checked, as above: two creates at once must not both pass
+	if sessions_crowded(by, offers) { // re-checked, as above: two creates at once must not both pass
 		if closer, ok := instance.(game.Closer); ok {
 			closer.Close()
 		}
@@ -370,6 +396,7 @@ func sessions_make(name string, mode string, label string, capacity int, paramet
 	}
 	s := &session{
 		creator:    by.creator,
+		site:       by.site,
 		permanent:  permanent,
 		identifier: spec.Identifier,
 		spec:       spec,

@@ -7,12 +7,14 @@
 // Parts are capsules built from the airframe's real element and station
 // geometry — the same positions the aero loop flies — so a round that hits
 // "the left outboard wing" damages exactly the elements whose lift then
-// disappears. Built once per airframe and shared.
+// disappears. The airframe's own are built once per airframe and shared; the
+// rounds on its stations are laid on for each fitting.
 
 package battle
 
 import (
 	"math"
+	"slices"
 	"sort"
 	"sync"
 
@@ -45,50 +47,54 @@ type Part struct {
 	Warhead float64 // Ordnance: kg of high explosive in the round
 }
 
-// Parts is the hit geometry for an airframe carrying a fitting, built once
-// and shared. Part is read-only after construction - a strike writes into
-// Body.Damage and Body.Condition, never into the geometry - so every craft
-// flying the airframe with the same stores reads the same slice instead of
-// rebuilding about a hundred structs on each spawn and respawn.
+// Parts is the hit geometry for an airframe carrying a fitting. Part is
+// read-only after construction - a strike writes into Body.Damage and
+// Body.Condition, never into the geometry - so what the stores do not change,
+// about a hundred structs, is built once per airframe and shared, and a
+// fitting with no live round reads that very slice. The rounds' capsules are
+// the fitting's, and the fitting is the loadout a client asks for at every
+// join: they are laid into a slice of the craft's own, freed with it, since a
+// cache keyed on the fitting kept one for every loadout anyone named, for the
+// life of the process.
 func Parts(a *flight.Airframe, fitting flight.Fitting) []Part {
-	key := shape{a, fitted(a, fitting)}
-	if shared, found := geometry.Load(key); found {
-		return shared.([]Part)
+	bones := parts_skeleton(a)
+	rounds := parts_ordnance(a, fitting)
+	if len(rounds) == 0 {
+		return bones.parts
 	}
-	built := parts_build(a, fitting)
-	geometry.Store(key, built)
-	return built
+	parts := make([]Part, 0, len(bones.parts)+len(rounds))
+	parts = append(parts, bones.parts[:bones.rounds]...)
+	parts = append(parts, rounds...)
+	return append(parts, bones.parts[bones.rounds:]...)
 }
 
 // Fit rebuilds a body's geometry for what it now carries: the host calls it
 // with each fitting it gives the flight model.
 func (b *Body) Fit(fitting flight.Fitting) { b.Parts = Parts(b.Airframe, fitting) }
 
-// shape keys the geometry cache: an airframe and, by point, the store it
-// carries. A match flies a handful of loadouts, so the cache stays small.
-type shape struct {
-	airframe *flight.Airframe
-	fitting  string
+// skeleton is an airframe's own hit geometry, everything but the rounds on
+// its stations, and where in it a fitting's rounds go: before the gear legs,
+// where they have always been laid.
+type skeleton struct {
+	parts  []Part
+	rounds int
 }
 
-// fitted spells a fitting as the cache keys it, a byte a point: the store's
-// index past one, 0 for none or for a store the airframe has not got, so two
-// fittings share a key only when they hang the same stores.
-func fitted(a *flight.Airframe, fitting flight.Fitting) string {
-	out := make([]byte, len(a.Points))
-	for i := range out {
-		if store := fitting.Of(i); store >= 0 && store < len(a.Stores) {
-			out[i] = byte(store + 1)
-		}
+// parts_skeleton is a's skeleton, built on first use and shared.
+func parts_skeleton(a *flight.Airframe) skeleton {
+	if shared, found := geometry.Load(a); found {
+		return shared.(skeleton)
 	}
-	return string(out)
+	built := parts_build(a)
+	geometry.Store(a, built)
+	return built
 }
 
-// geometry caches Parts per airframe and fitting. sync.Map because the set is
-// small and soon fixed: writes stop, reads never contend.
+// geometry caches each airframe's skeleton. sync.Map because the airframe set
+// is fixed after start-up: writes stop, reads never contend.
 var geometry sync.Map
 
-func parts_build(a *flight.Airframe, fitting flight.Fitting) []Part {
+func parts_build(a *flight.Airframe) skeleton {
 	var parts []Part
 	base := 0
 	for si := range a.Surfaces {
@@ -170,10 +176,21 @@ func parts_build(a *flight.Airframe, fitting flight.Fitting) []Part {
 		}
 		p.Wet = over(a.Tank.X, 1.8)
 	}
-	// Live rounds on the stations. Every point fitted with a store that has a
-	// warhead gets a capsule, its length and radius the store's; whether it
-	// is actually THERE is Body.Stores at strike time, so a jet that has shot
-	// its rack presents empty rails and stops being a cook-off target.
+	rounds := len(parts)
+	for gi, leg := range [3]flight.Strut{a.Gear.Nose, a.Gear.Left, a.Gear.Right} {
+		parts = append(parts, Part{Kind: Gear, Index: gi, Surface: -1,
+			A: leg.Attach, B: leg.Attach.Add(flight.Vec3{Y: -1.2}), Radius: 0.3}) // the bay and the leg below it: hittable stowed too — doors are no armour
+	}
+	return skeleton{parts: slices.Clip(parts), rounds: rounds}
+}
+
+// parts_ordnance is the capsules of the live rounds a fitting hangs on a.
+// Every point fitted with a store that has a warhead gets a capsule, its
+// length and radius the store's; whether it is actually THERE is Body.Stores
+// at strike time, so a jet that has shot its rack presents empty rails and
+// stops being a cook-off target.
+func parts_ordnance(a *flight.Airframe, fitting flight.Fitting) []Part {
+	var parts []Part
 	for pi := range a.Points {
 		store := fitting.Of(pi)
 		if store < 0 || store >= len(a.Stores) || a.Stores[store].Fixture != a.Points[pi].Fixture {
@@ -192,10 +209,6 @@ func parts_build(a *flight.Airframe, fitting flight.Fitting) []Part {
 			Radius:  c.Radius,
 			Warhead: c.Warhead,
 		})
-	}
-	for gi, leg := range [3]flight.Strut{a.Gear.Nose, a.Gear.Left, a.Gear.Right} {
-		parts = append(parts, Part{Kind: Gear, Index: gi, Surface: -1,
-			A: leg.Attach, B: leg.Attach.Add(flight.Vec3{Y: -1.2}), Radius: 0.3}) // the bay and the leg below it: hittable stowed too — doors are no armour
 	}
 	return parts
 }

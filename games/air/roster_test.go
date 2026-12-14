@@ -61,6 +61,52 @@ func TestRosterSurvivesJoins(t *testing.T) {
 	}
 }
 
+// TestRosterToTheJoinerAlone: every join broadcast the whole roster, one
+// reliable event for each aircraft in the match to every player, and a few
+// dozen joins in one tick filled every player's queue, which the server
+// answers by closing the player as slow. The joiner is told the whole roster
+// in its own welcome; everyone else hears of the newcomer alone.
+func TestRosterToTheJoinerAlone(t *testing.T) {
+	bots_live.Store(0)
+	made, err := New().Create(game.Session{Identifier: "alone", Game: "air", Mode: "furball", Capacity: 30, Seed: 1,
+		Parameters: map[string]any{"missiles": false, "bots": map[string]any{"expert": 6.0}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := made.(*instance)
+	i.Events()
+	for n := range 24 {
+		welcome, err := i.Join(game.Player{Name: fmt.Sprintf("p%d", n), Slot: n})
+		if err != nil {
+			t.Fatalf("join %d refused: %v", n, err)
+		}
+		roster, _ := welcome["roster"].([]map[string]any)
+		if len(roster) != 6+n+1 {
+			t.Fatalf("join %d was told of %d aircraft, want the six bots, the %d before it and itself", n, len(roster), n)
+		}
+		seen := map[int]bool{}
+		for _, entry := range roster {
+			slot, _ := entry["slot"].(int)
+			if i.aircraft[slot] == nil || entry["name"] != i.aircraft[slot].player.Name || entry["stores"] == nil {
+				t.Fatalf("join %d was told of %v, not an aircraft flying", n, entry)
+			}
+			seen[slot] = true
+		}
+		if !seen[n] || len(seen) != len(roster) {
+			t.Fatalf("join %d's roster names slots %v", n, seen)
+		}
+	}
+	told := kinds(i, "roster")
+	if len(told) != 24 {
+		t.Fatalf("24 joins in one tick broadcast %d roster events, want one each", len(told))
+	}
+	for n, event := range told {
+		if event["slot"] != n || event["name"] != fmt.Sprintf("p%d", n) {
+			t.Errorf("roster event %d tells of %v, want the newcomer p%d", n, event, n)
+		}
+	}
+}
+
 // TestRosterSitsAboveThePlayers: a bot must never occupy a slot a joining
 // player can be given, whatever the capacity or roster size, and the
 // 99-downward numbering must survive ordinary sessions - the wire reads it that

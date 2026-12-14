@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"unicode"
 	"unicode/utf16"
 )
 
@@ -505,6 +506,33 @@ func state_refuse(path string, reason string, remedy string) error {
 	return &state_refused{path: path, reason: reason, remedy: remedy}
 }
 
+// state_quotable reports whether path may stand double-quoted in a command a
+// remedy names: it holds only letters, digits, spaces and characters neither
+// PowerShell nor the command prompt gives a meaning inside double quotes, so
+// no name in it, whoever chose it, can make the command do more than it says.
+// PowerShell runs $( ) and takes a backtick as an escape there, and the
+// command prompt expands % and !; a quote of any kind, [ ] and ' are left out
+// too. A remedy for a path that is not names what to do in words.
+func state_quotable(path string) bool {
+	for _, character := range path {
+		if !unicode.IsLetter(character) && !unicode.IsDigit(character) && !unicode.IsMark(character) && !strings.ContainsRune(` \:._-~()+,=#@`, character) {
+			return false
+		}
+	}
+	return path != ""
+}
+
+// state_command is how a remedy has command, a program and its switches, act
+// on path: named with path double-quoted when path may stand in one
+// (state_quotable), and otherwise in words, from a cmd prompt, never from
+// PowerShell.
+func state_command(path string, command string) string {
+	if state_quotable(path) {
+		return fmt.Sprintf("with: %s \"%s\"", command, path)
+	}
+	return "from an elevated cmd prompt, never from PowerShell, which runs what a name holds inside double quotes, with " + command
+}
+
 // state_examined is state_refusal for path, given object, what was read of
 // it through a handle, and state_reparse, with place, for a reparse point.
 func state_examined(path string, key string, object state_object, place int, judge state_judge) error {
@@ -566,16 +594,17 @@ const (
 // again: on a directory below, or a state directory whose list is protected,
 // which the lock changes in place. A file in one is replaced with a copy,
 // which holds the data a filter reads through it: deleting a file's reparse
-// point can leave it without its data.
+// point can leave it without its data. A command names path only where it
+// may stand in one (state_command).
 func state_reparse(path string, key string, object state_object, place int) error {
-	removal := fmt.Sprintf("remove the reparse point with: fsutil reparsepoint delete \"%s\", then restart the computer and start Mochi World", path)
+	removal := "remove the reparse point " + state_command(path, "fsutil reparsepoint delete") + ", then restart the computer and start Mochi World"
 	followed := fmt.Sprintf("refused: %s is a reparse point the server does not follow", path)
 	mounted := fmt.Sprintf("refused: %s is a folder another volume is mounted in, which the server does not follow", path)
 	switch {
 	case place == state_atop && object.tag&state_surrogate != 0:
-		return state_refuse(path, fmt.Sprintf("refused: %s is a link, a junction or a folder another volume is mounted in, which the server does not follow", path), fmt.Sprintf("remove it with: rmdir \"%s\", which leaves what it leads to as it is, then start Mochi World", path))
+		return state_refuse(path, fmt.Sprintf("refused: %s is a link, a junction or a folder another volume is mounted in, which the server does not follow", path), "remove it "+state_command(path, "rmdir")+", which leaves what it leads to as it is, then start Mochi World")
 	case place == state_atop && !object.protected:
-		return state_refuse(path, followed, fmt.Sprintf("remove the reparse point with: fsutil reparsepoint delete \"%s\", then start Mochi World", path))
+		return state_refuse(path, followed, "remove the reparse point "+state_command(path, "fsutil reparsepoint delete")+", then start Mochi World")
 	case place == state_atop:
 		return state_refuse(path, followed, removal)
 	case place == state_below && object.tag&state_surrogate != 0:
@@ -843,8 +872,9 @@ func state_reopened(path string, object state_object, judge state_judge) error {
 // judge does not trust any of rights over path itself, or, when own is true,
 // any right through an entry of its own, the account and what it may do, and
 // the remedy: for each account, once, the icacls command that removes what
-// the list grants it, and for an entry whose SID cannot be read, removing it
-// in the object's Security properties.
+// the list grants it, or, when path may not stand in one (state_quotable),
+// removing their entries in the object's Security properties, and for an
+// entry whose SID cannot be read, removing it there.
 func state_granting(path string, object state_object, rights uint32, own bool, judge state_judge) ([]string, string) {
 	var holders, commands, seen []string
 	unread := false
@@ -877,8 +907,11 @@ func state_granting(path string, object state_object, rights uint32, own bool, j
 		}
 	}
 	remedies := []string{}
-	if len(commands) > 0 {
+	switch {
+	case len(commands) > 0 && state_quotable(path):
 		remedies = append(remedies, "remove what it grants them from an elevated command prompt with: "+strings.Join(commands, ", then: "))
+	case len(commands) > 0:
+		remedies = append(remedies, "remove the entries for them in its Security properties, opened elevated")
 	}
 	if unread {
 		remedies = append(remedies, "remove each entry whose SID cannot be read in its Security properties")
@@ -1002,12 +1035,20 @@ const state_exposed = state_write | state_append | state_delete | state_permissi
 // (state_exposed): a file moved in from elsewhere keeps the entries it
 // inherited there until its list is made again, which a lock whose passing
 // down did not reach it has not done. A copy made in the directory, or
-// icacls's /reset, gives it what the lock passes down instead.
+// icacls's /reset, gives it what the lock passes down instead. A file with
+// other names (state_linked) is refused before its list is judged: another
+// account may have named it, so its remedy names no command. Any other
+// remedy names path in a command only where it may stand in one
+// (state_quotable): an account that may rename a file a trusted account owns
+// chooses its name as well.
 func state_explicit(path string, object state_object, judge state_judge) error {
 	if err := state_planted(path, object, judge); err != nil {
 		return err
 	}
 	if err := state_kind(path, "", object, true, state_below, judge); err != nil {
+		return err
+	}
+	if err := state_linked(path, object.attributes, object.links); err != nil {
 		return err
 	}
 	if object.null {
@@ -1027,7 +1068,11 @@ func state_explicit(path string, object state_object, judge state_judge) error {
 		if held == 0 || judge.trusted(entry.identity) {
 			continue
 		}
-		return state_refuse(path, fmt.Sprintf("refused: %s lets %s %s", path, state_holder(entry.identity, judge), state_described(held)), fmt.Sprintf("replace it with a copy of itself made in the directory, or reset its permissions with: icacls \"%s\" /reset /l", path))
+		remedy := "replace it with a copy of itself made in the directory"
+		if state_quotable(path) {
+			remedy += fmt.Sprintf(", or reset its permissions with: icacls \"%s\" /reset /l", path)
+		}
+		return state_refuse(path, fmt.Sprintf("refused: %s lets %s %s", path, state_holder(entry.identity, judge), state_described(held)), remedy)
 	}
 	return nil
 }
@@ -1722,9 +1767,6 @@ func state_branch(files state_files, parent uintptr, directory string, entry sta
 	if err := state_explicit(path, object, judge); err != nil {
 		return err
 	}
-	if err := state_linked(path, object.attributes, object.links); err != nil {
-		return err
-	}
 	if object.attributes&ini_directory == 0 {
 		return nil
 	}
@@ -2048,9 +2090,6 @@ func state_carry(files state_files, node uintptr, path string, fresh uintptr, wi
 		return nil
 	}
 	if err := state_explicit(path, object, judge); err != nil {
-		return err
-	}
-	if err := state_linked(path, object.attributes, object.links); err != nil {
 		return err
 	}
 	if object.attributes&ini_directory != 0 {
@@ -2625,9 +2664,6 @@ func state_closing(files state_files, node uintptr, path string, directory bool,
 		return err
 	}
 	if err := state_explicit(path, object, judge); err != nil {
-		return err
-	}
-	if err := state_linked(path, object.attributes, object.links); err != nil {
 		return err
 	}
 	if object.attributes&ini_directory == 0 {

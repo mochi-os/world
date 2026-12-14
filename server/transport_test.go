@@ -1612,6 +1612,46 @@ func TestOffersPerAddress(t *testing.T) {
 	}
 }
 
+// TestOffersPerSite: the offer cap counted a /64, so 34 /64s of one /48 held
+// every session the server has, each offer kept alive by a heartbeat. A /48
+// holds SITE_HOUSEHOLDS times what one address may.
+func TestOffersPerSite(t *testing.T) {
+	creates = map[string][]time.Time{}
+	pilots := []string{}
+	t.Cleanup(func() {
+		creates = map[string][]time.Time{}
+		for _, pilot := range pilots {
+			sessions_withdraw(pilot)
+		}
+	})
+	create := func(address string, pilot string) (int, string) {
+		pilots = append(pilots, pilot)
+		body, _ := json.Marshal(map[string]any{"game": "echo", "mode": "test", "label": "site cap", "pilot": pilot})
+		r := httptest.NewRequest("POST", "/sessions", bytes.NewReader(body))
+		r.RemoteAddr = address
+		w := httptest.NewRecorder()
+		lobby_sessions(w, r)
+		var answer map[string]any
+		json.Unmarshal(w.Body.Bytes(), &answer)
+		refusal, _ := answer["error"].(string)
+		return w.Code, refusal
+	}
+	for n := range SITE_HOUSEHOLDS * OFFERS_MAXIMUM {
+		if code, refusal := create(fmt.Sprintf("[2001:db8:10:%x::1]:1", n+1), fmt.Sprintf("site-cap-%d", n)); code != 200 {
+			t.Fatalf("offer %d refused inside the /48's cap of %d: %d %s", n+1, SITE_HOUSEHOLDS*OFFERS_MAXIMUM, code, refusal)
+		}
+	}
+	if code, refusal := create("[2001:db8:10:ffff::1]:1", "site-cap-fresh"); code != 400 || refusal != "offers" {
+		t.Errorf("an offer from a fresh /64 past the /48's %d answered %d %q, want 400 offers", SITE_HOUSEHOLDS*OFFERS_MAXIMUM, code, refusal)
+	}
+	if code, refusal := create("[2001:db8:10:1::2]:1", "site-cap-0"); code != 200 {
+		t.Errorf("a pilot replacing their own offer at the /48's cap was refused: %d %s", code, refusal)
+	}
+	if code, refusal := create("[2001:db8:11:1::1]:1", "site-cap-other"); code != 200 {
+		t.Errorf("another /48 was refused because the first held its offers: %d %s", code, refusal)
+	}
+}
+
 // TestEmptyMatchesCountAsOffers: joined latches on the first connection, the
 // creator's own included, so a match created, flown and left stopped counting
 // against its address and lived until the idle sweep - one more for each create,
