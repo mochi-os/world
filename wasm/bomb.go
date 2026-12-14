@@ -37,9 +37,10 @@ const (
 
 func bomb_exports() map[string]any {
 	return map[string]any{
-		"bomb_drop": guard(bomb_drop),
-		"bomb_copy": guard(bomb_copy),
-		"bomb_fall": guard(bomb_fall),
+		"bomb_drop":    guard(bomb_drop),
+		"bomb_copy":    guard(bomb_copy),
+		"bomb_fall":    guard(bomb_fall),
+		"bomb_predict": guard(bomb_predict),
 	}
 }
 
@@ -81,6 +82,39 @@ func bomb_copy(this js.Value, arguments []js.Value) any {
 		falling = append(falling, b)
 	}
 	return ok
+}
+
+// bomb_predict is the fall a bomb released now from the ownship's station
+// would fly onto the level the aiming takes the ground for (store, station,
+// mechanical fuzing, electronic fuzing, the level's altitude, output), as the
+// release flies it (battle.Predict): [where it meets the level (3 words),
+// its time of fall, 1 if its fuze is armed there, how far the recovering jet
+// clears its fragments as it bursts (m), 1 if the recovery meets the level
+// first (battle.Escape)]. True when the station holds that store and its fall
+// meets the level; the output is written either way.
+func bomb_predict(this js.Value, arguments []js.Value) any {
+	var out [7]float64
+	done := false
+	if model != nil {
+		if point, store, ok := model.Airframe.Resolve(arguments[0].String() + strconv.Itoa(arguments[1].Int())); ok {
+			level := battle.Level(arguments[4].Float())
+			if b, ok := battle.Predict(model, point, store, battle.Fuzing(arguments[2].String(), arguments[3].String()), level); ok {
+				clear, low := battle.Escape(model, b, level)
+				out = [7]float64{b.Impact.X, b.Impact.Y, b.Impact.Z, b.Struck, flag(b.Armed()), clear, flag(low)}
+				done = true
+			}
+		}
+	}
+	send(out[:], arguments[5])
+	return done
+}
+
+// flag is a truth as a word.
+func flag(b bool) float64 {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // bomb_fall flies every bomb on by dt seconds and writes how each stands:

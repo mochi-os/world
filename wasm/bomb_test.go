@@ -137,3 +137,27 @@ func TestBombReset(t *testing.T) {
 		t.Errorf("a mission's reset left %d bombs falling", len(falling))
 	}
 }
+
+// TestBombPredict: the prediction is battle.Predict's and battle.Escape's for
+// the ownship's station onto the level given, and a station holding nothing
+// predicts nothing, its output cleared.
+func TestBombPredict(t *testing.T) {
+	armed(t)
+	words := js.Global().Get("Uint8Array").New(7 * 8)
+	predict := func(station int) (any, [7]float64) {
+		done := bomb_predict(js.Undefined(), []js.Value{js.ValueOf("blu111"), js.ValueOf(station), js.ValueOf("nose"), js.ValueOf("instant"), js.ValueOf(40), words})
+		var out [7]float64
+		receive(words, out[:])
+		return done, out
+	}
+	point, store, _ := model.Airframe.Resolve("blu1112")
+	want, _ := battle.Predict(model, point, store, battle.Fuzing("nose", "instant"), battle.Level(40))
+	clear, low := battle.Escape(model, want, battle.Level(40))
+	done, out := predict(2)
+	if done != true || out != [7]float64{want.Impact.X, want.Impact.Y, want.Impact.Z, want.Struck, 1, clear, flag(low)} {
+		t.Errorf("station 2 predicted %v (%v), want %v after %v, clear by %v", out, done, want.Impact, want.Struck, clear)
+	}
+	if done, out := predict(3); done != false || out != [7]float64{} {
+		t.Errorf("station 3, carrying nothing, predicted %v (%v)", out, done)
+	}
+}

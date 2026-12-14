@@ -297,3 +297,84 @@ func TestBombCarry(t *testing.T) {
 		t.Errorf("carried, it met the sea %.6f m from where it did uncarried, after %v s against %v s", gap, there.Struck, here.Struck)
 	}
 }
+
+// TestBombPredict: the fall predicted for a release now is the fall the
+// release then flies, to the centimetre, and leaves the jet as it was; a fuze
+// arms over a long fall, never over a short one, and a safe one never.
+func TestBombPredict(t *testing.T) {
+	m := bomber(t, 3000, 250, flight.World{Sea: 0})
+	point, store, _ := m.Airframe.Resolve("blu1112")
+	fuze := Fuzing("nose", "instant")
+	was := m.State
+	predicted, ok := Predict(m, point, store, fuze, &m.World)
+	if !ok || !predicted.Met {
+		t.Fatalf("no prediction: %v", ok)
+	}
+	if m.State.Position != was.Position || m.State.Velocity != was.Velocity || m.State.Time != was.Time {
+		t.Errorf("the prediction moved the jet")
+	}
+	flown := dropped(t, m, fuze)
+	fallen(&flown, Step, m.Environment, &m.World)
+	if miss := predicted.Impact.Subtract(flown.Impact).Length(); miss > 0.01 || predicted.Struck != flown.Struck {
+		t.Errorf("predicted %v after %v s, the release met %v after %v s", predicted.Impact, predicted.Struck, flown.Impact, flown.Struck)
+	}
+	if !predicted.Armed() {
+		t.Errorf("a %0.1f s fall left its fuze unarmed", predicted.Struck)
+	}
+	low := bomber(t, 60, 250, flight.World{Sea: 0})
+	if short, _ := Predict(low, point, store, fuze, &low.World); short.Armed() || short.Struck >= Arming {
+		t.Errorf("a %.1f s fall from 60 m armed its fuze", short.Struck)
+	}
+	if safe, _ := Predict(m, point, store, Fuzing("off", "off"), &m.World); safe.Armed() {
+		t.Errorf("a safe release armed")
+	}
+	if _, ok := Predict(m, point, store+1, fuze, &m.World); ok {
+		t.Errorf("a store the point does not hold was predicted")
+	}
+	// Onto a level 400 m up, the fall the aiming takes when the radar ranges
+	// ground there: it meets that level, sooner and shorter than the sea.
+	high, ok := Predict(m, point, store, fuze, Level(400))
+	if altitude := scene.Altitude(high.Impact); !ok || math.Abs(altitude-400) > 0.02 || high.Struck >= predicted.Struck {
+		t.Errorf("onto a level at 400 m: met %.2f m up after %.2f s (the sea's %.2f s)", altitude, high.Struck, predicted.Struck)
+	}
+}
+
+// TestBombEscape: a release high above the sea leaves the recovering jet far
+// beyond its fragments, one at sea level leaves it within them, and from a
+// steep dive too low the recovery meets the sea before the burst.
+func TestBombEscape(t *testing.T) {
+	point, store := 0, 0
+	predict := func(m *flight.Model) Bomb {
+		t.Helper()
+		point, store, _ = m.Airframe.Resolve("blu1112")
+		b, ok := Predict(m, point, store, Fuzing("nose", "instant"), &m.World)
+		if !ok {
+			t.Fatal("no prediction")
+		}
+		return b
+	}
+	high := bomber(t, 3000, 250, flight.World{Sea: 0})
+	if clear, low := Escape(high, predict(high), &high.World); clear < 2000 || low {
+		t.Errorf("from 3,000 m: clear by %.0f m, low %v", clear, low)
+	}
+	skim := bomber(t, 40, 250, flight.World{Sea: 0})
+	if clear, low := Escape(skim, predict(skim), &skim.World); clear >= 0 || low {
+		t.Errorf("from 40 m: clear by %.0f m, low %v, want within the fragments", clear, low)
+	}
+	level := bomber(t, 300, 250, flight.World{Sea: 0})
+	shallow, _ := Escape(level, predict(level), &level.World)
+	dive := bomber(t, 600, 250, flight.World{Sea: 0})
+	dive.State.Velocity = flight.Vec3{X: 250 * math.Cos(math.Pi/3), Y: -250 * math.Sin(math.Pi/3)}
+	if _, low := Escape(dive, predict(dive), &dive.World); !low {
+		t.Errorf("a 60 degree dive at 600 m recovered above the sea")
+	}
+	gentle := bomber(t, 1000, 200, flight.World{Sea: 0})
+	gentle.State.Velocity = flight.Vec3{X: 200 * math.Cos(math.Pi/6), Y: -200 * math.Sin(math.Pi/6)}
+	if _, low := Escape(gentle, predict(gentle), &gentle.World); low {
+		t.Errorf("a 30 degree dive at 1,000 m did not recover above the sea at %v g", Recovery) // about 170 m lost in the pull
+	}
+	t.Logf("level from 300 m: clear by %.0f m", shallow)
+	if never, low := Escape(high, Bomb{}, &high.World); !math.IsInf(never, 1) || low {
+		t.Errorf("a bomb that meets nothing: clear by %v, low %v", never, low)
+	}
+}

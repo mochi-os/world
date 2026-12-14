@@ -14,11 +14,12 @@ import (
 
 // Ballistics is a bomb's free flight: its clean drag coefficient against Mach
 // number, reckoned on its body's cross-section, what its carriage adds to it,
-// and its charge.
+// its charge, and how far its burst throws fragments that can hurt a jet.
 type Ballistics struct {
-	Drag   [][2]float64 // (Mach, drag coefficient), Mach rising; held flat beyond either end
-	Lugs   float64      // the drag its suspension lugs multiply the clean bomb's by
-	Charge float64      // kg of explosive, for the burst
+	Drag      [][2]float64 // (Mach, drag coefficient), Mach rising; held flat beyond either end
+	Lugs      float64      // the drag its suspension lugs multiply the clean bomb's by
+	Charge    float64      // kg of explosive, for the burst
+	Fragments float64      // m from the burst its fragments carry dangerously
 }
 
 // mk82 is the Mk 82 low-drag bomb's zero-incidence drag coefficient on its
@@ -37,7 +38,11 @@ var Bombs = map[string]Ballistics{
 	// entry). The F/A-18 hangs it by D-lugs, which add about a quarter to the
 	// clean bomb's drag in DSTO's aeroballistic range trials of half-scale
 	// models, Mach 0.5 to 0.8 (DTIC ADA329918).
-	"blu111": {Drag: mk82, Lugs: 1.25, Charge: 89},
+	//
+	// No safe-escape figure for the Mk 82's case is public: simulator testers
+	// put its minimum level release near 700 to 850 ft. 300 m, about 1,000 ft,
+	// is the reach the aiming keeps a jet beyond (Escape).
+	"blu111": {Drag: mk82, Lugs: 1.25, Charge: 89, Fragments: 300},
 }
 
 // coefficient is the bomb's drag coefficient at a Mach number, its lugs'
@@ -201,11 +206,27 @@ func Released(a *flight.Airframe, frame flight.Frame, store string, position, ve
 	return Bomb{}, false
 }
 
+// Ground is what a falling bomb meets: the world itself (flight.World), or the
+// level the aiming takes the ground for (Level).
+type Ground interface {
+	Meets(p flight.Vec3, t float64, frame flight.Frame, place flight.Rigid) bool
+}
+
+// Level is ground as the aiming knows it: flat, at an altitude, m. The mission
+// computer has no map of the ground: it takes the target's elevation from the
+// radar's ranging or the barometric altitude (apps/air engine.ts).
+type Level float64
+
+// Meets reports whether a point is at or under the level.
+func (l Level) Meets(p flight.Vec3, t float64, frame flight.Frame, place flight.Rigid) bool {
+	return frame.Altitude(p) <= float64(l)
+}
+
 // Fall flies the bomb on by dt, in whole steps, through the environment's air
-// over the world, and says how it stands. A bomb that meets something rests
+// over the ground, and says how it stands. A bomb that meets something rests
 // where it met it, and its fuze functions there after its delay if it was
 // armed when it met it.
-func Fall(b *Bomb, dt float64, environment flight.Environment, world *flight.World) Fate {
+func Fall(b *Bomb, dt float64, environment flight.Environment, world Ground) Fate {
 	b.Owed += dt
 	frame, place := environment.Theatre(), environment.Placement()
 	for b.Owed >= Step {
@@ -272,6 +293,82 @@ func (b *Bomb) fly(environment flight.Environment, frame flight.Frame) {
 	b.Position = b.Position.Add(middle.Scale(Step))
 	b.Velocity = b.Velocity.Add(accelerate(middle).Scale(Step))
 	b.Age += Step
+}
+
+// Predict is the fall a bomb released now from the jet's point, with the fuze
+// given, would fly, step for step as the release flies it, to where it meets
+// the ground: Impact, after Struck seconds. False as Release is, or when it
+// falls Fallen seconds without meeting anything.
+func Predict(m *flight.Model, point, store int, fuze Fuze, world Ground) (Bomb, bool) {
+	b, ok := Release(m, point, store, 0, 0, fuze)
+	if !ok {
+		return Bomb{}, false
+	}
+	Fall(&b, Fallen+Step, m.Environment, world) // done at the step it meets the world, or at Fallen
+	return b, b.Met
+}
+
+// Armed reports whether the bomb's fuze functions where it meets the world:
+// live, and armed by then.
+func (b *Bomb) Armed() bool {
+	return b.Fuze.Live && b.Met && b.Struck >= b.Fuze.Arm
+}
+
+// Recovery is the pull the safe escape assumes the pilot makes from a release,
+// g, wings level, until the jet climbs at Climb, held at its speed. No public
+// source gives the Hornet's; 4 g to 30 degrees is ours.
+const (
+	Recovery = 4.0
+	Climb    = 30 * math.Pi / 180
+)
+
+// escaped is the step the recovery is flown in, s.
+const escaped = 0.05
+
+// Escape is how far the jet clears a bomb's fragments as it bursts, m: its
+// distance then from where the bomb met the world, less the fragments' reach,
+// negative within it, the jet flying the recovery from the release. low reports
+// that the recovery meets the world before it bottoms out or the bomb bursts,
+// whichever is later. b is the fall the release flies (Predict) onto the same
+// ground; a bomb that meets nothing clears everything.
+func Escape(m *flight.Model, b Bomb, world Ground) (clear float64, low bool) {
+	if !b.Met {
+		return math.Inf(1), false
+	}
+	s := &m.State
+	frame, place := m.Environment.Theatre(), m.Environment.Placement()
+	speed := s.Velocity.Length()
+	if speed < 1 {
+		return math.Inf(1), false
+	}
+	up := b.Up
+	along := s.Velocity.Subtract(up.Scale(s.Velocity.Dot(up)))
+	if along.Length() < 1e-6 {
+		along = s.Attitude.Rotate(flight.Vec3{X: 1})
+		along = along.Subtract(up.Scale(along.Dot(up)))
+	}
+	along = along.Normalize()
+	path := math.Asin(math.Max(-1, math.Min(1, s.Velocity.Dot(up)/speed)))
+	position, burst := s.Position, b.Struck+b.Fuze.Delay
+	clear = math.Inf(1)
+	for t := 0.0; (t < burst || path < 0) && t < Fallen && !low; t += escaped {
+		dt := escaped
+		if t < burst {
+			dt = math.Min(escaped, burst-t)
+		}
+		if path < Climb {
+			path = math.Min(Climb, path+(Recovery-math.Cos(path))*gravity/speed*dt)
+		}
+		position = position.Add(along.Scale(math.Cos(path) * speed * dt)).Add(up.Scale(math.Sin(path) * speed * dt))
+		low = world.Meets(position, s.Time+t+dt, frame, place)
+		if t+dt >= burst && math.IsInf(clear, 1) {
+			clear = position.Subtract(b.Impact).Length() - Bombs[b.Store].Fragments
+		}
+	}
+	if math.IsInf(clear, 1) { // the recovery met the world first: its fragments catch it there
+		clear = position.Subtract(b.Impact).Length() - Bombs[b.Store].Fragments
+	}
+	return clear, low
 }
 
 // Carry moves the bomb into another frame: m is the motion there.
