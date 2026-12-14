@@ -236,16 +236,17 @@ func TestVisual(t *testing.T) {
 func TestNotched(t *testing.T) {
 	own := flight.Vec3{Y: 3000}
 	beam := flight.Vec3{Z: 250}
-	if Notched(own, flight.Vec3{X: 8000, Y: 3000}, beam) {
+	air := flight.Environment{Frame: scene}
+	if Notched(air, own, flight.Vec3{X: 8000, Y: 3000}, beam) {
 		t.Error("a beaming jet level with the radar sits in the notch with the sky behind it")
 	}
-	if !Notched(own, flight.Vec3{X: 8000, Y: 500}, beam) {
+	if !Notched(air, own, flight.Vec3{X: 8000, Y: 500}, beam) {
 		t.Error("a beaming jet below the radar, the sea behind it, is out of the notch")
 	}
-	if Notched(own, flight.Vec3{X: 8000, Y: 500}, flight.Vec3{X: -250}) {
+	if Notched(air, own, flight.Vec3{X: 8000, Y: 500}, flight.Vec3{X: -250}) {
 		t.Error("a jet below flying at the radar sits in the notch")
 	}
-	if Notched(own, flight.Vec3{X: 300, Y: 3500}, flight.Vec3{X: 30, Z: 50}) {
+	if Notched(air, own, flight.Vec3{X: 300, Y: 3500}, flight.Vec3{X: 30, Z: 50}) {
 		t.Error("a slow jet above the radar sits in the notch")
 	}
 	acquired := func(height float64) bool {
@@ -259,6 +260,88 @@ func TestNotched(t *testing.T) {
 	}
 	if acquired(500) {
 		t.Error("the seeker acquired a beaming jet in the notch against the sea")
+	}
+}
+
+// TestClutterAnyFrame (#551, #553, #560): the sea behind a target is read
+// level under the radar, by the earth's up and the radar's height there, so
+// one geometry answers the same laid in the tangent frame under the radar, in
+// a tangent frame 2,000 km off, where that frame's y leans 18 degrees off the
+// radar's up, and Earth-centred, as the server keeps its state, where y is up
+// nowhere: at Midway the Earth frame's +Y points west and the radar's y is
+// -258 km. Read off the frame's y, a jet level with the radar sat against the
+// sea one way and a jet low over the sea against the sky the other.
+func TestClutterAnyFrame(t *testing.T) {
+	far, level := scene.Sea(2000000, -500000)
+	earth := flight.Between(scene, flight.Earth)
+	same := func(v flight.Vec3) flight.Vec3 { return v }
+	frames := []struct {
+		name        string
+		environment flight.Environment
+		point       func(flight.Vec3) flight.Vec3
+		vector      func(flight.Vec3) flight.Vec3
+	}{
+		{"in the frame under the radar", flight.Environment{Frame: scene}, same, same},
+		{"in a frame 2,000 km off", flight.Environment{Frame: scene}, func(p flight.Vec3) flight.Vec3 { return far.Add(level.Rotate(p)) }, level.Rotate},
+		{"Earth-centred", flight.Environment{}, earth.Point, earth.Vector},
+	}
+	own := flight.Vec3{Y: 3000}
+	edge := 3000 - 20000*math.Tan(math.Acos(Earth/(Earth+3000))) - 20 // a jet 20 km off a milliradian under the horizon: the sea coming in behind it
+	north := flight.Vec3{Z: -1}
+	cases := []struct {
+		name             string
+		target, velocity flight.Vec3 // in the frame under the radar
+		sea              int         // 0 the sky behind it, 1 the sea, -1 between
+		notched          bool
+	}{
+		{"level 20 km east, crossing", flight.Vec3{X: 20000, Y: 3000}, south.Scale(250), 0, false},
+		{"level 20 km west, crossing", flight.Vec3{X: -20000, Y: 3000}, south.Scale(250), 0, false},
+		{"level 20 km north, crossing", flight.Vec3{Z: -20000, Y: 3000}, east.Scale(250), 0, false},
+		{"level 20 km south, crossing", flight.Vec3{Z: 20000, Y: 3000}, east.Scale(250), 0, false},
+		{"low 20 km east, crossing", flight.Vec3{X: 20000, Y: 300}, north.Scale(250), 1, true},
+		{"low 20 km west, crossing", flight.Vec3{X: -20000, Y: 300}, north.Scale(250), 1, true},
+		{"low 20 km north, crossing", flight.Vec3{Z: -20000, Y: 300}, west.Scale(250), 1, true},
+		{"low 20 km south, crossing", flight.Vec3{Z: 20000, Y: 300}, west.Scale(250), 1, true},
+		{"low 20 km east, flying at the radar", flight.Vec3{X: 20000, Y: 300}, west.Scale(250), 1, false},
+		{"20 km east just under the horizon, crossing", flight.Vec3{X: 20000, Y: edge}, south.Scale(250), -1, true},
+	}
+	for _, c := range cases {
+		want := Clutter(frames[0].environment, own, c.target)
+		if sea := map[int]bool{0: want == 0, 1: want == 1, -1: want > 0.05 && want < 0.95}[c.sea]; !sea {
+			t.Errorf("%s: clutter %.3f in the frame under the radar, want the %s", c.name, want, map[int]string{0: "sky behind it", 1: "sea behind it", -1: "sea coming in behind it"}[c.sea])
+		}
+		for _, f := range frames {
+			if got := Clutter(f.environment, f.point(own), f.point(c.target)); math.Abs(got-want) > 1e-6 {
+				t.Errorf("%s %s: clutter %.6f, %.6f in the frame under the radar", c.name, f.name, got, want)
+			}
+			if got := Notched(f.environment, f.point(own), f.point(c.target), f.vector(c.velocity)); got != c.notched {
+				t.Errorf("%s %s: notched %v, want %v", c.name, f.name, got, c.notched)
+			}
+		}
+	}
+}
+
+// TestSeesEarthCentred (#560): a round's seeker judges a jet in the frame its
+// environment names, as the server's rounds ask it Earth-centred, the
+// boresight hunt among them: a jet ahead level with it, crossing, is seen,
+// and one crossing ahead low over the sea is not, whichever way it flies.
+func TestSeesEarthCentred(t *testing.T) {
+	earth := flight.Between(scene, flight.Earth)
+	for _, heading := range []float64{0, 90, 180, 270} {
+		angle := heading * math.Pi / 180
+		ahead := flight.Vec3{X: math.Cos(angle), Z: -math.Sin(angle)}
+		across := flight.Vec3{X: -ahead.Z, Z: ahead.X}
+		m := New(earth.Point(flight.Vec3{Y: 5000}), earth.Vector(ahead.Scale(270)), nil, flight.Environment{}, 0)
+		for _, c := range []struct {
+			name   string
+			height float64
+			sees   bool
+		}{{"level with it", 5000, true}, {"low over the sea", 500, false}} {
+			truth := Target{Position: earth.Point(ahead.Scale(12000).Add(flight.Vec3{Y: c.height})), Velocity: earth.Vector(across.Scale(250))}
+			if got := m.Sees(truth); got != c.sees {
+				t.Errorf("a round flying %.0f degrees from east sees a jet crossing 12 km ahead %s: %v, want %v", heading, c.name, got, c.sees)
+			}
+		}
 	}
 }
 

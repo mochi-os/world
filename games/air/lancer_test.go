@@ -157,7 +157,7 @@ func (l *lancer) look(i *instance, seat, bandit int, tick uint64) {
 	line, span := i.bearing(me.Position, him.Position)
 	inside := me.Attitude.Rotate(flight.Vec3{X: 1}).Dot(line) >= math.Cos(1.222) // radar.ts GIMBAL
 	reach := i.detection(a, b)
-	notched := round.Notched(me.Position, him.Position, him.Velocity)
+	notched := round.Notched(i.environment, me.Position, him.Position, him.Velocity)
 	jammed := b.loud && span > round.Burnthrough // radar.ts: a radiating jammer outside burnthrough starves a lock as the notch does, though the search still paints him (#246)
 	if l.locked {
 		switch {
@@ -296,7 +296,7 @@ func (l *lancer) fly(i *instance, seat, bandit int, tick uint64) (map[string]any
 			l.squared = tick + 1
 		}
 		want = l.beam
-		if round.Clutter(seeker.position, me.Position) < 0.75 && me.Position.Y > 2000 {
+		if round.Clutter(i.environment, seeker.position, me.Position) < 0.75 && me.Position.Y > 2000 {
 			want = flight.Vec3{X: l.beam.X, Y: -0.35, Z: l.beam.Z}.Normalize()
 		} else if me.Position.Y < 1500 {
 			want = flight.Vec3{X: l.beam.X, Y: 0.05, Z: l.beam.Z}.Normalize()
@@ -1047,7 +1047,7 @@ func TestLancerBeam(t *testing.T) {
 		if height := me.model.State.Position.Y; c.dive != (height < 5000) {
 			t.Errorf("%s: ended at %.0f m from 6,000, dive wanted %v", c.name, height, c.dive)
 		}
-		if behind := round.Clutter(where, me.model.State.Position); behind < 0.5 {
+		if behind := round.Clutter(i.environment, where, me.model.State.Position); behind < 0.5 {
 			t.Errorf("%s: the round still sees it against the sky (clutter %.2f)", c.name, behind)
 		}
 		if spent := bundles - me.chaff; spent < 3 {

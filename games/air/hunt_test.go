@@ -280,9 +280,9 @@ func TestHuntDefence(t *testing.T) {
 	//
 	// What it uniquely holds is statistical - the tier ladder's two ends, over
 	// 24 fights - which is exactly what a sweep is for. The behavioural rule it
-	// also happens to check, that no tier arms a jammer, is covered in full and
-	// in milliseconds by TestNoBotJams below, so nothing fast is lost by moving
-	// this behind the gate.
+	// also happens to check, that no tier but the intermediate arms a jammer, is
+	// covered in full and in milliseconds by TestBotJams below, so nothing fast
+	// is lost by moving this behind the gate.
 	heavy(t)
 	type outcome struct {
 		alive    float64 // s the defender lasted (full fight = the limit)
@@ -343,8 +343,8 @@ func TestHuntDefence(t *testing.T) {
 			o := score[level]
 			for tick := uint64(0); tick < uint64(60*limit); tick++ {
 				i.Step(tick, nil)
-				if defender.latest.Jammer {
-					t.Fatalf("%s armed the jammer: no tier carries it", level)
+				if defender.latest.Jammer && level != "intermediate" {
+					t.Fatalf("%s armed the jammer: only the intermediate carries it", level)
 				}
 				current := map[*missile]bool{}
 				if defender.alive && defender.model != nil {
@@ -733,10 +733,10 @@ func TestRadarDetection(t *testing.T) {
 		t.Errorf("level at 60 nm paid %.3f of its range: the earth's curve is still above the horizon's dip", 1-d/clear)
 	}
 	low := flight.Vec3{Y: 300} // at 1,000 ft the horizon is 62 km off
-	if k := round.Clutter(low, curved(130000, 300)); k <= 0.5 {
+	if k := round.Clutter(i.environment, low, curved(130000, 300)); k <= 0.5 {
 		t.Errorf("a jet level with us at 130 km from 300 m: clutter %.2f, want the sea behind it", k)
 	}
-	if k := round.Clutter(low, curved(20000, 300)); k != 0 {
+	if k := round.Clutter(i.environment, low, curved(20000, 300)); k != 0 {
 		t.Errorf("a jet level with us at 20 km from 300 m: clutter %.2f, want the sky", k)
 	}
 	last := clear

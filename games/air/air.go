@@ -2640,7 +2640,7 @@ func (i *instance) scanned(a *craft, target int) (round.Target, bool) {
 	if math.Abs(math.Asin(clamp(line.Dot(a.model.Up()), -1, 1))) > radar_reach {
 		return round.Target{}, false // above or below anything the antenna's tilt and six bars reach
 	}
-	if span > i.detection(a, prey) || round.Notched(a.model.State.Position, prey.model.State.Position, prey.model.State.Velocity) {
+	if span > i.detection(a, prey) || round.Notched(i.environment, a.model.State.Position, prey.model.State.Position, prey.model.State.Velocity) {
 		return round.Target{}, false
 	}
 	return round.Target{Position: prey.model.State.Position, Velocity: prey.model.State.Velocity}, true
@@ -2791,7 +2791,7 @@ func (i *instance) fly_radar(m *missile, dt float64, tick uint64) bool {
 		// inconvenience — and the shooter's own display catching up with
 		// that truth (track memory, broken lock) is the EW task's, not this
 		// line's.
-		if !round.Masked(i.environment, shooter.model.State.Position, target.model.State.Position, target.model.State.Velocity) {
+		if !round.Notched(i.environment, shooter.model.State.Position, target.model.State.Position, target.model.State.Velocity) {
 			support = truth
 		}
 	}

@@ -225,27 +225,32 @@ const (
 )
 
 // Clutter is how far a target is seen against the sea from a radar at own, 0
-// to 1, in a frame level under the radar (+Y up, y its height): its line of
-// sight runs below the horizon, which dips further the higher the radar
-// flies. The world is the curved earth, so a distant target already sits
-// lower along the line for the curve. A jet at the same height, or a little
-// below at long range, has the sky behind it. The pilot's radar has the same
-// (radar.ts clutter).
-func Clutter(own flight.Vec3, target flight.Vec3) float64 {
+// to 1, both anywhere in the environment's frame. It is worked level under
+// the radar, by the earth's up and the radar's height there, never by the
+// frame's y, which is up and height only in the tangent frame under the radar
+// (the server's Earth-centred frame has neither): its line of sight runs
+// below the horizon, which dips further the higher the radar flies. The world
+// is the curved earth, so a distant target already sits lower along the line
+// for the curve. A jet at the same height, or a little below at long range,
+// has the sky behind it. The pilot's radar has the same (radar.ts clutter).
+func Clutter(environment flight.Environment, own flight.Vec3, target flight.Vec3) float64 {
+	theatre := environment.Theatre()
+	place := theatre.Place(own)
+	up := theatre.Normal(place)
 	sight := target.Subtract(own)
-	across := math.Hypot(sight.X, sight.Z)
-	below := math.Atan2(-sight.Y, across)
-	horizon := math.Acos(Earth / (Earth + math.Max(0, own.Y)))
+	rise := sight.Dot(up)
+	below := math.Atan2(-rise, sight.Subtract(up.Scale(rise)).Length())
+	horizon := math.Acos(Earth / (Earth + math.Max(0, place.Altitude)))
 	t := math.Max(0, math.Min(1, (below-horizon+Edge)/(2*Edge)))
 	return t * t * (3 - 2*t)
 }
 
 // Notched reports a target in the clutter notch of a radar or seeker at own,
-// in a frame level under it: seen against the sea, with its own speed along
-// the line of sight inside Notch. The pilot's radar has the same (radar.ts
-// notched).
-func Notched(own flight.Vec3, target flight.Vec3, velocity flight.Vec3) bool {
-	return Clutter(own, target) > 0.5 && Beaming(own, target, velocity)
+// both anywhere in the environment's frame: its own speed along the line of
+// sight inside Notch, and seen against the sea. The pilot's radar has the
+// same (radar.ts notched).
+func Notched(environment flight.Environment, own flight.Vec3, target flight.Vec3, velocity flight.Vec3) bool {
+	return Beaming(own, target, velocity) && Clutter(environment, own, target) > 0.5
 }
 
 // Beaming reports a target crossing the line of sight from a radar or seeker
@@ -256,14 +261,6 @@ func Beaming(own flight.Vec3, target flight.Vec3, velocity flight.Vec3) bool {
 	sight := target.Subtract(own)
 	reach := sight.Length()
 	return reach < 1 || math.Abs(velocity.Dot(sight.Scale(1/reach))) <= Notch
-}
-
-// Masked is Notched for a radar at own anywhere in the environment's frame:
-// worked level under the radar, where its horizon dips as its height says.
-func Masked(environment flight.Environment, own flight.Vec3, target flight.Vec3, velocity flight.Vec3) bool {
-	theatre := environment.Theatre()
-	into := flight.Between(theatre, theatre.Level(own))
-	return Notched(into.Point(own), into.Point(target), into.Vector(velocity))
 }
 
 // burns reports whether the seeker holds, or can take, the jet by its own
@@ -279,7 +276,7 @@ func (m *Model) burns(truth *Target, forward flight.Vec3) bool {
 	}
 	sight := m.relative(m.Position, truth.Position)
 	reach := sight.Length()
-	return reach <= Terminal && sight.Scale(1/math.Max(reach, 1)).Dot(forward) >= Gimbal && !Notched(m.Position, truth.Position, truth.Velocity)
+	return reach <= Terminal && sight.Scale(1/math.Max(reach, 1)).Dot(forward) >= Gimbal && !Notched(m.Environment, m.Position, truth.Position, truth.Velocity)
 }
 
 func (m *Model) relative(from flight.Vec3, to flight.Vec3) flight.Vec3 {
@@ -303,10 +300,10 @@ func (m *Model) cone() float64 {
 }
 
 // Sees reports whether the seeker would take a jet in truth's state now, in
-// the caller's frame: active, its battery live and not on a cloud, the jet
-// inside Activation and its cone, and out of the clutter notch - the rule its
-// step acquires by. A caller with several jets hands a Boresight round (#307)
-// one it sees.
+// the round's environment's frame, whatever frame that is: active, its
+// battery live and not on a cloud, the jet inside Activation and its cone,
+// and out of the clutter notch - the rule its step acquires by. A caller with
+// several jets hands a Boresight round (#307) one it sees.
 func (m *Model) Sees(truth Target) bool {
 	if m.Phase != Active || m.held > 0 || m.Life <= 0 {
 		return false
@@ -317,7 +314,7 @@ func (m *Model) Sees(truth Target) bool {
 		return false
 	}
 	air := m.Velocity.Subtract(m.Wind())
-	return sight.Dot(air) >= m.cone()*math.Max(reach, 1)*math.Max(air.Length(), 1) && !Notched(m.Position, truth.Position, truth.Velocity)
+	return sight.Dot(air) >= m.cone()*math.Max(reach, 1)*math.Max(air.Length(), 1) && !Notched(m.Environment, m.Position, truth.Position, truth.Velocity)
 }
 
 // Range is the distance to the current estimate.
@@ -473,7 +470,7 @@ func (m *Model) step(dt float64, support *Target, truth *Target) bool {
 		// Acquisition respects the clutter notch: a searching seeker cannot pick up a
 		// near-zero radial velocity return against the sea. An established Pitbull
 		// track holds through the notch, so beaming alone never breaks a lock.
-		if reach <= Activation && unit.Dot(forward) >= m.cone() && !Notched(m.Position, truth.Position, truth.Velocity) {
+		if reach <= Activation && unit.Dot(forward) >= m.cone() && !Notched(m.Environment, m.Position, truth.Position, truth.Velocity) {
 			// HUSKY: the seeker sees the target and becomes the estimate's
 			// source — datalink no longer matters. PITBULL at terminal range.
 			m.Estimate = truth.Position

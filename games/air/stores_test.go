@@ -1099,7 +1099,7 @@ func TestOpening(t *testing.T) {
 		for slot := 0; slot < 2; slot++ {
 			me, him := o.state(slot, o.Apart), o.state(1-slot, o.Apart)
 			line := him.Position.Subtract(me.Position).Normalize()
-			if probability(o.Apart, extent(line, him.Velocity, round.Clutter(me.Position, him.Position))) < 0.5 {
+			if probability(o.Apart, extent(line, him.Velocity, round.Clutter(flight.Environment{Frame: scene}, me.Position, him.Position))) < 0.5 { // the opening is charted in the scene
 				reached = false
 			}
 		}

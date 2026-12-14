@@ -4150,6 +4150,132 @@ func TestAcquireEarthCentred(t *testing.T) {
 	}
 }
 
+// radar_earth is radar_pair laid as the server lays a match, Earth-centred,
+// where y is up nowhere: at Midway its +Y points west and a jet's y is some
+// -258 km. Its radar jet is a human's, and compass poses it at the scene's
+// anchor, 3,000 m up with its nose on a heading (degrees from east toward
+// north), and the other jet the given distance out along that heading and
+// that high, flying a course read the same way.
+func radar_earth(t *testing.T) (i *instance, a *craft, own int, slot int, compass func(heading, distance, altitude, course float64)) {
+	t.Helper()
+	was := setting
+	setting.Frame, setting.Chart = flight.Frame{}, flight.Frame{}
+	t.Cleanup(func() { setting = was })
+	i, a, c, slot := radar_pair(t)
+	if !i.environment.Theatre().Same(flight.Earth) {
+		t.Fatalf("the session is laid in %v, want the Earth-centred frame", i.environment.Theatre())
+	}
+	a.bot = false // the reporting jet stands for a human
+	for s, k := range i.aircraft {
+		if k == a {
+			own = s
+		}
+	}
+	under := flight.Place{Latitude: scene.Latitude, Longitude: scene.Longitude, Altitude: 3000}
+	compass = func(heading, distance, altitude, course float64) {
+		angle := heading * math.Pi / 180
+		point, level := scene.Sea(distance*math.Cos(angle), -distance*math.Sin(angle))
+		laid(i, a, under, angle, 250)
+		laid(i, c, scene.Place(point.Add(level.Rotate(flight.Vec3{Y: altitude}))), course*math.Pi/180, 250)
+	}
+	return i, a, own, slot, compass
+}
+
+// TestHumanLockEarthCentred (#551): locks() holds every human's STT at the top
+// of the server's step, in the session's own frame, Earth-centred. Read off
+// the frame's y, the sea stood behind every jet east of the radar at Midway
+// and behind none west of it: a lock on a jet level with it to the east lost
+// a third of its range and one crossing it was starved by the notch, while a
+// jet crossing low over the sea to the west held. Each is read level under
+// the radar, whichever way it looks.
+func TestHumanLockEarthCentred(t *testing.T) {
+	i, a, own, slot, compass := radar_earth(t)
+	held := func(heading, distance, altitude, course float64, ticks uint64) bool {
+		compass(heading, distance, altitude, course)
+		i.Radar(own, 1, -1, 0) // each case a fresh lock
+		i.Radar(own, 2, slot, 0)
+		for tick := uint64(1); tick <= ticks; tick++ {
+			i.locks(tick)
+		}
+		return a.emitter == 2 && a.lock == slot
+	}
+	for _, heading := range []float64{0, 90, 180, 270} {
+		if !held(heading, 20000, 3000, heading+90, radar_memory+2) {
+			t.Errorf("looking %.0f degrees from east: a lock on a jet level with the radar 20 km out, crossing it with the sky behind him, was starved", heading)
+		}
+		if held(heading, 20000, 300, heading+90, radar_memory+2) {
+			t.Errorf("looking %.0f degrees from east: a lock on a jet crossing low over the sea 20 km out outlasted the radar's memory, the notch never starving it", heading)
+		}
+		if !held(heading, 90000, 3000, heading, 1) {
+			t.Errorf("looking %.0f degrees from east: a lock on a jet level with the radar 90 km out, going away, was dropped: with the sky behind him a lock holds him to 116 km", heading)
+		}
+	}
+}
+
+// TestTwsShotEarthCentred (#553): a human's TWS shot is taken where scanned
+// says his search paints the jet, judged in the session's own frame,
+// Earth-centred. Read off the frame's y, at Midway the notch refused a shot
+// at a jet crossing level with him to the east and the sea took a third of
+// the search's range there, while a jet crossing low over the sea to the west
+// painted. Each is read level under the radar, whichever way he looks.
+func TestTwsShotEarthCentred(t *testing.T) {
+	i, a, own, slot, compass := radar_earth(t)
+	painted := func(heading, distance, altitude, course float64) bool {
+		compass(heading, distance, altitude, course)
+		i.Radar(own, 1, -1, 0)
+		_, ok := i.scanned(a, slot)
+		return ok
+	}
+	for _, heading := range []float64{0, 90, 180, 270} {
+		if !painted(heading, 20000, 3000, heading+90) {
+			t.Errorf("looking %.0f degrees from east: his search does not paint a jet level with him 20 km out, crossing with the sky behind him", heading)
+		}
+		if painted(heading, 20000, 300, heading+90) {
+			t.Errorf("looking %.0f degrees from east: his search paints a jet crossing low over the sea 20 km out, in the notch", heading)
+		}
+		if !painted(heading, 80000, 3000, heading) {
+			t.Errorf("looking %.0f degrees from east: his search does not paint a jet level with him 80 km out, going away: with the sky behind him it paints one to 101 km", heading)
+		}
+	}
+}
+
+// TestFox3HuntsEarthCentred (#560): a VISUAL round hunting its boresight on the
+// server takes the jet its seeker sees, asked in the session's own frame,
+// Earth-centred: a jet crossing ahead of it level is taken, whichever way it
+// flies, and one crossing 5 degrees below its path, the sea behind him, is
+// not.
+func TestFox3HuntsEarthCentred(t *testing.T) {
+	earth := flight.Between(scene, flight.Earth)
+	up := earth.Vector(flight.Vec3{Y: 1})
+	for _, heading := range []float64{0, 90, 180, 270} {
+		for _, c := range []struct {
+			name  string
+			below float64 // degrees under the round's path
+			taken bool
+		}{{"level with it", 0, true}, {"against the sea", 5, false}} {
+			i := &instance{aircraft: map[int]*craft{}, environment: flight.Environment{Seed: 1}, missiles: true, started: true}
+			angle := heading * math.Pi / 180
+			path := earth.Vector(flight.Vec3{X: math.Cos(angle), Z: -math.Sin(angle)})
+			for slot := 0; slot < 2; slot++ {
+				m := flight.New(aircraft.Get("fa18c"), i.environment, flight.World{Sea: 0})
+				m.State = flight.Level(m, earth.Point(flight.Vec3{Y: 8000}), path, 260, 2500)
+				i.aircraft[slot] = &craft{model: m, alive: true, lock: -1}
+			}
+			i.release3(0, i.aircraft[0], -1, nil)
+			m := i.flying[len(i.flying)-1]
+			m.radar.Velocity = path.Scale(m.radar.Velocity.Length()) // flying level in still air, its circle about the level: the jet's alpha would tip it toward the sky
+			side := path.Cross(up).Normalize()
+			e := c.below * math.Pi / 180
+			line := path.Scale(math.Cos(e)).Subtract(up.Scale(math.Sin(e))).Normalize()
+			jet := &i.aircraft[1].model.State
+			jet.Position, jet.Velocity = m.radar.Position.Add(line.Scale(12000)), side.Scale(250)
+			if got := i.sought(m, 0); (got == 1) != c.taken {
+				t.Errorf("a round hunting %.0f degrees from east, a jet crossing 12 km ahead %s: took %d, want taken %v", heading, c.name, got, c.taken)
+			}
+		}
+	}
+}
+
 // TestStepSighted: the session takes the seeker's line from each batch's newest
 // sample, as it takes the status, and a batch whose newest sample has none
 // leaves the seeker on the nose cone.

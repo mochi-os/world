@@ -110,7 +110,7 @@ func aspect(line flight.Vec3, velocity flight.Vec3) float64 {
 // term by up to 3% of the range.
 func (i *instance) detection(a, c *craft) float64 {
 	line, _ := i.bearing(a.model.State.Position, c.model.State.Position)
-	return extent(line, c.model.State.Velocity, round.Clutter(a.model.State.Position, c.model.State.Position))
+	return extent(line, c.model.State.Velocity, round.Clutter(i.environment, a.model.State.Position, c.model.State.Position))
 }
 
 // extent is the detection edge for a target on this line, flying this velocity,
@@ -158,7 +158,7 @@ func (i *instance) painted(a, c *craft, tick uint64) bool {
 		return false
 	}
 	line, span := i.bearing(a.model.State.Position, c.model.State.Position)
-	if a.model.State.Attitude.Rotate(flight.Vec3{X: 1}).Dot(line) < round.Gimbal || round.Notched(a.model.State.Position, c.model.State.Position, c.model.State.Velocity) {
+	if a.model.State.Attitude.Rotate(flight.Vec3{X: 1}).Dot(line) < round.Gimbal || round.Notched(i.environment, a.model.State.Position, c.model.State.Position, c.model.State.Velocity) {
 		return false
 	}
 	if math.Abs(math.Asin(clamp(line.Y, -1, 1))-i.antenna(a, tick)) > radar_bars*radar_beam/2 {
@@ -209,7 +209,7 @@ func (i *instance) tracked(a, prey *craft, locked bool, tick uint64, notching *u
 	if locked {
 		reach *= radar_hold
 	}
-	starved := round.Notched(a.model.State.Position, prey.model.State.Position, prey.model.State.Velocity) || (prey.loud && span > round.Burnthrough)
+	starved := round.Notched(i.environment, a.model.State.Position, prey.model.State.Position, prey.model.State.Velocity) || (prey.loud && span > round.Burnthrough)
 	if !locked || !starved {
 		*notching = 0
 	} else if *notching == 0 {
