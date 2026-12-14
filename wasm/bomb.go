@@ -29,11 +29,12 @@ var (
 )
 
 // bombs_told is how many bombs one bomb_fall reports, and bomb_record the words
-// each takes there: its number, position, velocity and fate (0 falling, 1
-// burst, 2 dud). Sixteen jets carry four each at most.
+// each takes there: its number, position, velocity, fate (0 falling, 1 burst,
+// 2 dud) and whether it met something in the air (a jet it struck) rather than
+// the ground or the sea. Sixteen jets carry four each at most.
 const (
 	bombs_told  = 64
-	bomb_record = 8
+	bomb_record = 9
 )
 
 func bomb_exports() map[string]any {
@@ -137,6 +138,7 @@ func bomb_fall(this js.Value, arguments []js.Value) any {
 				at := 1 + n*bomb_record
 				out[at], out[at+1], out[at+2], out[at+3] = float64(b.Number), b.Position.X, b.Position.Y, b.Position.Z
 				out[at+4], out[at+5], out[at+6], out[at+7] = b.Velocity.X, b.Velocity.Y, b.Velocity.Z, float64(fate)
+				out[at+8] = flag(b.Aloft)
 				out[0]++
 			}
 			if fate == battle.Falling {

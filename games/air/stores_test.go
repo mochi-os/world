@@ -1930,7 +1930,7 @@ func TestBombBurst(t *testing.T) {
 		}
 		burst := bursts[0]
 		p := burst["position"].([]float64)
-		if altitude := i.environment.Theatre().Altitude(flight.Vec3{X: p[0], Y: p[1], Z: p[2]}); math.Abs(altitude) > 0.05 || burst["dud"] != c.dud || burst["number"] != uint64(1) || burst["slot"] != 0 {
+		if altitude := i.environment.Theatre().Altitude(flight.Vec3{X: p[0], Y: p[1], Z: p[2]}); math.Abs(altitude) > 0.05 || burst["dud"] != c.dud || burst["number"] != uint64(1) || burst["slot"] != 0 || burst["aloft"] != false {
 			t.Errorf("from %.0f m: burst %v, %.2f m above the sea", c.height, burst, altitude)
 		}
 	}

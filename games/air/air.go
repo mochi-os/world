@@ -2119,8 +2119,8 @@ func (i *instance) guns(dt float64, tick uint64) {
 
 // plunge flies the bombs in the air on a tick (#36), each still falling then
 // tested against the jets over its step (smash), and tells everyone of each one done, where it
-// met something and whether its fuze functioned there. A burst leaves its
-// cloud to spread (#33).
+// met something, whether that was in the air (a jet it struck) and whether its
+// fuze functioned there. A burst leaves its cloud to spread (#33).
 func (i *instance) plunge(dt float64) {
 	kept := i.bombs[:0]
 	for k := range i.bombs {
@@ -2135,7 +2135,7 @@ func (i *instance) plunge(dt float64) {
 			i.clouds = append(i.clouds, battle.Explode(b, i.environment))
 		}
 		i.events = append(i.events, map[string]any{"kind": "burst", "slot": b.Shooter, "number": b.Number, "store": b.Store,
-			"position": []float64{b.Position.X, b.Position.Y, b.Position.Z}, "dud": fate == battle.Dud})
+			"position": []float64{b.Position.X, b.Position.Y, b.Position.Z}, "dud": fate == battle.Dud, "aloft": b.Aloft})
 	}
 	i.bombs = kept
 }

@@ -484,7 +484,7 @@ func TestBombSmashesJets(t *testing.T) {
 		i.Events()
 		i.plunge(1.0 / 60)
 		bursts := kinds(i, "burst")
-		if len(bursts) != 1 || bursts[0]["dud"] == armed || len(i.clouds) != map[bool]int{false: 0, true: 1}[armed] {
+		if len(bursts) != 1 || bursts[0]["dud"] == armed || bursts[0]["aloft"] != true || len(i.clouds) != map[bool]int{false: 0, true: 1}[armed] {
 			t.Fatalf("armed %v: bursts %v, clouds %d", armed, bursts, len(i.clouds))
 		}
 		if armed {

@@ -64,8 +64,8 @@ func TestBombDrop(t *testing.T) {
 			t.Fatalf("told %v bombs, the first numbered %v", out[0], out[1])
 		}
 		if fate := battle.Fate(out[8]); fate != battle.Falling {
-			if fate != battle.Burst || theatre.Altitude(flight.Vec3{X: out[2], Y: out[3], Z: out[4]}) > 0.05 {
-				t.Errorf("fate %d at %v", fate, out[2:5])
+			if fate != battle.Burst || theatre.Altitude(flight.Vec3{X: out[2], Y: out[3], Z: out[4]}) > 0.05 || out[9] != 0 {
+				t.Errorf("fate %d at %v, aloft %v", fate, out[2:5], out[9])
 			}
 			if len(clouds) != 1 || clouds[0].Point != (flight.Vec3{X: out[2], Y: out[3], Z: out[4]}) || clouds[0].Shooter != 0 || clouds[0].Number != 4 {
 				t.Errorf("the burst left clouds %+v", clouds) // for bomb_harm (#33)
@@ -265,6 +265,11 @@ func TestBombHarmSmash(t *testing.T) {
 		out := harm(t, 1.0/60, false, target)
 		if struck := out[5] == 1 && out[7] == 0 && out[8] == 1 && falling[0].Met && falling[0].Aloft; struck == copied {
 			t.Errorf("copied %v: the bomb flying into the bandit struck %v, harm %v, met %v", copied, struck, out[4:9], falling[0].Met)
+		}
+		if !copied {
+			if out := fall(t, battle.Step); out[0] != 1 || battle.Fate(out[8]) != battle.Burst || out[9] != 1 {
+				t.Errorf("the bomb that struck the bandit was told %v, not as a burst in the air", out[:10])
+			}
 		}
 	}
 	for _, away := range []bool{false, true} {
