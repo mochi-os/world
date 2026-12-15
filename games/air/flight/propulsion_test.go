@@ -161,8 +161,8 @@ func TestRundownEncodes(t *testing.T) {
 // F404's flight idle a fifth above its ground idle. And at the flight idle
 // stop a jet in the landing configuration sheds speed fast enough to be on
 // speed by the Case I abeam: rolled out of the break at 214 kt, below 170 kt
-// 20 s later. At a 15% stop it was still at 188 kt, and the demonstration
-// pilot turned final 3 km astern.
+// 20 s later. At a 15% stop it was still at 188 kt, and a scripted pilot
+// flying the pattern turned final 3 km astern.
 func TestIdleThrust(t *testing.T) {
 	m := New(Fighter, Environment{Frame: scene, Chart: scene}, World{})
 	engine := &m.Airframe.Engines[0]
