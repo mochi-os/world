@@ -2652,16 +2652,29 @@ func (i *instance) scanned(a *craft, target int) (round.Target, bool) {
 	return round.Target{Position: prey.model.State.Position, Velocity: prey.model.State.Velocity}, true
 }
 
-// followed reports whether a human's TWS trackfile on target still supports a
-// round he fired at it (#270): his client still reports the track, and his
-// search can paint the jet, as the single player's trackfile supports his
-// round there. Never a teammate's: a VISUAL round takes whatever jet is in its
-// field, and a datalink would steer it onto him.
-func (i *instance) followed(a *craft, target int) bool {
-	if b := i.aircraft[target]; b == nil || !hostile(a, b) || !slices.Contains(a.status.tracks, target) {
+// followed reports whether a TWS trackfile on target still supports a round
+// fired at it: a human's (#270), his client still reporting the track and his
+// search able to paint the jet, as the single player's trackfile supports his
+// round there; and a bot's of a tier that shoots from TWS (#313), its search
+// track fresh and the jet out of the notch. Never a teammate's: a VISUAL
+// round takes whatever jet is in its field, and a datalink would steer it
+// onto him.
+func (i *instance) followed(a *craft, target int, tick uint64) bool {
+	b := i.aircraft[target]
+	if b == nil || !hostile(a, b) {
 		return false
 	}
-	_, ok := i.scanned(a, target) // a bot's search is not a TWS: scanned refuses it
+	if a.bot {
+		if a.brain == nil || !pressing(a.brain.skill.library).tws || b.model == nil {
+			return false
+		}
+		_, ok := i.searched(a, target, tick)
+		return ok && !round.Notched(i.environment, a.model.State.Position, b.model.State.Position, b.model.State.Velocity)
+	}
+	if !slices.Contains(a.status.tracks, target) {
+		return false
+	}
+	_, ok := i.scanned(a, target) // a bot's search is not a human's TWS: scanned refuses it
 	return ok
 }
 
@@ -2787,7 +2800,7 @@ func (i *instance) fly_radar(m *missile, dt float64, tick uint64) bool {
 		// jets stepped and flies after they have (pursue reads the same way).
 		truth = &round.Target{Position: target.model.State.Position.Subtract(target.model.State.Velocity.Scale(dt)), Velocity: target.model.State.Velocity}
 	}
-	if shooter := i.aircraft[m.shooter]; shooter == m.launcher && shooter.alive && shooter.deaths == m.deaths && truth != nil && hostile(shooter, target) && ((shooter.emitter == 2 && shooter.lock == m.target && shooter.fed()) || i.followed(shooter, m.target)) { // a lock on memory paints nothing: the round flies on its last estimate; a human's TWS trackfile on him supports it as his STT would (#270); and a shooter respawned supports nothing he fired before he died
+	if shooter := i.aircraft[m.shooter]; shooter == m.launcher && shooter.alive && shooter.deaths == m.deaths && truth != nil && hostile(shooter, target) && ((shooter.emitter == 2 && shooter.lock == m.target && shooter.fed()) || i.followed(shooter, m.target, tick)) { // a lock on memory paints nothing: the round flies on its last estimate; a TWS trackfile on him supports it as his STT would (#270, #313); and a shooter respawned supports nothing he fired before he died
 		// The datalink is only as good as the shooter's radar, and that
 		// radar has the same clutter notch the seeker does (#29): a beamed
 		// target seen against the sea has its return in the rejection gate

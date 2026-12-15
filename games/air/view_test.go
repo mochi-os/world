@@ -60,7 +60,7 @@ func TestBrainRemembersEverything(t *testing.T) {
 		"brain.prey[].blown", "brain.prey[].nose", "brain.prey[].position", "brain.prey[].swing", "brain.prey[].velocity",
 		"brain.residual", "brain.ring.centre", "brain.ring.drift", "brain.ring.normal",
 		"brain.routine.away", "brain.routine.beam", "brain.routine.course", "brain.routine.incoming", "brain.routine.side", "brain.routine.velocity",
-		"brain.sampleP", "brain.sampleV", "brain.sampleW",
+		"brain.sampleP", "brain.sampleV", "brain.sampleW", "brain.sightings[][].own",
 	}
 	sort.Strings(carried)
 	if !reflect.DeepEqual(found, carried) {
@@ -77,7 +77,7 @@ func TestRebaseCarriesMemories(t *testing.T) {
 	p := func(k float64) flight.Vec3 { return flight.Vec3{X: 1000 + k, Y: 3000 - k, Z: -500 + 2*k} }
 	shared := &track{position: p(1), velocity: p(2), swing: p(3), nose: p(4), blown: p(5)}
 	b := &brain{known: map[int]*track{3: shared}, prey: shared, pictured: &track{position: p(6)},
-		lane: p(7), residual: p(8), aim: p(9), sampleP: p(10), sampleV: p(11), sampleW: p(12), beam: p(13),
+		lane: p(7), residual: p(8), aim: p(9), sampleP: p(10), sampleV: p(11), sampleW: p(12), beam: p(13), sightings: map[uint64]*sighting{7: {own: p(25)}},
 		ring:    orbit{centre: p(14), normal: p(15), drift: p(16)},
 		routine: routine{beam: p(17), incoming: p(18), side: p(19), course: p(20), velocity: p(21), away: p(22)},
 		journal: &journal{pending: []pending{{point: p(23)}}, path: []flight.Vec3{p(24)}}}
@@ -98,6 +98,7 @@ func TestRebaseCarriesMemories(t *testing.T) {
 	near("the routine's course", b.routine.course, r.Vector(p(20)))
 	near("a forecast's point", b.journal.pending[0].point, r.Point(p(23)))
 	near("the traced path", b.journal.path[0], r.Point(p(24)))
+	near("a launch sighting's place", b.sightings[7].own, r.Point(p(25)))
 }
 
 // TestEchoFollowsTheFrame: a radar's last fed echo is a point and a velocity

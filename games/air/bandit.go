@@ -21,12 +21,16 @@ import (
 )
 
 type Bandit struct {
-	arena *instance
-	craft *craft
-	tick  uint64
-	tank  float64       // spawn fuel, kg: the player's own load, so the single-player joust is fought on equal tanks
-	aim   *round.Target // what the AMRAAM it launched this frame was handed of the player: nil for none, or a round sent with its seeker live
+	arena    *instance
+	craft    *craft
+	tick     uint64
+	tank     float64       // spawn fuel, kg: the player's own load, so the single-player joust is fought on equal tanks
+	aim      *round.Target // what the AMRAAM it launched this frame was handed of the player: nil for none, or a round sent with its seeker live
+	declared int           // the rounds the client declared (Menace), first in the arena's list: the brain's own launches follow them
 }
+
+// Stride is the menace wire's words per round (Menace).
+const Stride = 10
 
 // NewBandit builds the harness. Unknown levels fly as expert. `missiles` says
 // whether the PLAYER can shoot, which the bandit's defensive doctrine reacts to
@@ -152,17 +156,25 @@ func (b *Bandit) Radiate(loud bool) {
 	b.arena.aircraft[0].loud = loud
 }
 
-// Menace declares every missile in the air, eight words each: position,
-// velocity, shooter (0 player, 1 bandit), phase (-1 live heater, -2 already
-// beaten, else the radar round's guidance phase). Rebuilt every frame.
+// Menace declares every missile in the air, ten words each (Stride):
+// position, velocity, shooter (0 player, 1 bandit), phase (-1 live heater, -2
+// already beaten, else the radar round's guidance phase), the round's number
+// and its seconds since launch. Rebuilt every frame. The number is the
+// client's own for the round, the same every frame it flies (#313): the brain
+// keys what it holds of a round by it - its sighting of the launch, its
+// notice of a heater, the lapse it drew for the beam - and a server bot's
+// rounds carry theirs from the launch. Declared without, every round read as
+// the first, and the reach the expert judged for the first round it saw fired
+// it judged for each round after.
 func (b *Bandit) Menace(words []float64) {
 	b.arena.flying = b.arena.flying[:0]
-	for at := 0; at+8 <= len(words); at += 8 {
+	for at := 0; at+Stride <= len(words); at += Stride {
 		shooter := 0
 		if words[at+6] > 0.5 {
 			shooter = 1
 		}
-		m := &missile{shooter: shooter, target: 1 - shooter, life: missile_life,
+		age := max(0, words[at+9])
+		m := &missile{shooter: shooter, target: 1 - shooter, life: missile_life, number: uint64(max(0, words[at+8])),
 			position: flight.Vec3{X: words[at], Y: words[at+1], Z: words[at+2]},
 			velocity: flight.Vec3{X: words[at+3], Y: words[at+4], Z: words[at+5]}}
 		if phase := int(words[at+7]); phase >= 0 {
@@ -176,14 +188,16 @@ func (b *Bandit) Menace(words []float64) {
 			// zero deliberately: the client sends no remaining-propellant
 			// word, and re-boosting a round that is already coasting would
 			// flatter its arrival speed (measured: it changes no verdict at
-			// 3, 12 or 30 km, so this is honesty, not tuning).
-			m.radar = &round.Model{Phase: phase, Position: m.position, Velocity: m.velocity,
-				Life: round.Battery, Fuel: 0, Environment: b.craft.model.Environment, Clock: b.craft.model.State.Time} // the player's air, which Air gave the bandit's jet
+			// 3, 12 or 30 km, so this is honesty, not tuning). Its battery
+			// is what its flight has left of it, and its time the flight's.
+			m.radar = &round.Model{Phase: phase, Position: m.position, Velocity: m.velocity, Time: age,
+				Life: max(0, round.Battery-age), Fuel: 0, Environment: b.craft.model.Environment, Clock: b.craft.model.State.Time} // the player's air, which Air gave the bandit's jet
 		} else if phase <= -2 {
 			m.loose = true // seduced onto a flare, or gimballed off and gone ballistic
 		}
 		b.arena.flying = append(b.arena.flying, m)
 	}
+	b.declared = len(b.arena.flying)
 }
 
 // Coast flies a dead bandit for one frame: no thinking, stick free so the FCS
@@ -219,8 +233,8 @@ func (b *Bandit) Step() (fire bool, flare bool, launch bool, heater bool, chaff 
 		}
 		if event["kind"] == "fox3" {
 			launch = true
-			number, _ := event["number"].(uint64) // the event's own round: a heater the same think launched after it has counted on past it
-			for _, m := range b.arena.flying {
+			number, _ := event["number"].(uint64)                                     // the event's own round: a heater the same think launched after it has counted on past it
+			for _, m := range b.arena.flying[min(b.declared, len(b.arena.flying)):] { // its own launches, never a round the client declared under the client's numbers (#313)
 				if m.number == number && m.radar != nil && m.radar.Phase == round.Midcourse { // the round just launched, sent with an estimate
 					b.aim = &round.Target{Position: m.radar.Estimate, Velocity: m.radar.Drift}
 				}
@@ -335,8 +349,11 @@ func (b *Bandit) Emitter() int { return b.craft.emitter }
 // on memory: what its radar shows and the recording says.
 func (b *Bandit) Locked() bool { return b.craft.emitter == 2 && b.craft.lock == 0 }
 
-// Fed reports whether the bandit's STT holds the player and was fed this
-// tick: the datalink truth for a bandit-shot round the client is flying. A
-// lock the notch or a jammer starves coasts on memory, and paints nothing a
-// round could be told.
-func (b *Bandit) Fed() bool { return b.Locked() && b.craft.brain.notching == 0 }
+// Fed reports whether the bandit's radar supports a round at the player this
+// tick: the datalink truth for a bandit-shot round the client is flying. Its
+// STT holding him, fed: a lock the notch or a jammer starves coasts on
+// memory, and paints nothing a round could be told; or the search track the
+// expert and the superhuman shoot from (#313), fresh and out of the notch.
+func (b *Bandit) Fed() bool {
+	return b.Locked() && b.craft.brain.notching == 0 || b.arena.followed(b.craft, 0, b.tick)
+}

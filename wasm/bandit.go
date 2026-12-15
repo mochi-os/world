@@ -25,7 +25,7 @@ var (
 	bandit *air.Bandit
 	mirror [flight.Size + 1]float64     // player state + a flags word (1 firing, 2 alive, 4 the jammer radiating)
 	back   [flight.Size + extra]float64 // bandit state out, plus the instrument tail at the ownship's own indices: alpha, beta, nz, mach, cas, and the centre of mass (the three between and the rest after unused)
-	shots  [64]float64                  // up to eight rounds in the air, eight words each: position, velocity, shooter, phase
+	shots  [8 * air.Stride]float64      // up to eight rounds in the air, air.Stride words each: position, velocity, shooter, phase, number, age
 	handed [6]float64                   // what the bandit's AMRAAM launched this frame was handed of the player: position, velocity
 )
 
@@ -98,8 +98,8 @@ func bandit_mirror(this js.Value, arguments []js.Value) any {
 	return ""
 }
 
-// bandit_menace declares the player's missiles chasing the bandit: count
-// missiles of eight words each (position, velocity, shooter, phase).
+// bandit_menace declares the missiles in the air: count missiles of
+// air.Stride words each (position, velocity, shooter, phase, number, age).
 func bandit_menace(this js.Value, arguments []js.Value) any {
 	if bandit == nil {
 		return "uninitialised"
@@ -108,8 +108,8 @@ func bandit_menace(this js.Value, arguments []js.Value) any {
 	if count > 8 {
 		count = 8
 	}
-	receive(arguments[0], shots[:count*8])
-	bandit.Menace(shots[:count*8])
+	receive(arguments[0], shots[:count*air.Stride])
+	bandit.Menace(shots[:count*air.Stride])
 	return ""
 }
 

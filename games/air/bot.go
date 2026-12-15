@@ -690,7 +690,6 @@ type brain struct {
 	struck    uint64      // last tick a round of mine hit anyone — the signal that a conversion is actually wounding
 	finished  uint64      // tick a finish was evicted for not wounding — its re-entry cooldown
 	promise   float64     // the winning rehearsal's mean OFFENCE at the last re-plan (0..1): how much of the best line available is a gun solution
-	countered uint64      // tick of the last counter-fire shot: one round per threat episode
 	nearing   float64     // closure EMA, m/s: is the pursuit actually gaining
 	spanned   float64     // last range, for the closure trend
 	gauged    uint64      // tick of that range
@@ -713,6 +712,13 @@ type brain struct {
 	beam      flight.Vec3 // the held beam heading between re-squares: it DRIFTS as the LOS rotates, which is the characterised pilot failure
 	askew     float64     // this engagement's beam error sample, radians (the geometry-tolerance dial)
 	lapse     bool        // this engagement reverts to drag (the seeded lapse: some defences simply fail)
+
+	sightings map[uint64]*sighting // what the expert and the superhuman held of each radar round's launch at them, by its number (hunt.go): the reach they judge it by
+	heard     map[uint64]uint64    // the tick each radar round fired at it this life was first known, by its number (assail, hunt.go): fired upon once it holds one, and a round to answer for each
+	woken     map[uint64]uint64    // the tick each was first heard with its seeker awake: its time to go, reckoned from the seeker's activation range
+	answered  int                  // the rounds it has answered with one of its own this life
+	stoked    bool                 // the BVR legs' energy floor (stoke, hunt.go): the burner is lit until the jet is back to corner
+
 	contact   flight.Vec3 // last place a BVR contact was held (hunt.go): the fight's address when the picture goes dark
 	contacted uint64      // tick of that memory; a defence drops both radars into each other's notch at once, and without this the pair politely flies apart forever
 	notching  uint64      // tick this bot's STT was starved, by the notch or a jammer outside burnthrough, 0 while it tracks: the lock coasts radar_memory on memory, then drops
@@ -781,6 +787,8 @@ func (b *brain) reborn() {
 	b.prey = nil
 	b.known = map[int]*track{}
 	b.routine = routine{}
+	b.sightings, b.stoked = nil, false // a launch seen in the last life was seen from a jet that is gone
+	b.heard, b.woken, b.answered = nil, nil, 0
 }
 
 // pressing reports whether the advantage has been held long enough to finish
@@ -1022,11 +1030,16 @@ func (i *instance) ponder(slot int, a *craft, tick uint64) {
 			b.demand.Law, b.demand.Corner, b.demand.Capped = b.g, b.g, b.g // a bypass that never reached polish(): its raw command is the whole stack
 		}
 	}
-	if b.journal != nil {
-		i.chronicle(slot, a, tick) // every tick, not every decision: a forecast settled up to a cadence late is wrong by however far he flew meanwhile
-	}
 	i.trigger(slot, a, tick) // the shot is a reflex, not a plan: every tick, whatever the cadence
 	i.hunt(slot, a, tick)    // BVR radar, DLZ shot, crank, and defence (hunt.go): inert without AMRAAMs aboard or radar rounds inbound
+	if b.journal != nil {
+		// Every tick, not every decision: a forecast settled up to a cadence late
+		// is wrong by however far he flew meanwhile. After hunt, so a bypass is
+		// journalled only when it is flown: a defence that overrides the rebuild
+		// decide() chose leaves the jet notching, and the bypass never happened
+		// (#313).
+		i.chronicle(slot, a, tick)
+	}
 	if b.mode == "script" {
 		a.latest = i.drive(slot, a, tick)
 	} else {

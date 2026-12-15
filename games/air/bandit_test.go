@@ -118,41 +118,46 @@ func TestBanditShootsTheJammer(t *testing.T) {
 
 // TestBanditBvr: the SP bandit flies the same BVR brain the server does - the
 // open class arms it, its radar acquires beyond visual range, a DLZ shot leaves
-// the rail, and the guns class stays byte-inert.
+// the rail, and the guns class stays byte-inert. The intermediate shoots off
+// its STT; the expert off its search track, lighting no STT the pilot's
+// warning receiver would hear, and its search supports the round (#313).
 func TestBanditBvr(t *testing.T) {
-	b := NewBandit("expert", 3, "", false, true, "open", 0, false)
-	if b.craft.amraams == 0 {
-		t.Fatal("open-class bandit spawned without AMRAAMs")
-	}
-	b.Spawn(flight.Vec3{X: 25000, Y: 6096}, flight.Vec3{X: -272})
-
 	environment := flight.Environment{Frame: scene, Chart: scene, Seed: 3}
-	player := flight.New(aircraft.Get("fa18c"), environment, flight.World{Sea: sea})
-	player.State = flight.Level(player, flight.Vec3{X: 0, Y: 6096}, flight.Vec3{X: 1}, 272, fuel)
-	words := make([]float64, flight.Size)
+	fly := func(level string) (*Bandit, *flight.Model, []float64, uint64, uint64) {
+		b := NewBandit(level, 3, "", false, true, "open", 0, false)
+		if b.craft.amraams == 0 {
+			t.Fatal("open-class bandit spawned without AMRAAMs")
+		}
+		b.Spawn(flight.Vec3{X: 25000, Y: 6096}, flight.Vec3{X: -272})
+		player := flight.New(aircraft.Get("fa18c"), environment, flight.World{Sea: sea})
+		player.State = flight.Level(player, flight.Vec3{X: 0, Y: 6096}, flight.Vec3{X: 1}, 272, fuel)
+		words := make([]float64, flight.Size)
+		launched, stt := uint64(0), uint64(0)
+		for tick := uint64(1); tick <= 60*120 && launched == 0; tick++ {
+			player.State.Position = player.State.Position.Add(player.State.Velocity.Scale(1.0 / 60))
+			player.State.Encode(words)
+			b.Mirror(words, false, true, false)
+			b.Menace(nil)
+			_, _, launch, _, _ := b.Step()
+			if b.craft.emitter == 2 && stt == 0 {
+				stt = tick
+			}
+			if launch {
+				launched = tick
+			}
+		}
+		if launched == 0 {
+			t.Fatalf("the %s bandit never launched in two minutes with the player inside its DLZ", level)
+		}
+		return b, player, words, launched, stt
+	}
 
-	launched, stt := uint64(0), uint64(0)
-	for tick := uint64(1); tick <= 60*120 && launched == 0; tick++ {
-		player.State.Position = player.State.Position.Add(player.State.Velocity.Scale(1.0 / 60))
-		player.State.Encode(words)
-		b.Mirror(words, false, true, false)
-		b.Menace(nil)
-		_, _, launch, _, _ := b.Step()
-		if b.craft.emitter == 2 && stt == 0 {
-			stt = tick
-		}
-		if launch {
-			launched = tick
-		}
-	}
+	b, _, _, _, stt := fly("intermediate")
 	if stt == 0 {
-		t.Fatal("the bandit never built an STT on a hot player 25 km out")
-	}
-	if launched == 0 {
-		t.Fatal("the bandit never launched in two minutes with the player inside its DLZ")
+		t.Fatal("the intermediate never built an STT on a hot player 25 km out")
 	}
 	if !b.Locked() {
-		t.Fatal("Locked() false at the moment of a datalinked launch")
+		t.Fatal("Locked() false at the moment of the intermediate's datalinked launch")
 	}
 	if !b.Fed() {
 		t.Fatal("Fed() false at a datalinked launch on a hot player: the round would fly unsupported")
@@ -163,14 +168,25 @@ func TestBanditBvr(t *testing.T) {
 	}
 	b.craft.brain.notching = 0
 	if b.Emitter() != 2 {
-		t.Fatalf("Emitter() reads %d at launch; the RWR would miss the hard lock", b.Emitter())
+		t.Fatalf("Emitter() reads %d at the intermediate's launch; the RWR would miss the hard lock", b.Emitter())
+	}
+
+	b, player, words, launched, stt := fly("expert")
+	if stt != 0 {
+		t.Errorf("the expert lit an STT at %.1f s, beyond the seam: it shoots from TWS", float64(stt)/60)
+	}
+	if b.Locked() || b.Emitter() != 1 {
+		t.Errorf("at the expert's launch Locked() reads %v and Emitter() %d: want a search, which the RWR hears as no lock", b.Locked(), b.Emitter())
+	}
+	if !b.Fed() {
+		t.Fatalf("Fed() false at the expert's launch at %.1f s off its search track: the round would fly unsupported", float64(launched)/60)
 	}
 
 	// The look: while the client reports the bandit's own round in
 	// midcourse, no second round may leave; once it reports pitbull, the
 	// next shot frees. Eight words: position, velocity, shooter, phase.
 	stub := func(phase float64) []float64 {
-		return []float64{12000, 6000, 0, -800, 0, 0, 1, phase}
+		return []float64{12000, 6000, 0, -800, 0, 0, 1, phase, 1, 0}
 	}
 	for tick := uint64(0); tick < 60*10; tick++ {
 		player.State.Position = player.State.Position.Add(player.State.Velocity.Scale(1.0 / 60))

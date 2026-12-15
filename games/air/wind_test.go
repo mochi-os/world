@@ -2640,7 +2640,7 @@ func TestBreakReadsTheAir(t *testing.T) {
 			b.Mirror(words, false, true, false)
 			round := carried.Add(from.Scale(2500))
 			v := from.Scale(-600).Add(flight.Wind(round, s.Time, air))
-			b.Menace([]float64{round.X, round.Y, round.Z, v.X, v.Y, v.Z, 0, -1})
+			b.Menace([]float64{round.X, round.Y, round.Z, v.X, v.Y, v.Z, 0, -1, 1, 0})
 			b.Step()
 		}
 		return b.craft.brain.routine.beam

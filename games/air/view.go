@@ -225,6 +225,9 @@ func (b *brain) rebase(r flight.Rigid) {
 	vector(&b.sampleW)
 	vector(&b.beam)
 	point(&b.contact)
+	for _, s := range b.sightings {
+		point(&s.own) // its pictured round names its own frame, and beaten carries it
+	}
 	point(&b.ring.centre)
 	vector(&b.ring.normal)
 	vector(&b.ring.drift)

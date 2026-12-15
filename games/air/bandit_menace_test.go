@@ -7,6 +7,7 @@
 package air
 
 import (
+	"math"
 	"testing"
 
 	"world/games/air/aircraft"
@@ -14,10 +15,10 @@ import (
 	"world/games/air/round"
 )
 
-// menace builds one round's eight words for the wire: position, velocity,
-// shooter, phase.
+// menace builds one round's words for the wire (Stride): position, velocity,
+// shooter, phase, and the round numbered 1, declared at its launch.
 func menace(position, velocity flight.Vec3, shooter int, phase float64) []float64 {
-	return []float64{position.X, position.Y, position.Z, velocity.X, velocity.Y, velocity.Z, float64(shooter), phase}
+	return []float64{position.X, position.Y, position.Z, velocity.X, velocity.Y, velocity.Z, float64(shooter), phase, 1, 0}
 }
 
 // TestMenaceBeaten pins the sentinel the single-player wire carries for a
@@ -157,5 +158,79 @@ func TestMenaceCarriesABattery(t *testing.T) {
 	target := round.Target{Position: bandit.craft.model.State.Position, Velocity: bandit.craft.model.State.Velocity}
 	if !round.Lethal(*m, target, 0.2) {
 		t.Error("a head-on round at 12 km was judged not credible: the gate is still inert")
+	}
+}
+
+// TestMenaceNumbersEachRound: single player declares each round under the
+// client's own number for it and its time since launch (#313), and the
+// superhuman's reach judgement keys and dates them as a server bot's: a
+// sighting of each launch it hears, and none of a round first declared long
+// after it left the rail. Declared without, every round read as the first,
+// and the reach judged for the first round fired was judged for every round
+// after it.
+func TestMenaceNumbersEachRound(t *testing.T) {
+	b := NewBandit("superhuman", 1, "", false, true, "open", 0, false)
+	const height = 7600
+	b.Spawn(flight.Vec3{Y: height}, flight.Vec3{Z: 250})
+	environment := flight.Environment{Frame: scene, Chart: scene, Seed: 1}
+	player := flight.New(aircraft.Get("fa18c"), environment, flight.World{Sea: sea})
+	shooter := flight.Vec3{X: -60000, Y: height}
+	player.State = flight.Level(player, shooter, flight.Vec3{X: 1}, 250, fuel)
+	words := make([]float64, flight.Size)
+	player.State.Encode(words)
+	b.Mirror(words, false, true, true) // his STT on the bandit: each launch is heard
+	rail := flight.Vec3{X: 280}
+	declare := func(tick uint64, rounds ...[]float64) {
+		var all []float64
+		for _, r := range rounds {
+			all = append(all, r...)
+		}
+		b.Menace(all)
+		b.craft.brain.known[0] = &track{when: tick, position: shooter, velocity: flight.Vec3{X: 250}}
+		b.arena.defend(1, b.craft, tick)
+	}
+	at := func(number, age float64) []float64 {
+		return []float64{shooter.X, shooter.Y, shooter.Z, rail.X, rail.Y, rail.Z, 0, float64(round.Midcourse), number, age}
+	}
+	declare(600, at(41, 0))
+	declare(601, at(41, 1.0/60), at(73, 0))
+	declare(602, at(41, 2.0/60), at(73, 1.0/60), at(105, 3))
+	ages := map[uint64]float64{41: 2.0 / 60, 73: 1.0 / 60, 105: 3}
+	for _, m := range b.arena.flying {
+		if age := ages[m.number]; math.Abs(m.radar.Time-age) > 1e-9 || math.Abs(m.radar.Life-(round.Battery-age)) > 1e-9 {
+			t.Errorf("round %d reads %.3f s since launch and %.3f s of battery, want %.3f and %.3f", m.number, m.radar.Time, m.radar.Life, age, round.Battery-age)
+		}
+	}
+	for number, pictured := range map[uint64]bool{41: true, 73: true, 105: false} {
+		s := b.craft.brain.sightings[number]
+		if s == nil {
+			t.Errorf("round %d: no sighting held under its number", number)
+			continue
+		}
+		if (s.pictured != nil) != pictured {
+			t.Errorf("round %d: pictured %v, want %v", number, s.pictured != nil, pictured)
+		}
+	}
+	if first, second := b.craft.brain.sightings[41], b.craft.brain.sightings[73]; first != nil && second != nil && first == second {
+		t.Error("two rounds share one sighting")
+	}
+}
+
+// TestBanditAimIsItsOwn: the round the brain fires this frame is found among
+// its own launches, never among the rounds the client declared (#313): those
+// carry the client's numbers, which may be the number the arena hands the
+// launch. A VISUAL shot is handed nothing, and must not be handed a declared
+// round's estimate.
+func TestBanditAimIsItsOwn(t *testing.T) {
+	b := NewBandit("novice", 3, "", false, true, "open", 0, false)
+	b.Spawn(flight.Vec3{X: 25000, Y: 6096}, flight.Vec3{X: -272})
+	next := float64(b.arena.launched + 1)
+	b.Menace([]float64{12000, 6000, 0, -800, 0, 0, 1, float64(round.Midcourse), next, 4}) // its own first round, in midcourse
+	b.arena.release3(1, b.craft, -1, nil)
+	if _, _, launch, _, _ := b.Step(); !launch {
+		t.Fatal("the step reported no launch")
+	}
+	if aim, ok := b.Aim(); ok {
+		t.Errorf("a VISUAL shot was handed %+v: the estimate of a round the client declared under its number", aim.Position)
 	}
 }

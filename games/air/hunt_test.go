@@ -1111,12 +1111,18 @@ func TestRadarHold(t *testing.T) {
 	}
 }
 
-// TestRadarCounterfire: the counter-shot a withholding tier takes under an
-// inbound round needs a lock the same radar can hold - none on a target in the
-// notch, which a beam puts it in, and one on a target running straight away.
+// TestRadarCounterfire: a bot forced onto the defensive answers each round it
+// knows was fired at it with one of its own before it turns away (#313). The
+// machine, which shoots from TWS, fires off its search track and lights no
+// STT, and holds its fire on a stale track; the intermediate fires off its STT,
+// which a target in the notch denies it, or off its search track against a
+// jammer (#266). One answer a round, a second from its last launch, and none
+// from the novice, or at a track carried on behind the jet past his turn. Off
+// the nose the reach shrinks, to three quarters of the zone at the cone's edge.
 func TestRadarCounterfire(t *testing.T) {
-	shot := func(velocity flight.Vec3, x float64, height float64) bool {
-		i, c, a, self := radar_pair(t) // the machine withholds: it is the one that counterfires, at the novice
+	var carried *flight.Vec3 // where its search track has him, when not where he is
+	answer := func(library int, position, velocity flight.Vec3, painted uint64, jamming bool) (*instance, *craft, bool) {
+		i, c, a, self := radar_pair(t) // the machine answers the novice
 		slot := -1
 		for _, s := range i.slots() {
 			if i.aircraft[s] == c {
@@ -1124,23 +1130,104 @@ func TestRadarCounterfire(t *testing.T) {
 			}
 		}
 		i.merged = true
+		a.brain.skill.library = library
 		a.model.State.Position, a.model.State.Velocity, a.model.State.Attitude = flight.Vec3{Y: 3000}, flight.Vec3{X: 250}, flight.Quat{W: 1}
-		park(c, flight.Vec3{X: x, Y: height}, velocity)
+		a.emitter, a.lock = 1, -1
+		park(c, position, velocity)
+		c.latest.Jammer, c.loud = jamming, jamming
 		a.brain.target, a.brain.alerted = slot, 1
+		a.brain.known[slot] = &track{when: 100, position: c.model.State.Position, velocity: c.model.State.Velocity, painted: painted}
+		if carried != nil {
+			a.brain.known[slot].position = *carried
+		}
 		inbound := round.New(flight.Vec3{X: -4000, Y: 3000}, flight.Vec3{X: 900}, nil, flight.Environment{Frame: scene, Chart: scene}, 0) // an active round closing from behind
-		i.flying = append(i.flying, &missile{radar: inbound, shooter: slot, target: self, position: inbound.Position, velocity: inbound.Velocity, life: 60})
+		i.flying = append(i.flying, &missile{radar: inbound, shooter: slot, target: self, position: inbound.Position, velocity: inbound.Velocity, life: 60, number: 1})
 		before := a.amraams
+		i.assail(self, a, 100)
 		i.counterfire(self, a, 100)
-		return a.brain.countered == 100 && (a.amraams < before || i.cheat.ammunition)
+		return i, a, a.brain.answered == 1 && a.amraams < before
 	}
-	if shot(flight.Vec3{Z: 250}, 10000, 300) {
-		t.Error("counterfired on a beaming target against the sea: it sits in the notch")
+	off := flight.Vec3{X: math.Cos(55 * math.Pi / 180), Z: math.Sin(55 * math.Pi / 180)} // 55 degrees off the nose, inside the cone it scans
+	closing := off.Scale(-250)                                                           // coming at it down the line
+	reach := func(span float64) float64 {
+		_, a, _ := answer(4, off.Scale(span).Add(flight.Vec3{Y: 3000}), closing, 0, false)
+		return round.Ladder(fired(a), round.Target{Position: off.Scale(span).Add(flight.Vec3{Y: 3000}), Velocity: closing}, a.model.Environment, a.model.State.Time).Max
 	}
-	if !shot(flight.Vec3{X: 250}, 6000, 3000) {
-		t.Error("no counter-shot at a target running straight away at 6 km: out of the notch, inside the zone")
+	away, beam := flight.Vec3{X: 250}, flight.Vec3{Z: 250}
+	i, a, fired := answer(4, flight.Vec3{X: 12000, Y: 3000}, away, 101, false)
+	if !fired {
+		t.Fatal("the machine did not answer a round at it with the target 12 km off on its search track")
 	}
-	// A jammer outside burnthrough denies the lock the counter-shot would ride
-	// on: it goes from the search track (#266), and lights no STT.
+	if a.emitter == 2 {
+		t.Error("the machine's answer lit an STT: it shoots from TWS")
+	}
+	before := a.amraams
+	self, other := -1, -1
+	for _, s := range i.slots() {
+		if i.aircraft[s] == a {
+			self = s
+		} else if i.aircraft[s] != nil {
+			other = s
+		}
+	}
+	a.release = 2 // its second since the answer gone: only the count holds it
+	i.assail(self, a, 200)
+	i.counterfire(self, a, 200)
+	if a.amraams != before || a.brain.answered != 1 {
+		t.Errorf("the machine answered one round twice: %d rounds left of %d, %d answers", a.amraams, before, a.brain.answered)
+	}
+	second := round.New(flight.Vec3{X: -4000, Y: 3000}, flight.Vec3{X: 900}, nil, flight.Environment{Frame: scene, Chart: scene}, 0)
+	i.flying = append(i.flying, &missile{radar: second, shooter: other, target: self, position: second.Position, velocity: second.Velocity, life: 60, number: 2})
+	a.release = 0.5
+	i.assail(self, a, 210)
+	i.counterfire(self, a, 210)
+	if a.amraams != before {
+		t.Error("the machine answered a second round half a second after its last launch")
+	}
+	a.release = 2
+	i.counterfire(self, a, 220)
+	if a.amraams != before-1 || a.brain.answered != 2 {
+		t.Errorf("a second from its last launch the machine left the second round unanswered: %d rounds left of %d, %d answers", a.amraams, before-1, a.brain.answered)
+	}
+	if _, _, fired := answer(4, flight.Vec3{X: 12000, Y: 3000}, away, 0, false); fired {
+		t.Error("the machine answered off a track its radar never painted")
+	}
+	far := 0.9 * reach(0.9*reach(20000))
+	if far < 20000 {
+		t.Fatalf("the zone 55 degrees off the nose reaches %.0f m: too short to tell its shrink", far/0.9)
+	}
+	if _, _, fired := answer(4, off.Scale(far).Add(flight.Vec3{Y: 3000}), closing, 101, false); fired {
+		t.Errorf("the machine answered a target 55 degrees off its nose at 0.9 of the zone's maximum, %.0f m: the reach shrinks off the nose", far)
+	}
+	if _, _, fired := answer(4, off.Scale(0.6*far/0.9).Add(flight.Vec3{Y: 3000}), closing, 101, false); !fired {
+		t.Error("the machine did not answer a target 55 degrees off its nose at 0.6 of the zone's maximum")
+	}
+	carried = &flight.Vec3{X: -1000, Y: 3000, Z: 5000}
+	if _, _, fired := answer(4, flight.Vec3{X: 12000, Y: 3000}, away, 101, false); fired {
+		t.Error("the machine answered at its search track carried on behind its wing, with him ahead")
+	}
+	carried = nil
+	if _, _, fired := answer(1, flight.Vec3{X: 6000, Y: 3000}, away, 101, false); fired {
+		t.Error("the novice answered a round at it: it never counterfires")
+	}
+	if _, _, fired := answer(2, flight.Vec3{X: 10000, Y: 300}, beam, 101, false); fired {
+		t.Error("the intermediate answered a beaming target against the sea: it sits in the notch, where no STT holds")
+	}
+	_, a, fired = answer(2, flight.Vec3{X: 6000, Y: 3000}, away, 101, false)
+	if !fired || a.emitter != 2 {
+		t.Errorf("the intermediate's answer at a target running away at 6 km: fired %v, emitter %d, want a round off its STT", fired, a.emitter)
+	}
+	_, a, fired = answer(2, flight.Vec3{X: 12000, Y: 3000}, away, 101, true)
+	if !fired || a.emitter == 2 {
+		t.Errorf("the intermediate's answer at a jammer 12 km off: fired %v, emitter %d, want a round off its search track and no STT, which his jamming denies", fired, a.emitter)
+	}
+}
+
+// machine_pair is radar_pair from the machine's side: the superhuman, which
+// shoots from TWS, at 3,000 m flying east, its slot, and the novice and its
+// slot.
+func machine_pair(t *testing.T) (*instance, *craft, int, *craft, int) {
+	t.Helper()
 	i, c, a, self := radar_pair(t)
 	slot := -1
 	for _, s := range i.slots() {
@@ -1151,20 +1238,305 @@ func TestRadarCounterfire(t *testing.T) {
 	i.merged = true
 	a.model.State.Position, a.model.State.Velocity, a.model.State.Attitude = flight.Vec3{Y: 3000}, flight.Vec3{X: 250}, flight.Quat{W: 1}
 	a.emitter, a.lock = 1, -1
-	park(c, flight.Vec3{X: 12000, Y: 3000}, flight.Vec3{X: 250})
-	c.latest.Jammer, c.loud = true, true
-	a.brain.target, a.brain.alerted = slot, 1
-	a.brain.known[slot] = &track{when: 100, position: c.model.State.Position, velocity: c.model.State.Velocity, painted: 101}
-	inbound := round.New(flight.Vec3{X: -4000, Y: 3000}, flight.Vec3{X: 900}, nil, flight.Environment{Frame: scene, Chart: scene}, 0)
-	i.flying = append(i.flying, &missile{radar: inbound, shooter: slot, target: self, position: inbound.Position, velocity: inbound.Velocity, life: 60})
+	a.brain.target = slot
+	return i, a, self, c, slot
+}
+
+// TestAssailHearsTheLaunch: a bot knows a round was fired at it as its
+// warning receiver would (#313): one that left the rail under the shooter's
+// lock on it, or one whose seeker has woken, and the wake it times from the
+// seeker's. One fired off a TWS trackfile, leaving the rail or in midcourse,
+// it does not know, and a teammate's round that took it is no attack.
+func TestAssailHearsTheLaunch(t *testing.T) {
+	i, a, self, c, slot := machine_pair(t)
+	park(c, flight.Vec3{X: 40000, Y: 3000}, flight.Vec3{X: -250})
+	env := flight.Environment{Frame: scene, Chart: scene}
+	toward := &round.Target{Position: a.model.State.Position, Velocity: a.model.State.Velocity}
+	locked := round.New(flight.Vec3{X: 40000, Y: 3000}, flight.Vec3{X: -500}, toward, env, 0)
+	silent := round.New(flight.Vec3{X: 40000, Y: 3100}, flight.Vec3{X: -500}, toward, env, 0)
+	awake := round.New(flight.Vec3{X: 15000, Y: 3000}, flight.Vec3{X: -900}, nil, env, 0)
+	i.flying = append(i.flying,
+		&missile{radar: locked, shooter: slot, target: self, number: 7},
+		&missile{radar: silent, shooter: slot, target: self, number: 8},
+		&missile{radar: awake, shooter: slot, target: self, number: 9})
+	c.emitter, c.lock = 2, self // his lock on it as the first round leaves the rail
+	i.flying[1].radar.Time = 1  // the second left a second before he locked: off his TWS trackfile
+	i.assail(self, a, 300)
+	b := a.brain
+	if _, ok := b.heard[7]; !ok {
+		t.Error("the round that left the rail under his lock went unheard")
+	}
+	if _, ok := b.heard[8]; ok {
+		t.Error("a round fired off his TWS trackfile, still in midcourse, was heard")
+	}
+	if at, ok := b.heard[9]; !ok || at != 300 {
+		t.Errorf("the round whose seeker woke on it: heard %v at tick %d, want at 300", ok, at)
+	}
+	if _, ok := b.woken[7]; ok {
+		t.Error("the round in midcourse was timed from a wake it has not had")
+	}
+	if at := b.woken[9]; at != 300 {
+		t.Errorf("the awake round's wake was timed at tick %d, want 300", at)
+	}
+	c.emitter, c.lock = 1, -1
+	tws := round.New(flight.Vec3{X: 40000, Y: 3200}, flight.Vec3{X: -500}, toward, env, 0)
+	i.flying = append(i.flying, &missile{radar: tws, shooter: slot, target: self, number: 10})
+	i.assail(self, a, 400)
+	if b.woken[9] != 300 || b.heard[9] != 300 {
+		t.Errorf("a second look moved the wake to tick %d and the hearing to %d: want the first, 300", b.woken[9], b.heard[9])
+	}
+	if _, ok := b.heard[10]; ok {
+		t.Error("a round leaving the rail off his TWS trackfile, no lock on it, was heard")
+	}
+	a.team, c.team = "blue", "blue"
+	stray := round.New(flight.Vec3{X: 15000, Y: 3000}, flight.Vec3{X: -900}, nil, env, 0)
+	i.flying = append(i.flying, &missile{radar: stray, shooter: slot, target: self, number: 11})
+	i.assail(self, a, 500)
+	if _, ok := b.heard[11]; ok {
+		t.Error("a teammate's round whose seeker woke on it was taken for a round fired at it")
+	}
+}
+
+// TestHuntAnswers: the machine, fired upon, shoots from the zone's maximum
+// where it held to its depth before, and answers each round it knows of with
+// one of its own over the look, once a round (#313). It shoots off its search
+// track beyond the seam, lighting no STT, and locks inside it.
+func TestHuntAnswers(t *testing.T) {
+	i, a, self, c, slot := machine_pair(t)
+	b := a.brain
+	d := pressing(b.skill.library)
+	zone := round.Ladder(fired(a), round.Target{Position: flight.Vec3{X: 60000, Y: 3000}, Velocity: flight.Vec3{X: -250}}, a.model.Environment, a.model.State.Time)
+	span := zone.Escape + 0.6*(zone.Max-zone.Escape) // past the depth it holds to, inside the maximum
+	if span <= zone.Escape+d.depth*(zone.Max-zone.Escape) {
+		t.Fatalf("the test range %.0f m is inside the machine's depth: the zone is %+v", span, zone)
+	}
+	park(c, flight.Vec3{X: span, Y: 3000}, flight.Vec3{X: -250})
+	look := func(tick uint64) {
+		b.known[slot] = &track{when: tick, position: c.model.State.Position, velocity: c.model.State.Velocity, painted: tick + 1}
+		b.assessed = 0
+	}
+	c.emitter, c.lock = 0, -1 // silent: nothing says he is shooting
+	a.release = 100
+	look(100)
 	before := a.amraams
-	i.counterfire(self, a, 100)
-	if a.brain.countered != 100 || a.amraams >= before {
-		t.Error("no counter-shot at a jammer 12 km off running away: its search track was there to shoot from")
+	i.hunt(self, a, 100)
+	if a.amraams != before {
+		t.Fatalf("the machine shot at %.0f km before it was fired upon: it holds to its depth until then", span/1000)
+	}
+	env := flight.Environment{Frame: scene, Chart: scene}
+	away := func(number uint64) *missile { // a round awake at it, gone by: heard, and no threat to defend
+		r := round.New(flight.Vec3{X: -3000, Y: 3000}, flight.Vec3{X: -900}, nil, env, 0)
+		return &missile{radar: r, shooter: slot, target: self, number: number, position: r.Position, velocity: r.Velocity}
+	}
+	i.flying = append(i.flying, away(1))
+	look(200)
+	i.hunt(self, a, 200)
+	if a.amraams != before-1 || b.answered != 1 {
+		t.Fatalf("fired upon, the machine at %.0f km: %d rounds left of %d, %d answered, want one round away from the zone's maximum", span/1000, a.amraams, before, b.answered)
 	}
 	if a.emitter == 2 {
-		t.Error("the counter-shot on the jammer lit an STT, which his jamming denies")
+		t.Error("the machine lit an STT for its shot beyond the seam: it shoots from TWS")
 	}
+	ours := i.flying[len(i.flying)-1]
+	if ours.shooter != self || ours.radar == nil || ours.radar.Phase != round.Midcourse {
+		t.Fatalf("the machine's answer is not in the air in midcourse: %+v", ours)
+	}
+	// Its own round in midcourse holds the look: no second round of its own
+	// accord inside the suppression's spacing, but one for a second round at
+	// it.
+	a.release = 5
+	look(400)
+	i.hunt(self, a, 400)
+	if a.amraams != before-1 {
+		t.Error("a second round left 5 s after the first, in midcourse, with nothing new fired at it: the look is gone")
+	}
+	i.flying = append(i.flying, away(2))
+	look(500)
+	i.hunt(self, a, 500)
+	if a.amraams != before-2 || b.answered != 2 {
+		t.Errorf("a second round at it went unanswered over the look: %d rounds left, %d answered", a.amraams, b.answered)
+	}
+	// Its answers leave a second apart: a third round at it half a second
+	// after the second's answer waits.
+	i.flying = append(i.flying, away(3))
+	a.release = 0.5
+	look(550)
+	i.hunt(self, a, 550)
+	if a.amraams != before-2 {
+		t.Error("a third round at it was answered half a second after the second: the answers leave a second apart")
+	}
+	a.release = 5
+	look(600)
+	i.hunt(self, a, 600)
+	if a.amraams != before-3 || b.answered != 3 {
+		t.Errorf("the third round at it went unanswered a second on: %d rounds left, %d answered", a.amraams, b.answered)
+	}
+	a.release = 5
+	look(650)
+	i.hunt(self, a, 650)
+	if a.amraams != before-3 {
+		t.Error("one round at it was answered twice")
+	}
+	// Fired upon, it keeps a round coming at him over the look: one more once
+	// the suppression's spacing has passed since its last.
+	a.release = suppression + 1
+	look(720)
+	i.hunt(self, a, 720)
+	if a.amraams != before-4 {
+		t.Errorf("fired upon, %.0f s after its last round with that one in midcourse, the machine held its fire", suppression+1)
+	}
+	// Inside the seam the lock is the shot's.
+	park(c, flight.Vec3{X: 8000, Y: 3000}, flight.Vec3{X: -250})
+	look(800)
+	i.hunt(self, a, 800)
+	if a.emitter != 2 || a.lock != slot {
+		t.Errorf("inside the seam the machine's radar reads emitter %d lock %d, want its STT on him", a.emitter, a.lock)
+	}
+}
+
+// TestHuntPressed: the machine takes a hot opponent radiating with no lock on
+// it, coming at it, for already shooting (#313): his track-while-scan round
+// leaves the rail with no warning. It shoots from the zone's maximum, where it
+// holds to its depth against one silent, flying away, or locking it, whose
+// launch its warning receiver would hear, and a second from its last heater.
+// Fired upon and answered, the machine shoots from the maximum and the
+// intermediate holds to its depth.
+func TestHuntPressed(t *testing.T) {
+	heater := false // a heater of its own away half a second ago
+	shot := func(library int, velocity flight.Vec3, emitter int, locks, assailed bool) bool {
+		t.Helper()
+		i, a, self, c, slot := machine_pair(t)
+		b := a.brain
+		b.skill.library = library
+		d := pressing(b.skill.library)
+		zone := round.Ladder(fired(a), round.Target{Position: flight.Vec3{X: 60000, Y: 3000}, Velocity: velocity}, a.model.Environment, a.model.State.Time) // his own zone: one flying away is a shorter shot
+		span := zone.Escape + 0.85*(zone.Max-zone.Escape)
+		if span <= zone.Escape+d.depth*(zone.Max-zone.Escape) {
+			t.Fatalf("the test range %.0f m is inside library %d's depth: the zone is %+v", span, library, zone)
+		}
+		park(c, flight.Vec3{X: span, Y: 3000}, velocity)
+		c.emitter, c.lock = emitter, -1
+		if locks {
+			c.lock = self
+		}
+		if assailed {
+			b.heard, b.answered = map[uint64]uint64{1: 50}, 1 // a round at it, already answered
+		}
+		b.known[slot] = &track{when: 100, position: c.model.State.Position, velocity: c.model.State.Velocity, painted: 101}
+		a.release, b.assessed = 100, 0
+		if heater {
+			b.launched = 70
+		}
+		before := a.amraams
+		i.hunt(self, a, 100)
+		return a.amraams < before
+	}
+	at := flight.Vec3{X: -250}
+	if !shot(4, at, 1, false, false) {
+		t.Error("a hot opponent coming at it, radiating with no lock: the machine held to its depth")
+	}
+	if shot(4, at, 0, false, false) {
+		t.Error("a silent opponent coming at it: the machine shot from the zone's maximum")
+	}
+	if shot(4, flight.Vec3{X: -120, Z: 220}, 1, false, false) {
+		t.Error("a radiating opponent crossing its nose, his own nose off it: the machine shot from the zone's maximum")
+	}
+	heater = true
+	if shot(4, at, 1, false, false) {
+		t.Error("a hot opponent coming at it, radiating, half a second after its own heater left: the machine shot an AMRAAM on its heels")
+	}
+	heater = false
+	if shot(4, at, 2, true, false) {
+		t.Error("an opponent coming at it with his STT on it: the machine shot from the zone's maximum before his launch was heard")
+	}
+	if !shot(4, at, 0, false, true) {
+		t.Error("fired upon, its answer away: the machine held to its depth")
+	}
+	if shot(2, at, 0, false, true) {
+		t.Error("fired upon, its answer away: the intermediate shot from the zone's maximum, past its depth")
+	}
+}
+
+// TestFollowedBot: the search track of a tier that shoots from TWS supports
+// its round, as a pilot's trackfile does, while its radar painted him lately,
+// he is inside the cone it scans and out of the notch (#313). Another tier's
+// search supports nothing, even on the jammer it shoots at from it.
+func TestFollowedBot(t *testing.T) {
+	i, a, _, c, slot := machine_pair(t)
+	park(c, flight.Vec3{X: 40000, Y: 3000}, flight.Vec3{X: -250})
+	a.brain.known[slot] = &track{when: 100, position: c.model.State.Position, velocity: c.model.State.Velocity, painted: 101}
+	if !i.followed(a, slot, 100) {
+		t.Fatal("the machine's fresh search track on him, inside its cone, supports nothing")
+	}
+	if i.followed(a, slot, 100+radar_track+1) {
+		t.Error("a search track no look has refreshed inside radar_track supports the round")
+	}
+	a.model.State.Attitude = flight.Quat{W: math.Cos(math.Pi / 4), Y: math.Sin(math.Pi / 4)} // turned 90 degrees away, as a beam leaves him
+	if i.followed(a, slot, 100) {
+		t.Error("the machine's search supports a round with him outside the cone it scans")
+	}
+	a.model.State.Attitude = flight.Quat{W: 1}
+	park(c, flight.Vec3{X: 40000, Y: 300}, flight.Vec3{Z: 250}) // beaming low, the sea behind him
+	if i.followed(a, slot, 100) {
+		t.Error("the machine's search supports a round on a jet in the notch")
+	}
+	park(c, flight.Vec3{X: 40000, Y: 3000}, flight.Vec3{X: -250})
+	c.latest.Jammer, c.loud = true, true // the one jet its search shoots at, from outside burnthrough
+	a.brain.skill.library = 2
+	if i.followed(a, slot, 100) {
+		t.Error("the intermediate's search on a jammer supports a round: it supports from its STT, and its round homes on the jamming")
+	}
+}
+
+// TestDefendGuidesItsRound: under fire with a round of its own in midcourse,
+// supported, a bot holds its defence off while that round wakes before the
+// round at it is due, with the end game to spare (#313), and defends once it
+// would not, or once its support is gone: inside the end game whatever its
+// own round is doing, and the novice always.
+func TestDefendGuidesItsRound(t *testing.T) {
+	const now = 1000
+	woke := uint64(now) // the tick the round at it woke
+	defends := func(gap float64, support bool, library int) bool {
+		i, a, self, c, slot := machine_pair(t)
+		park(c, flight.Vec3{X: 60000, Y: 3000}, flight.Vec3{X: -250})
+		if support {
+			a.brain.known[slot] = &track{when: now, position: c.model.State.Position, velocity: c.model.State.Velocity, painted: now + 1}
+		}
+		env := flight.Environment{Frame: scene, Chart: scene}
+		ours := round.New(flight.Vec3{X: 60000 - round.Activation - gap, Y: 3000}, flight.Vec3{X: 1000}, &round.Target{Position: c.model.State.Position, Velocity: c.model.State.Velocity}, env, 0)
+		threat := round.New(flight.Vec3{X: 17000, Y: 3000}, flight.Vec3{X: -800}, nil, env, 0) // woken on it, 17 km out
+		threat.Time = 20                                                                       // twenty seconds off the rail: never seen fired, so not pictured
+		i.flying = append(i.flying,
+			&missile{radar: ours, shooter: self, target: slot, number: 1, position: ours.Position, velocity: ours.Velocity},
+			&missile{radar: threat, shooter: slot, target: self, number: 2, position: threat.Position, velocity: threat.Velocity})
+		a.brain.alerted = 1
+		if a.brain.skill.library = library; library <= 2 && support {
+			a.emitter, a.lock = 2, slot // the intermediate supports from its STT, as the novice could
+		}
+		i.assail(self, a, now)
+		a.brain.woken[2] = woke
+		return i.defend(self, a, now)
+	}
+	if defends(4000, true, 4) {
+		t.Error("the machine beamed with its own round 3 s from waking and the round at it 22 s out: it should guide its round first")
+	}
+	if !defends(20000, true, 4) {
+		t.Error("the machine held its defence for a round of its own 16 s from waking, past the round at it's end game")
+	}
+	if !defends(4000, false, 4) {
+		t.Error("the machine held its defence for a round of its own it is not supporting")
+	}
+	if defends(4000, true, 2) {
+		t.Error("the intermediate beamed with its own round 3 s from waking off its STT and the round at it 22 s out")
+	}
+	if !defends(4000, true, 1) {
+		t.Error("the novice held its defence to guide its own round: it defends at once")
+	}
+	woke = now - 640 // woken 10.7 s ago: due in 11.8 s, inside the end game
+	if !defends(-2000, true, 4) {
+		t.Error("the machine held its defence inside the end game for a round of its own already inside its seeker's reach")
+	}
+	woke = now
 }
 
 // TestDefendChaff: a bot beaming an inbound radar round blooms its chaff where
@@ -1299,6 +1671,630 @@ func TestDefendFlinch(t *testing.T) {
 	}
 }
 
+// beaming is a round number whose engagement the bot in the slot beams,
+// rather than lapsing into the drag: its seeded lapse is rolled per round.
+func beaming(i *instance, slot int, a *craft) uint64 {
+	number := uint64(1)
+	for chance(i.environment.Seed, slot, number, 1) < poising(a.brain.skill.library).lapse {
+		number++
+	}
+	return number
+}
+
+// TestDefendReach: the expert and the superhuman stop defending a radar round
+// their sighting of its launch says cannot reach them, while the novice and
+// the intermediate defend every round that closes (#313). A round launched
+// while the bot held no picture of the shooter is defended as long as it
+// closes, and so is one its picture says arrives: flown on unfused past the
+// bot, the picture would read a pass as a miss while the round itself is
+// still coming.
+func TestDefendReach(t *testing.T) {
+	// defends flies a bot beaming at 250 m/s 25,000 ft up, a round launched
+	// at it from a shooter the given distance off, and answers whether it
+	// defends at each whole second of the round's flight. The round itself
+	// closes slowly along the line, so it stays a threat throughout: what
+	// the bot judges is its picture of the round, never the round. At the
+	// second shift the whole session moves into another frame, as a bot's
+	// frame moves under it, and the same places are flown there; from the
+	// second fast it flies at 400 m/s. seen is how
+	// the bot held the launch: "launch" a fresh track on the shooter, "none"
+	// no track, "stale" a track 10 s old, "flight" a round first seen 5 s
+	// after it left the rail.
+	defends := func(tier string, distance float64, seen string, seconds, shift, fast int) []bool {
+		i, novice, machine, self := radar_pair(t)
+		other := -1
+		for _, s := range i.slots() {
+			if i.aircraft[s] == novice {
+				other = s
+			}
+		}
+		machine.brain.skill = skills[tier]
+		const height = 7600
+		shooter := flight.Vec3{X: -distance, Y: height}
+		park(novice, shooter, flight.Vec3{X: 250})
+		machine.model.State.Position, machine.model.State.Velocity, machine.model.State.Attitude = flight.Vec3{Y: height}, flight.Vec3{Z: 250}, flight.Quat{W: 1}
+		delete(machine.brain.known, other)
+		switch seen {
+		case "launch", "flight":
+			machine.brain.known[other] = &track{when: 600, position: shooter, velocity: flight.Vec3{X: 250}}
+		case "stale":
+			machine.brain.known[other] = &track{when: 0, position: shooter.Subtract(flight.Vec3{X: 2500}), velocity: flight.Vec3{X: 250}}
+		}
+		machine.brain.alerted = 1
+		fired := round.New(shooter, flight.Vec3{X: 280}, &round.Target{Position: machine.model.State.Position, Velocity: machine.model.State.Velocity}, flight.Environment{Frame: scene, Chart: scene}, 0)
+		fired.Phase = round.Active
+		if seen == "flight" {
+			fired.Time = 5
+		}
+		m := &missile{radar: fired, shooter: other, target: self, position: fired.Position, velocity: fired.Velocity, life: 100, number: beaming(i, self, machine)}
+		i.flying = []*missile{m}
+		point, vector := func(p flight.Vec3) flight.Vec3 { return p }, func(v flight.Vec3) flight.Vec3 { return v }
+		var out []bool
+		flown := 0.0
+		for second := 0; second <= seconds; second++ {
+			if second == shift {
+				moved := flight.Tangent(0.4, -3.1)
+				r := flight.Between(i.environment.Theatre(), moved)
+				i.reframe(moved)
+				point, vector = r.Point, r.Vector
+			}
+			speed := 250.0
+			if fast >= 0 && second >= fast {
+				speed = 400
+			}
+			here := flight.Vec3{Y: height, Z: flown}
+			flown += speed
+			along := shooter.Add(here.Subtract(shooter).Scale(float64(second) / float64(2*seconds+2)))
+			machine.model.State.Position, machine.model.State.Velocity = point(here), vector(flight.Vec3{Z: speed})
+			m.position, m.velocity = point(along), vector(here.Subtract(along).Normalize().Scale(600))
+			fired.Position, fired.Velocity = m.position, m.velocity
+			out = append(out, i.defend(self, machine, uint64(600+60*second)))
+		}
+		i.flying = nil
+		i.defend(self, machine, uint64(660+60*seconds))
+		if machine.brain.sightings != nil {
+			t.Errorf("the %s kept %d launch sightings with nothing left in the air at it", tier, len(machine.brain.sightings))
+		}
+		return out
+	}
+	for _, tier := range []string{"expert", "superhuman"} {
+		if defends(tier, 110000, "launch", 0, -1, -1)[0] {
+			t.Errorf("the %s defended a round fired from 110 km, which cannot reach it even flown at", tier)
+		}
+	}
+	if !defends("intermediate", 110000, "launch", 0, -1, -1)[0] {
+		t.Error("the intermediate left a closing round undefended: only the expert and the superhuman judge its reach")
+	}
+	for seen, why := range map[string]string{"none": "it held no track on", "stale": "its track on had gone 10 s stale for", "flight": "it first saw 5 s after the launch, with nothing on"} {
+		if !defends("expert", 110000, seen, 0, -1, -1)[0] {
+			t.Errorf("the expert judged the reach of a round %s the shooter", why)
+		}
+	}
+	// judged is the second a 65 km shot at the beam is judged beaten, which
+	// it is once it falls short of a jet that turned at it, while it is
+	// defended at the launch, when it reaches one.
+	judged := func(shift int) int {
+		long := defends("expert", 65000, "launch", 100, shift, -1)
+		if !long[0] {
+			t.Error("the expert left undefended a 65 km shot that reaches a jet turning at it")
+		}
+		beaten := -1
+		for second, defended := range long {
+			if beaten < 0 && !defended {
+				beaten = second
+			} else if beaten >= 0 && defended {
+				t.Errorf("the expert defended the 65 km shot again at %d s, after judging it beaten at %d s", second, beaten)
+				break
+			}
+		}
+		if beaten < 0 {
+			t.Error("the expert defended a 65 km shot at its beam for the round's whole battery")
+		}
+		return beaten
+	}
+	still, moved := judged(-1), judged(10)
+	if math.Abs(float64(moved-still)) > 1 {
+		t.Errorf("the 65 km shot was judged beaten at %d s with the frame moved 10 s in, at %d s without: the picture of the round was not carried with the frame", moved, still)
+	}
+	// Judged afresh each second, at the speed the jet has: the shot that fell
+	// short of it at 250 m/s reaches it again once it speeds up to 400.
+	// Judged afresh each second, at the speed the jet has: a 98 km shot falls
+	// short of it at 250 m/s, and reaches it once it speeds up to 400.
+	slow, fast := defends("expert", 98000, "launch", 3, -1, -1), defends("expert", 98000, "launch", 3, -1, 1)
+	if slow[0] || slow[1] || slow[2] || slow[3] || !fast[2] || !fast[3] {
+		t.Errorf("a 98 km shot read defended %v at 250 m/s and %v with the jet at 400 m/s from 1 s: want never, then defended from 2 s", slow, fast)
+	}
+	for second, defended := range defends("expert", 15000, "launch", 40, -1, -1) {
+		if !defended {
+			t.Errorf("at %d s the expert gave up defending a 15 km shot its picture says arrived", second)
+			break
+		}
+	}
+}
+
+// TestReachHearsTheLock: the expert knows of a radar round's launch only as
+// its warning receiver does, and flies its picture of the round supported
+// only while it hears the shooter's lock (#313). A round fired off a lock it
+// hears is pictured; one fired silent, off a TWS trackfile, is not, and is
+// defended once its seeker wakes. The picture's datalink follows the lock
+// second by second while the round's seeker still sleeps: supported all the
+// way, the picture of a novice's round that coasted while the superhuman
+// cranked ran 8 km behind the round, which killed the superhuman 30 s after
+// it judged the round beaten.
+func TestReachHearsTheLock(t *testing.T) {
+	// fly launches a round at a bot flying across the line from a shooter
+	// 60 km off, the shooter's lock on the bot each second as locks says,
+	// from the launch at second 0, and returns the bot's sighting of it.
+	fly := func(locks []bool) *sighting {
+		i, novice, machine, self := radar_pair(t)
+		other := -1
+		for _, s := range i.slots() {
+			if i.aircraft[s] == novice {
+				other = s
+			}
+		}
+		machine.brain.skill = skills["expert"]
+		const height = 7600
+		shooter := flight.Vec3{X: -60000, Y: height}
+		park(novice, shooter, flight.Vec3{X: 250})
+		machine.model.State.Position, machine.model.State.Velocity, machine.model.State.Attitude = flight.Vec3{Y: height}, flight.Vec3{Z: 250}, flight.Quat{W: 1}
+		machine.brain.known[other] = &track{when: 600, position: shooter, velocity: flight.Vec3{X: 250}}
+		machine.brain.alerted = 1
+		fired := round.New(shooter, flight.Vec3{X: 280}, &round.Target{Position: machine.model.State.Position, Velocity: machine.model.State.Velocity}, flight.Environment{Frame: scene, Chart: scene}, 0)
+		m := &missile{radar: fired, shooter: other, target: self, position: fired.Position, velocity: fired.Velocity, life: 100, number: beaming(i, self, machine)}
+		i.flying = []*missile{m}
+		for second, lock := range locks {
+			novice.emitter, novice.lock = 1, -1
+			if lock {
+				novice.emitter, novice.lock = 2, self
+			}
+			machine.model.State.Position = flight.Vec3{Y: height, Z: 250 * float64(second)}
+			i.defend(self, machine, uint64(600+60*second))
+		}
+		if fired.Phase != round.Midcourse {
+			t.Fatalf("the round woke its seeker %.0f m out: the picture is meant to be flown while it sleeps", fired.Position.Subtract(machine.model.State.Position).Length())
+		}
+		return machine.brain.sightings[m.number]
+	}
+	if s := fly([]bool{false, false}); s == nil || s.pictured != nil {
+		t.Error("the expert pictured a round fired silent, with no lock on it it could hear")
+	}
+	if s := fly([]bool{true, true}); s == nil || s.pictured == nil {
+		t.Fatal("the expert held no picture of a round fired off a lock it heard")
+	}
+	held, dropped := fly([]bool{true, true, true, true, true, true, true}), fly([]bool{true, false, false, false, false, false, false})
+	for _, s := range []*sighting{held, dropped} {
+		if s.flown != 600+60*6 {
+			t.Fatalf("the picture stood at tick %d, not flown on to the 6th second while the round's seeker slept", s.flown)
+		}
+	}
+	if held.pictured.Stale > 0.5 {
+		t.Errorf("the picture of a round whose shooter held his lock on the bot coasted %.1f s", held.pictured.Stale)
+	}
+	if dropped.pictured.Stale < 5.5 {
+		t.Errorf("the picture of a round whose shooter dropped his lock at 1 s coasted only %.1f s of 6: supported, it chases every turn the bot flies", dropped.pictured.Stale)
+	}
+}
+
+// TestReachEndgame: a round the expert judged beaten is defended again in
+// its last 12 seconds (#313). round.Lethal counts a round arriving below
+// Mach 1 beaten, and a novice's AMRAAM the superhuman dismissed so arrived
+// at 270 m/s and killed it cruising at 2 g. A spent picture stays beaten,
+// and so does one whose battery runs out before it could arrive.
+func TestReachEndgame(t *testing.T) {
+	// defended pictures a beaten round the given distance off the bot,
+	// closing on it at 280 m/s with the given seconds of battery left, and
+	// answers whether the expert defends it.
+	defended := func(distance, life float64) bool {
+		i, novice, machine, self := radar_pair(t)
+		other := -1
+		for _, s := range i.slots() {
+			if i.aircraft[s] == novice {
+				other = s
+			}
+		}
+		machine.brain.skill = skills["expert"]
+		const height = 7600
+		park(novice, flight.Vec3{X: -60000, Y: height}, flight.Vec3{X: 250})
+		machine.model.State.Position, machine.model.State.Velocity, machine.model.State.Attitude = flight.Vec3{Y: height}, flight.Vec3{Z: 250}, flight.Quat{W: 1}
+		at := flight.Vec3{X: -distance, Y: height}
+		fired := round.New(at, flight.Vec3{X: 280}, &round.Target{Position: machine.model.State.Position, Velocity: machine.model.State.Velocity}, machine.model.Environment, 0)
+		fired.Phase = round.Active
+		m := &missile{radar: fired, shooter: other, target: self, position: fired.Position, velocity: fired.Velocity, life: 100, number: beaming(i, self, machine)}
+		i.flying = []*missile{m}
+		pictured := *fired
+		pictured.Life = life
+		machine.brain.sightings = map[uint64]*sighting{m.number: {pictured: &pictured, own: machine.model.State.Position, flown: 600, judged: true, verdict: 600, beaten: true}}
+		return !i.beaten(machine, m, 600)
+	}
+	// 280 m/s and the bot's 250 close 530 m a second: 12 s is 6,360 m.
+	if defended(9000, 60) {
+		t.Error("the expert defended a beaten round 17 s out")
+	}
+	if !defended(5000, 60) {
+		t.Error("the expert left undefended a beaten round 9.4 s out: a slow round still kills a jet that does not beam it")
+	}
+	if defended(5000, 0) {
+		t.Error("the expert defended a beaten round whose picture is spent")
+	}
+	if defended(5000, 5) {
+		t.Error("the expert defended a beaten round 9.4 s out with 5 s of battery left")
+	}
+}
+
+// TestReachPicturesARoundAimedAtIt: the expert pictures a round it hears
+// fired as leaving the shooter straight at it (#313), whatever heading its
+// track of him last read. Launched along that heading, a track a few seconds
+// old put the picture up to 36 degrees off the real round, and it called a
+// round that went on to kill the bot beaten.
+func TestReachPicturesARoundAimedAtIt(t *testing.T) {
+	i, novice, machine, self := radar_pair(t)
+	other := -1
+	for _, s := range i.slots() {
+		if i.aircraft[s] == novice {
+			other = s
+		}
+	}
+	machine.brain.skill = skills["expert"]
+	const height = 7600
+	shooter := flight.Vec3{X: -60000, Y: height}
+	park(novice, shooter, flight.Vec3{X: 250})
+	novice.emitter, novice.lock = 2, self
+	machine.model.State.Position, machine.model.State.Velocity, machine.model.State.Attitude = flight.Vec3{Y: height}, flight.Vec3{Z: 250}, flight.Quat{W: 1}
+	machine.brain.known[other] = &track{when: 600, position: shooter, velocity: flight.Vec3{Z: -250}} // last seen flying across the line, away to the side
+	fired := round.New(shooter, flight.Vec3{X: 280}, &round.Target{Position: machine.model.State.Position, Velocity: machine.model.State.Velocity}, flight.Environment{Frame: scene, Chart: scene}, 0)
+	m := &missile{radar: fired, shooter: other, target: self, position: fired.Position, velocity: fired.Velocity, life: 100, number: beaming(i, self, machine)}
+	i.flying = []*missile{m}
+	i.sight(machine, m, 600)
+	s := machine.brain.sightings[m.number]
+	if s == nil || s.pictured == nil {
+		t.Fatal("the expert held no picture of a round fired off a lock it heard")
+	}
+	line := machine.model.State.Position.Subtract(shooter)
+	off := math.Acos(math.Min(1, s.pictured.Velocity.Normalize().Dot(line.Normalize()))) * 180 / math.Pi
+	if off > 1 {
+		t.Errorf("the picture left %.1f degrees off the line to the bot: launched along the track's heading, not at the bot", off)
+	}
+	if speed := s.pictured.Velocity.Length(); math.Abs(speed-280) > 1 {
+		t.Errorf("the picture left at %.0f m/s, not the shooter's 250 and the rail's 30", speed)
+	}
+	if due := i.due(machine, m, 600); due < 100 || due > 125 {
+		t.Errorf("the pictured round 60 km off is due in %.0f s: want its own flight at the speeds pictured, 60 km at 530 m/s, about 113 s", due)
+	}
+}
+
+// TestNotchStokes: the notch keeps the jet's energy (#313). Below 0.8 of
+// corner it lights the burner, eases the pull to 2 g and puts the nose a
+// little below the horizon, and holds that until the jet is back to corner;
+// from corner it flies the beam in military power at 4.5 g. An expert notched
+// at 93-110 kt and 33-36 degrees of alpha before it did.
+func TestNotchStokes(t *testing.T) {
+	i, novice, machine, self := radar_pair(t)
+	other := -1
+	for _, s := range i.slots() {
+		if i.aircraft[s] == novice {
+			other = s
+		}
+	}
+	park(novice, flight.Vec3{X: 60000, Y: 3000}, flight.Vec3{X: 250})
+	r := round.New(flight.Vec3{X: -8000, Y: 3000}, flight.Vec3{X: 900}, nil, flight.Environment{Frame: scene, Chart: scene}, 0)
+	r.Phase = round.Active
+	i.flying = []*missile{{radar: r, shooter: other, target: self, position: r.Position, velocity: r.Velocity, life: 60, number: beaming(i, self, machine)}}
+	b := machine.brain
+	b.alerted = 1
+	fly := func(fraction float64, tick uint64) {
+		t.Helper()
+		pace(machine, flight.Vec3{Y: 3000}, flight.Vec3{Z: 1}, fraction)
+		if !i.defend(self, machine, tick) || b.mode != "notch" {
+			t.Fatalf("at %.2f of corner the defence flew %q, want the notch", fraction, b.mode)
+		}
+	}
+	fly(0.7, 600)
+	if b.reheat != 1 || b.g > 2 || b.aim.Y >= 0 {
+		t.Errorf("at 0.7 of corner the notch flew reheat %v at %.1f g, aim %.2f up: want the burner, 2 g and the nose below the horizon", b.reheat, b.g, b.aim.Y)
+	}
+	fly(0.9, 660)
+	if b.reheat != 1 || b.g > 2 {
+		t.Errorf("climbing back through 0.9 of corner the notch flew reheat %v at %.1f g: the floor holds until corner", b.reheat, b.g)
+	}
+	fly(1.05, 720)
+	if b.reheat != 0 || b.g != 4.5 {
+		t.Errorf("past corner the notch flew reheat %v at %.1f g, want military power at 4.5 g", b.reheat, b.g)
+	}
+	fly(0.9, 780)
+	if b.reheat != 0 || b.g != 4.5 {
+		t.Errorf("slowing through 0.9 of corner the notch flew reheat %v at %.1f g: the floor lights only below 0.8", b.reheat, b.g)
+	}
+	fly(0.7, 840)
+	b.heard, b.woken, b.answered = map[uint64]uint64{1: 600}, map[uint64]uint64{1: 600}, 1
+	b.reborn()
+	if b.stoked || b.sightings != nil {
+		t.Errorf("a new life kept the last one's energy floor (%v) and %d launch sightings", b.stoked, len(b.sightings))
+	}
+	if b.heard != nil || b.woken != nil || b.answered != 0 {
+		t.Errorf("a new life kept the last one's %d rounds heard, %d woken and %d answers", len(b.heard), len(b.woken), b.answered)
+	}
+}
+
+// TestNotchPinsTheBeam: the expert and the superhuman re-square the beam every
+// tick (#313), since the active seeker they defend takes the jet on the first
+// tick it leaves the notch and the band is a few degrees wide at the speed the
+// energy floor keeps. The intermediate's beam drifts to its cadence.
+func TestNotchPinsTheBeam(t *testing.T) {
+	i, novice, machine, self := radar_pair(t)
+	other := -1
+	for _, s := range i.slots() {
+		if i.aircraft[s] == novice {
+			other = s
+		}
+	}
+	park(novice, flight.Vec3{X: 60000, Y: 3000}, flight.Vec3{X: 250})
+	b := machine.brain
+	b.alerted = 1
+	r := round.New(flight.Vec3{X: -8000, Y: 3000}, flight.Vec3{X: 900}, nil, flight.Environment{Frame: scene, Chart: scene}, 0)
+	m := &missile{radar: r, shooter: other, target: self, life: 60, number: beaming(i, self, machine)}
+	i.flying = []*missile{m}
+	// lay puts the round 8 km off at the bearing given, flying at the jet.
+	lay := func(bearing float64) {
+		from := flight.Vec3{X: -8000 * math.Cos(bearing), Y: 3000, Z: -8000 * math.Sin(bearing)}
+		r.Position, r.Velocity = from, flight.Vec3{Y: 3000}.Subtract(from).Normalize().Scale(900)
+		m.position, m.velocity = r.Position, r.Velocity
+	}
+	fly := func(tick uint64) {
+		t.Helper()
+		pace(machine, flight.Vec3{Y: 3000}, flight.Vec3{Z: 1}, 1.05)
+		if !i.defend(self, machine, tick) || b.mode != "notch" {
+			t.Fatalf("at %d the defence flew %q, want the notch", tick, b.mode)
+		}
+	}
+	off := func() float64 { // the beam's error from square to the round's line
+		line, _ := i.bearing(machine.model.State.Position, r.Position)
+		return math.Abs(math.Asin(clamp(b.beam.Dot(level(line)), -1, 1)))
+	}
+	tolerance := poising(b.skill.library).tolerance
+
+	r.Phase = round.Active
+	lay(0)
+	fly(600)
+	lay(math.Pi / 6)
+	fly(610)
+	if b.squared != 610 || off() > tolerance+0.01 {
+		t.Errorf("an active round's line 30 degrees round left the beam squared at %d and %.1f degrees off it; want re-squared at 610, inside the %.1f degree askew", b.squared, off()*180/math.Pi, tolerance*180/math.Pi)
+	}
+
+	b.skill.library = 2
+	b.squared = 0
+	lay(0)
+	fly(800)
+	lay(math.Pi / 6)
+	fly(810)
+	if b.squared != 800 {
+		t.Errorf("the intermediate re-squared its beam on an active round at %d, want it held from 800 to its cadence", b.squared)
+	}
+}
+
+// notching sets the machine to defend one active round at it from the novice:
+// the round lies at the place given and flies at the jet, which flies the way
+// given at the fraction of corner, with a full load of chaff. defend runs
+// once, at tick 600.
+func notching(t *testing.T, library int, jet, way flight.Vec3, fraction float64, from flight.Vec3) (*instance, *craft) {
+	t.Helper()
+	i, novice, machine, self := radar_pair(t)
+	other := -1
+	for _, s := range i.slots() {
+		if i.aircraft[s] == novice {
+			other = s
+		}
+	}
+	park(novice, flight.Vec3{X: 60000, Y: 3000}, flight.Vec3{X: 250})
+	machine.brain.skill.library = library
+	pace(machine, jet, way, fraction)
+	r := round.New(from, jet.Subtract(from).Normalize().Scale(900), nil, flight.Environment{Frame: scene, Chart: scene}, 0)
+	r.Phase = round.Active
+	i.flying = []*missile{{radar: r, shooter: other, target: self, position: r.Position, velocity: r.Velocity, life: 60, number: 1}}
+	machine.brain.alerted = 1
+	machine.clouded, machine.chaff = 10, 20 // the last bloom long gone, a full load
+	if !i.defend(self, machine, 600) {
+		t.Fatalf("no defence against an active round at %v", from)
+	}
+	return i, machine
+}
+
+// TestNotchDives: the expert's and the superhuman's notch goes down while the
+// sky is behind the jet as the round sees it (#313), to the floor, and flies
+// level with the sea behind it. The intermediate's flies level.
+func TestNotchDives(t *testing.T) {
+	high, low := flight.Vec3{Y: 3000}, flight.Vec3{Y: notch_floor - 500}
+	_, a := notching(t, 4, high, flight.Vec3{Z: 1}, 1.05, flight.Vec3{X: -8000, Y: 3000})
+	if a.brain.mode != "notch" || a.brain.aim.Y > -0.2 {
+		t.Errorf("a round level with it, the sky behind the jet: %q with the aim %.2f up, want the beam going down", a.brain.mode, a.brain.aim.Y)
+	}
+	_, a = notching(t, 4, high, flight.Vec3{Z: 1}, 1.05, flight.Vec3{X: -8000, Y: 8000})
+	if math.Abs(a.brain.aim.Y) > 0.01 {
+		t.Errorf("a round above it, the sea behind the jet: the aim %.2f up, want the beam level", a.brain.aim.Y)
+	}
+	_, a = notching(t, 4, low, flight.Vec3{Z: 1}, 1.05, flight.Vec3{X: -8000, Y: low.Y})
+	if math.Abs(a.brain.aim.Y) > 0.01 {
+		t.Errorf("below the floor at %.0f m: the aim %.2f up, want the beam level", low.Y, a.brain.aim.Y)
+	}
+	_, a = notching(t, 2, high, flight.Vec3{Z: 1}, 1.05, flight.Vec3{X: -8000, Y: 3000})
+	if a.brain.mode != "notch" || math.Abs(a.brain.aim.Y) > 0.01 {
+		t.Errorf("the intermediate, a round level with it: %q with the aim %.2f up, want its beam level", a.brain.mode, a.brain.aim.Y)
+	}
+}
+
+// TestNotchTurnsOntoTheBeam: a slow expert or superhuman off the beam pulls
+// onto it at the notch's 4.5 g in burner (#313), where the energy floor's 2 g
+// gave a round that woke at 18 km the time to take it; on the beam the floor
+// rebuilds. The intermediate keeps the floor's 2 g.
+func TestNotchTurnsOntoTheBeam(t *testing.T) {
+	jet, from := flight.Vec3{Y: 3000}, flight.Vec3{X: -8000, Y: 3000}
+	_, a := notching(t, 4, jet, flight.Vec3{X: -1}, 0.7, from)
+	if b := a.brain; b.g != 4.5 || b.reheat != 1 {
+		t.Errorf("slow, flying at the round: %.1f g in reheat %v, want 4.5 g in burner onto the beam", b.g, b.reheat)
+	}
+	_, a = notching(t, 4, jet, flight.Vec3{Z: 1}, 0.7, from)
+	if b := a.brain; b.g > 2 || b.reheat != 1 {
+		t.Errorf("slow, on the beam: %.1f g in reheat %v, want the floor's 2 g in burner", b.g, b.reheat)
+	}
+	_, a = notching(t, 2, jet, flight.Vec3{X: -1}, 0.7, from)
+	if b := a.brain; b.mode != "notch" || b.g > 2 || b.reheat != 1 {
+		t.Errorf("the intermediate slow, flying at the round: %q at %.1f g in reheat %v, want the floor's 2 g in burner", b.mode, b.g, b.reheat)
+	}
+}
+
+// TestDefendChaffTerminal: the expert and the superhuman bloom chaff only
+// inside the seeker's terminal range (#313), where its lock is taken and
+// chaff can break it; the intermediate spends it from the first warning.
+func TestDefendChaffTerminal(t *testing.T) {
+	bloom := func(library int, span float64) bool {
+		t.Helper()
+		_, a := notching(t, library, flight.Vec3{Y: 3000}, flight.Vec3{Z: 1}, 1.05, flight.Vec3{X: -span, Y: 3000})
+		if a.brain.mode != "notch" {
+			t.Fatalf("library %d at %.0f km flew %q, want the notch", library, span/1000, a.brain.mode)
+		}
+		return a.brain.bloom
+	}
+	if !bloom(4, round.Terminal-1000) {
+		t.Error("the machine kept its chaff inside terminal range")
+	}
+	if bloom(4, round.Terminal+3000) {
+		t.Errorf("the machine bloomed chaff at %.0f km, outside terminal range", (round.Terminal+3000)/1000)
+	}
+	if !bloom(2, round.Terminal+3000) {
+		t.Errorf("the intermediate kept its chaff at %.0f km", (round.Terminal+3000)/1000)
+	}
+}
+
+// TestDefendSoonest: the expert and the superhuman defend the round due
+// soonest (#313), not the nearest: a slow round close by held the beam while
+// a fast one behind it came in off the beam and locked. A round inside the
+// chaff's floor comes after one still outside it, whose lock the beam and the
+// chaff can still break. The intermediate defends the nearest.
+func TestDefendSoonest(t *testing.T) {
+	guarded := func(library int, first, second float64) uint64 {
+		t.Helper()
+		i, novice, machine, self := radar_pair(t)
+		other := -1
+		for _, s := range i.slots() {
+			if i.aircraft[s] == novice {
+				other = s
+			}
+		}
+		park(novice, flight.Vec3{X: 60000, Y: 3000}, flight.Vec3{X: 250})
+		machine.brain.skill.library = library
+		pace(machine, flight.Vec3{Y: 3000}, flight.Vec3{Z: 1}, 1.05)
+		env := flight.Environment{Frame: scene, Chart: scene}
+		lay := func(from flight.Vec3, speed float64, number uint64) *missile {
+			r := round.New(from, flight.Vec3{Y: 3000}.Subtract(from).Normalize().Scale(speed), nil, env, 0)
+			r.Phase = round.Active
+			return &missile{radar: r, shooter: other, target: self, position: r.Position, velocity: r.Velocity, life: 60, number: number}
+		}
+		near := lay(flight.Vec3{X: -first, Y: 3000}, 450, 1)
+		fast := lay(flight.Vec3{X: second, Y: 3000}, 1300, 2)
+		i.flying = []*missile{near, fast}
+		machine.brain.alerted = 1
+		if !i.defend(self, machine, 600) {
+			t.Fatal("no defence against two active rounds")
+		}
+		if library >= 3 && (i.beaten(machine, near, 600) || i.beaten(machine, fast, 600)) {
+			t.Fatal("a round was judged beaten: the choice is not between two threats")
+		}
+		return machine.brain.guarding
+	}
+	if got := guarded(4, 3000, 7000); got != 2 { // 6.7 s and 5.4 s out
+		t.Errorf("the machine defended round %d, want 2, the one due soonest", got)
+	}
+	if got := guarded(2, 3000, 7000); got != 1 {
+		t.Errorf("the intermediate defended round %d, want 1, the nearest", got)
+	}
+	if got := guarded(4, round.Resolve-500, 9000); got != 2 { // 4.4 s and 6.9 s out
+		t.Errorf("the machine defended round %d inside the chaff's floor, want 2, the one still outside it", got)
+	}
+	if got := guarded(4, round.Resolve+500, 9000); got != 1 { // 6.7 s and 6.9 s out
+		t.Errorf("the machine defended round %d, want 1, due soonest with both outside the chaff's floor", got)
+	}
+}
+
+// TestSearchStokes: the search's two legs keep the jet's energy as the notch
+// does (#313): the investigation of a lost contact, which an expert climbed
+// toward at 100-130 kt, its nose a little below the horizon, or on it below
+// 1,500 m; and the lane, which sets no power of its own, so the burner the
+// floor lit goes out once the jet is back to corner.
+func TestSearchStokes(t *testing.T) {
+	i, _, machine, self := radar_pair(t)
+	b := machine.brain
+	b.target = -1
+	b.contact, b.contacted = flight.Vec3{X: 20000, Y: 6000}, 600
+	pace(machine, flight.Vec3{Y: 3000}, flight.Vec3{X: 1}, 0.7)
+	i.hunt(self, machine, 700)
+	if b.reheat != 1 || b.g > 2 || b.aim.Y >= 0 {
+		t.Errorf("investigating a contact 3 km above at 0.7 of corner the jet flew reheat %v at %.1f g, aim %.2f up: want the burner at 2 g and the nose below the horizon", b.reheat, b.g, b.aim.Y)
+	}
+	b.stoked = false
+	pace(machine, flight.Vec3{Y: 1000}, flight.Vec3{X: 1}, 0.7)
+	i.hunt(self, machine, 710)
+	if b.reheat != 1 || math.Abs(b.aim.Y) > 1e-9 {
+		t.Errorf("investigating a contact above at 0.7 of corner from 1,000 m the jet flew reheat %v, aim %.2f up: want the burner and the nose on the horizon, with no height to dive into", b.reheat, b.aim.Y)
+	}
+	pace(machine, flight.Vec3{Y: 3000}, flight.Vec3{X: 1}, 0.7)
+	b.contacted, b.mode, b.lane = 0, "cruise", flight.Vec3{}
+	b.stoked, b.reheat = false, 0
+	i.hunt(self, machine, 800)
+	if b.reheat != 1 {
+		t.Errorf("on the lane at 0.7 of corner the jet flew reheat %v, want the burner", b.reheat)
+	}
+	pace(machine, flight.Vec3{Y: 3000}, flight.Vec3{X: 1}, 1.05)
+	i.hunt(self, machine, 900)
+	if b.reheat != 0 || b.g != 1.4 {
+		t.Errorf("on the lane past corner the jet flew reheat %v at %.1f g, want the lane's own military power at 1.4 g", b.reheat, b.g)
+	}
+}
+
+// pace puts a jet level at a place, flying the given way at the fraction of
+// corner speed, both equivalent airspeeds.
+func pace(c *craft, position, direction flight.Vec3, fraction float64) {
+	s := &c.model.State
+	s.Position, s.Attitude, s.Velocity = position, flight.Quat{W: 1}, direction.Normalize().Scale(100)
+	for k := 0; k < 4; k++ { // a wind makes the airspeed no simple multiple of the ground speed
+		s.Velocity = s.Velocity.Scale(fraction * corner(c.model) / equivalent(c.model))
+	}
+}
+
+// TestJournalSkipsAnOverriddenBypass: a rebuild decide() chose that the
+// defence then overrides is never flown, so the journal leaves it out (#313):
+// it once recorded the bypass every decision while the jet notched.
+func TestJournalSkipsAnOverriddenBypass(t *testing.T) {
+	bypasses := func(inbound bool) (int, string) {
+		i, novice, machine, self := radar_pair(t)
+		other := -1
+		for _, s := range i.slots() {
+			if i.aircraft[s] == novice {
+				other = s
+			}
+		}
+		park(novice, flight.Vec3{X: 60000, Y: 3000}, flight.Vec3{X: 250})
+		machine.model.State.Position, machine.model.State.Velocity, machine.model.State.Attitude = flight.Vec3{Y: 3000}, flight.Vec3{Z: 250}, flight.Quat{W: 1}
+		b := machine.brain
+		b.journal = &journal{}
+		b.decided, b.mode = 600, "rebuild" // decide() chose the rebuild this tick, and ponder leaves it be until the cadence comes round
+		b.alerted = 1
+		if inbound {
+			r := round.New(flight.Vec3{X: -8000, Y: 3000}, flight.Vec3{X: 900}, nil, flight.Environment{Frame: scene, Chart: scene}, 0)
+			r.Phase = round.Active
+			i.flying = []*missile{{radar: r, shooter: other, target: self, position: r.Position, velocity: r.Velocity, life: 60, number: beaming(i, self, machine)}}
+		}
+		i.think(self, machine, 600)
+		return len(b.journal.bypasses), b.mode
+	}
+	if n, mode := bypasses(false); n != 1 || mode != "rebuild" {
+		t.Fatalf("with nothing inbound the rebuild journalled %d bypasses flying %q, want one flying the rebuild", n, mode)
+	}
+	if n, mode := bypasses(true); n != 0 || mode != "notch" {
+		t.Errorf("a rebuild the notch overrode journalled %d bypasses flying %q, want none flying the notch", n, mode)
+	}
+}
+
 // TestRadarPicture: the bot fights from what it senses. While its STT holds it
 // has the jet as it is; once the lock is lost it has only its last look,
 // carried on by that look's velocity - a notch costs it the picture too.
@@ -1361,6 +2357,64 @@ func TestCrankSeam(t *testing.T) {
 	}
 	if cranked(15000, 8000) {
 		t.Error("cranked on a picture inside the seam: the bot believes the merge has come")
+	}
+}
+
+// TestCrankPressed: pressed (#313), the expert and the superhuman fly the
+// crank with no round of their own to support, in burner, and climb level with
+// a jet above their block, no higher than the ceiling. The intermediate cranks
+// only for a round of its own, at its block, in the power it had.
+func TestCrankPressed(t *testing.T) {
+	type flown struct {
+		cranked bool
+		up      float64
+		reheat  float64
+	}
+	fly := func(library int, pressed, own bool, height, above float64) flown {
+		t.Helper()
+		i, c, a, self := radar_pair(t)
+		slot := -1
+		for _, s := range i.slots() {
+			if i.aircraft[s] == c {
+				slot = s
+			}
+		}
+		b := a.brain
+		b.skill.library = library
+		a.model.State.Position, a.model.State.Velocity, a.model.State.Attitude = flight.Vec3{Y: height}, flight.Vec3{X: 250}, flight.Quat{W: 1}
+		a.emitter, a.lock, a.release = 1, -1, 0 // just fired: nothing of its own leaves the rail
+		park(c, flight.Vec3{X: 30000, Y: above}, flight.Vec3{Z: 250})
+		c.emitter, c.lock = 0, -1
+		b.target = slot
+		b.known[slot] = &track{when: 0, position: flight.Vec3{X: 30000, Y: above}, velocity: flight.Vec3{Z: 250}}
+		if pressed {
+			b.heard = map[uint64]uint64{7: 1} // a round fired at it, heard and gone
+		}
+		if own {
+			r := round.New(flight.Vec3{X: 500, Y: height}, flight.Vec3{X: 900}, &round.Target{Position: flight.Vec3{X: 30000, Y: above}}, flight.Environment{Frame: scene, Chart: scene}, 0)
+			i.flying = append(i.flying, &missile{radar: r, shooter: self, target: slot, position: r.Position, velocity: r.Velocity, life: 60})
+		}
+		b.throttle, b.reheat = 1, 0
+		i.hunt(self, a, 120)
+		return flown{b.cranked == 120, b.aim.Y, b.reheat}
+	}
+	if f := fly(4, true, false, 7000, 9000); !f.cranked || f.up <= 0 || f.reheat != 1 {
+		t.Errorf("the machine pressed, 2 km below him: cranked %v, aim %.2f up, reheat %v; want the crank climbing to him in burner", f.cranked, f.up, f.reheat)
+	}
+	if f := fly(4, false, false, 7000, 9000); f.cranked {
+		t.Error("the machine cranked with nothing at it and no round of its own")
+	}
+	if f := fly(4, false, true, 7000, 9000); !f.cranked || f.up <= 0 || f.reheat != 0 {
+		t.Errorf("the machine supporting its round, not pressed: cranked %v, aim %.2f up, reheat %v; want the crank climbing to him in military power", f.cranked, f.up, f.reheat)
+	}
+	if f := fly(4, true, false, ceiling+300, ceiling+2300); !f.cranked || f.up >= 0 {
+		t.Errorf("the machine pressed above the ceiling, a jet higher still: aim %.2f up, want it down to the ceiling", f.up)
+	}
+	if f := fly(2, true, false, 7000, 9000); f.cranked {
+		t.Error("the intermediate cranked pressed with no round of its own")
+	}
+	if f := fly(2, true, true, 7000, 9000); !f.cranked || f.up >= 0 || f.reheat != 0 {
+		t.Errorf("the intermediate supporting its round 2 km below him: cranked %v, aim %.2f up, reheat %v; want the crank down to its block in military power", f.cranked, f.up, f.reheat)
 	}
 }
 
@@ -1466,6 +2520,17 @@ func TestRadarAntenna(t *testing.T) {
 	a.brain.known[slot] = &track{when: 0, position: flight.Vec3{X: 1000, Y: 30000}}
 	if e := i.antenna(a, 0); e != radar_tilt { // nearly overhead: the antenna stops at its gimbal
 		t.Errorf("antenna %.1f degrees at a target nearly overhead, want the %.1f degree gimbal", e*180/math.Pi, radar_tilt*180/math.Pi)
+	}
+
+	// Investigating a lost contact the antenna searches where it was (#313):
+	// an expert searched level for a pilot 15,000 ft above it.
+	a.brain.target = -1
+	a.brain.contact, a.brain.contacted = flight.Vec3{X: 10000, Y: 3000 + 4572}, 600
+	if e := i.antenna(a, 700); math.Abs(e-math.Atan2(4572, 10000)) > 1e-3 {
+		t.Errorf("antenna %.2f degrees investigating a contact 15,000 ft above, want %.2f", e*180/math.Pi, math.Atan2(4572, 10000)*180/math.Pi)
+	}
+	if e := i.antenna(a, 600+10800); e != 0 {
+		t.Errorf("antenna %.2f degrees three minutes after the contact, when the search no longer flies to it: want level", e*180/math.Pi)
 	}
 }
 
@@ -1651,21 +2716,21 @@ func TestTwsShot(t *testing.T) {
 	a.status.tracks = []int{slot}
 	park(c, flight.Vec3{X: 20000, Y: 3000}, flight.Vec3{Z: 250})
 	i.Radar(own, 1, -1, 0)
-	if !i.followed(a, slot) {
+	if !i.followed(a, slot, 0) {
 		t.Error("his trackfile on a jet his search paints does not support his round")
 	}
 	a.team, c.team = "blue", "blue"
-	if i.followed(a, slot) {
+	if i.followed(a, slot, 0) {
 		t.Error("his trackfile supports a round onto a teammate, whom a VISUAL round can take")
 	}
 	a.team, c.team = "", ""
 	a.status.tracks = nil
-	if i.followed(a, slot) {
+	if i.followed(a, slot, 0) {
 		t.Error("a round supported from a trackfile his client no longer reports")
 	}
 	a.status.tracks = []int{slot}
 	a.bot = true
-	if i.followed(a, slot) {
+	if i.followed(a, slot, 0) {
 		t.Error("a bot's round supported from a human's TWS rule")
 	}
 	a.bot = false
