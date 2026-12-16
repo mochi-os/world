@@ -7,7 +7,9 @@
 package air
 
 import (
+	"encoding/json"
 	"math"
+	"os"
 	"testing"
 
 	"world/game"
@@ -166,6 +168,50 @@ func TestIslandSailsWithTheShip(t *testing.T) {
 	for _, p := range chart.world.Posts {
 		if near(p.Position.X, p.Position.Z) {
 			t.Fatalf("a mast stands where the map charts the ship: %+v", p)
+		}
+	}
+}
+
+// TestElevatorsAreDeck: the carrier's deck-edge elevators stand at deck level,
+// so a jet taxiing onto one stands on its platform: the map's deck holds each
+// platform, which the ship file's own deck outline leaves out (the client
+// joins them in, and the map is exported from the client).
+func TestElevatorsAreDeck(t *testing.T) {
+	chart, found := chart_load("midway")
+	if !found {
+		t.Fatal("no midway map")
+	}
+	data, err := os.ReadFile("../../../apps/air/web/src/assets/ford.json")
+	if err != nil {
+		t.Skipf("the app's ship file is not beside this repository (%v)", err)
+	}
+	var file struct {
+		Elevators []struct {
+			Number  int
+			Outline [][2]float64
+		}
+	}
+	if err := json.Unmarshal(data, &file); err != nil || len(file.Elevators) == 0 {
+		t.Fatalf("the ship file's elevators: %d, %v", len(file.Elevators), err)
+	}
+	c := chart.world.Carrier
+	at, attitude := c.Where(0, flight.Identity)
+	for _, e := range file.Elevators {
+		var middle [2]float64
+		for _, q := range e.Outline {
+			middle[0] += q[0] / float64(len(e.Outline))
+			middle[1] += q[1] / float64(len(e.Outline))
+		}
+		// its middle, and each corner drawn 0.1 m in towards it, just over the deck
+		for _, q := range append([][2]float64{middle}, e.Outline...) {
+			d := math.Hypot(middle[0]-q[0], middle[1]-q[1])
+			if d == 0 {
+				d = 1
+			}
+			x, z := q[0]+(middle[0]-q[0])*0.1/d, q[1]+(middle[1]-q[1])*0.1/d
+			if p := at.Add(attitude.Rotate(flight.Vec3{X: x, Y: 0.5, Z: z})); !c.Aboard(p, 0, flight.Identity) {
+				t.Errorf("elevator %d's platform at %.2f, %.2f is not deck", e.Number, x, z)
+			}
 		}
 	}
 }
