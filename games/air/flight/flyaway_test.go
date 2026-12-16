@@ -27,8 +27,7 @@ type flyaway struct {
 // HALF flap, military power short of the burner and the ship's 25 kt down the
 // deck. stroke is the catapult's run; the harbor deck edge is 117 m ahead of
 // the shuttle. With clean set the pilot raises the gear and selects AUTO six
-// seconds after a positive rate, as the launch hints coach it, and the flight
-// runs on for 40 s.
+// seconds after a positive rate, and the flight runs on for 40 s.
 func shoot(t *testing.T, fuel float64, stroke float64, clean bool) flyaway {
 	t.Helper()
 	world := harbor()
