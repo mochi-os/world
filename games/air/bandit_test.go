@@ -116,6 +116,42 @@ func TestBanditShootsTheJammer(t *testing.T) {
 	t.Fatal("the bandit never shot a player jamming from the start: two minutes, closing from 25 km, and no answer to his jamming")
 }
 
+// TestBanditHuntsItsBoresight (#558): an AMRAAM the bandit fires as a VISUAL
+// shot after nothing - douse firing a round burning on its rail off with the
+// player outside the circle about its nose - hunts that circle on the server
+// (#307), but the round that flies is the client's, which was told only that
+// it left with no estimate and searched its whole gimbal. The step reports it
+// hunting, and a VISUAL shot that took the player in the circle does not.
+func TestBanditHuntsItsBoresight(t *testing.T) {
+	environment := flight.Environment{Frame: scene, Chart: scene, Seed: 3}
+	for _, c := range []struct {
+		name    string
+		at      flight.Vec3
+		hunting bool
+	}{
+		{"the player behind it", flight.Vec3{X: 30000, Y: 6096}, true},
+		{"the player on its nose", flight.Vec3{X: 15000, Y: 6096}, false},
+	} {
+		b := NewBandit("expert", 3, "", false, true, "open", 0, false)
+		b.Spawn(flight.Vec3{X: 25000, Y: 6096}, flight.Vec3{X: -272})
+		player := flight.New(aircraft.Get("fa18c"), environment, flight.World{Sea: sea})
+		player.State = flight.Level(player, c.at, flight.Vec3{X: 1}, 272, fuel)
+		words := make([]float64, flight.Size)
+		player.State.Encode(words)
+		b.Mirror(words, false, true, false)
+		if !b.arena.fox3(1, b.craft, true) {
+			t.Fatalf("%s: the VISUAL shot douse fires did not leave", c.name)
+		}
+		_, _, launch, _, _ := b.Step()
+		if _, aimed := b.Aim(); !launch || c.hunting && aimed || b.Hunting() != c.hunting { // on its nose the brain may fire a supported round of its own in the same think
+			t.Errorf("%s: launch %v, aim %v, hunting %v; want a launch, hunting %v", c.name, launch, aimed, b.Hunting(), c.hunting)
+		}
+		if _, _, launch, _, _ := b.Step(); !launch && b.Hunting() {
+			t.Errorf("%s: a step that launched nothing reports hunting", c.name)
+		}
+	}
+}
+
 // TestBanditBvr: the SP bandit flies the same BVR brain the server does - the
 // open class arms it, its radar acquires beyond visual range, a DLZ shot leaves
 // the rail, and the guns class stays byte-inert. The intermediate shoots off

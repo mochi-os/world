@@ -422,8 +422,10 @@ release-build: deb rpm msi pkg docker
 # at a local directory.
 remote = root@yuzu.mochi-os.org:/srv/packages
 
-# The reindex scans all of apt/pool/main and re-signs every rpm in rpm/Packages,
-# and the upload sends both trees whole, so whatever else this tree holds there
+# The reindex scans all of apt/pool/main and signs every rpm in rpm/Packages the
+# release key has not signed yet (rpmsign --addsign leaves a package it already
+# signed byte for byte as it was, so a retry finds core's rpms unchanged), and
+# the upload sends both trees whole, so whatever else this tree holds there
 # goes out with world's packages. Before either runs, every file there that is
 # not world's must match the server: a core release that stopped after writing
 # its packages here would otherwise be published by this one, signed, and a
@@ -491,7 +493,7 @@ release-publish: release-publish-check
 # deterministic regardless of where that record points. Only world's own files
 # and the trees its packages share with core's go up, never the whole shared
 # tree: the apt pool and the stable index made from it, the rpm packages (the
-# reindex re-signs every one) and their repodata. release-publish-check has
+# reindex signs those not yet signed) and their repodata. release-publish-check has
 # already refused a shared tree whose other files differ from the server's.
 # Packages before the indexes that name them, so no client meets an index
 # naming a file not yet there: the repodata straight after the rpms, whose new

@@ -32,14 +32,79 @@ func armed(t *testing.T) {
 	bomb_reset()
 }
 
+// told is the bombs the page's bomb_fall output holds (apps/air flight.ts).
+const told = 64
+
 // fall flies the bombs on by dt and reads bomb_fall's output.
 func fall(t *testing.T, dt float64) []float64 {
 	t.Helper()
-	out := js.Global().Get("Uint8Array").New((1 + bombs_told*bomb_record) * 8)
-	if told := bomb_fall(js.Undefined(), []js.Value{js.ValueOf(dt), out}); told == nil {
-		t.Fatal("bomb_fall answered nothing")
+	out, _ := tell(t, dt, told)
+	return out
+}
+
+// tell flies the bombs on by dt into an output of room records, and reads it
+// and the bombs bomb_fall had no room for.
+func tell(t *testing.T, dt float64, room int) ([]float64, int) {
+	t.Helper()
+	out := js.Global().Get("Uint8Array").New((1 + room*bomb_record) * 8)
+	left, ok := bomb_fall(js.Undefined(), []js.Value{js.ValueOf(dt), out}).(int)
+	if !ok {
+		t.Fatal("bomb_fall answered no count")
 	}
-	return floats(out, 1+bombs_told*bomb_record)
+	return floats(out, 1+room*bomb_record), left
+}
+
+// TestBombFallTellsEveryBomb (#561): bomb_fall told 64 bombs a call, a claim
+// about how many a match could have in the air, and dropped a finished bomb it
+// had no room for, so a client never heard of that one's end. A finished bomb
+// is told once, by the next call with room; a falling one by any call with
+// room; and each call says how many it had no room for, so the page can ask
+// again with a larger output.
+func TestBombFallTellsEveryBomb(t *testing.T) {
+	armed(t)
+	point, store, _ := model.Airframe.Resolve("blu1112")
+	real, _ := battle.Release(model, point, store, 5, 1, battle.Fuzing("off", "instant"))
+	const many = told + 6
+	for n := range many {
+		b := real
+		b.Number = uint64(n + 1)
+		falling = append(falling, b)
+	}
+	if out, left := tell(t, battle.Step, told); out[0] != told || left != many-told || len(falling) != many {
+		t.Fatalf("%d falling into room for %d: told %v, %d left untold, %d still falling", many, told, out[0], left, len(falling))
+	}
+	if out, left := tell(t, 0, many); out[0] != many || left != 0 || out[1+(many-1)*bomb_record] != many {
+		t.Errorf("asked again with room for all, nothing flown: told %v, %d left untold", out[0], left)
+	}
+	for k := range falling {
+		falling[k].Met, falling[k].Fuze = true, battle.Fuze{} // each meets the sea unarmed on the next step: a dud
+	}
+	ended := map[float64]bool{}
+	end := func(out []float64) {
+		for k := 0; k < int(out[0]); k++ {
+			at := 1 + k*bomb_record
+			if battle.Fate(out[at+7]) != battle.Dud || ended[out[at]] {
+				t.Errorf("bomb %v told fate %v, told before %v", out[at], out[at+7], ended[out[at]])
+			}
+			ended[out[at]] = true
+		}
+	}
+	out, left := tell(t, battle.Step, told)
+	end(out)
+	if out[0] != told || left != many-told || len(falling) != 0 {
+		t.Errorf("%d ending at once into room for %d: told %v, owed %d, %d still falling", many, told, out[0], left, len(falling))
+	}
+	out, left = tell(t, battle.Step, told)
+	end(out)
+	if out[0] != many-told || left != 0 {
+		t.Errorf("the next call told %v of the %d owed, %d left", out[0], many-told, left)
+	}
+	if out, left := tell(t, battle.Step, told); out[0] != 0 || left != 0 {
+		t.Errorf("a call after every end was told: told %v, %d left", out[0], left)
+	}
+	if len(ended) != many {
+		t.Errorf("%d of %d bombs had their end told", len(ended), many)
+	}
 }
 
 // TestBombDrop (#36): single player releases its bomb from where the model
@@ -110,6 +175,24 @@ func TestBombCopy(t *testing.T) {
 	t.Fatal("the copy never met the sea")
 }
 
+// TestBombCopyBounded: the client flies no more copies than a bomb_fall tells,
+// so a world server's flood of bomb events is refused past bomb_copies.
+func TestBombCopyBounded(t *testing.T) {
+	armed(t)
+	point, store, _ := model.Airframe.Resolve("blu1112")
+	real, _ := battle.Release(model, point, store, 5, 11, battle.Fuzing("off", "instant"))
+	for number := range bomb_copies + 10 {
+		words := words([]float64{float64(number), real.Position.X, real.Position.Y, real.Position.Z, real.Velocity.X, real.Velocity.Y, real.Velocity.Z, real.Released, 5})
+		copied := bomb_copy(js.Undefined(), []js.Value{words, js.ValueOf("blu111")}) == true
+		if copied != (number < bomb_copies) {
+			t.Fatalf("copy %d of a flood copied %v", number, copied)
+		}
+	}
+	if len(falling) != bomb_copies {
+		t.Errorf("THE POINT: %d copies falling, want %d", len(falling), bomb_copies)
+	}
+}
+
 // TestBombReframe (#36): a bomb falling is carried into the frame the client
 // moves to, as the jet is.
 func TestBombReframe(t *testing.T) {
@@ -144,6 +227,31 @@ func TestBombReset(t *testing.T) {
 	progress(js.Undefined(), []js.Value{words([]float64{0, 0, 1, 0}), js.Global().Get("Uint8Array").New(progress_words * 8)})
 	if len(falling) != 0 || len(clouds) != 0 {
 		t.Errorf("a mission's reset left %d bombs falling and %d bursts", len(falling), len(clouds))
+	}
+}
+
+// TestProgressBanditDamage: the progress words tell how long since the bandit
+// last damaged the ownship, so the pilot's fall into the sea inside the minute
+// is the bandit's kill; damage of his own since, or none, reads -1.
+func TestProgressBanditDamage(t *testing.T) {
+	armed(t)
+	battles()
+	read := func() []float64 {
+		out := js.Global().Get("Uint8Array").New(progress_words * 8)
+		progress(js.Undefined(), []js.Value{words([]float64{0, 0, 0, 0}), out})
+		return floats(out, progress_words)
+	}
+	condition = battle.Condition{Damager: 1, Damaged: 5}
+	if out := read(); out[65] < 5 || out[65] > 6 || out[61] != -1 {
+		t.Errorf("THE POINT: the bandit's damage 5 s ago reads %v, the ownship's own %v", out[65], out[61])
+	}
+	condition = battle.Condition{Damager: 0, Damaged: 5}
+	if out := read(); out[65] != -1 || out[61] < 5 {
+		t.Errorf("the ownship's own damage reads as the bandit's: %v, own %v", out[65], out[61])
+	}
+	condition = battle.Condition{Damager: -1}
+	if out := read(); out[65] != -1 {
+		t.Errorf("an undamaged ownship reads the bandit's damage %v", out[65])
 	}
 }
 

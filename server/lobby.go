@@ -77,18 +77,24 @@ func lobby_share() int {
 // maximum waits in the kernel's accept queue rather than being refused, and the
 // cap is released as connections close; a connection from an address already
 // holding share is closed at once, since what it waits for is its own
-// address's connections to end. The figures are parameters so a test can
-// assert at a small size.
+// address's connections to end. No one key - an address, or the /48 its /64 is
+// in, which origin_admit allows SITE_HOUSEHOLDS shares - holds more than half
+// of maximum, so however far share follows [limits] hosts no one delegation
+// fills the listener: at the default hosts a /48's four shares are already that
+// half of the lobby. The figures are parameters so a test can assert at a
+// small size.
 func listener_limit(listener net.Listener, maximum int, share int) net.Listener {
-	return netutil.LimitListener(&listener_hold{Listener: listener, share: share, held: map[string]int{}}, maximum)
+	return netutil.LimitListener(&listener_hold{Listener: listener, share: share, ceiling: max(maximum/2, 1), held: map[string]int{}}, maximum)
 }
 
-// listener_hold is the per-address half of listener_limit.
+// listener_hold is the per-address half of listener_limit. ceiling is the most
+// any one key may hold, 0 for no ceiling beyond its shares.
 type listener_hold struct {
 	net.Listener
-	share int
-	lock  sync.Mutex
-	held  map[string]int
+	share   int
+	ceiling int
+	lock    sync.Mutex
+	held    map[string]int
 }
 
 func (l *listener_hold) Accept() (net.Conn, error) {
@@ -99,7 +105,7 @@ func (l *listener_hold) Accept() (net.Conn, error) {
 		}
 		keys := origins(connection.RemoteAddr().String())
 		l.lock.Lock()
-		if !origin_admit(l.held, keys, l.share) {
+		if l.full(keys) || !origin_admit(l.held, keys, l.share) {
 			l.lock.Unlock()
 			connection.Close()
 			continue
@@ -107,6 +113,17 @@ func (l *listener_hold) Accept() (net.Conn, error) {
 		l.lock.Unlock()
 		return &listener_held{Conn: connection, release: func() { l.release(keys) }}, nil
 	}
+}
+
+// full reports whether any of keys already holds the ceiling. Called with the
+// lock held.
+func (l *listener_hold) full(keys []budget) bool {
+	for _, key := range keys {
+		if l.ceiling > 0 && l.held[key.key] >= l.ceiling {
+			return true
+		}
+	}
+	return false
 }
 
 // release returns one address's slot, and forgets the address at zero so the

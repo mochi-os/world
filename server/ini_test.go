@@ -290,10 +290,12 @@ func TestConfigurationInstalledHoweverSpelled(t *testing.T) {
 }
 
 // TestIniSpelled: on Windows the installer's configuration is recognised from
-// the name Windows gives what -f opens, and while it is missing, as it is
-// until the server makes it from its default, from the name Windows gives its
-// directory with -f's last name after it, compared without case: an 8.3 name,
-// a link on the way or a SUBST drive. TestConfigurationInstalledHoweverSpelled
+// the name Windows gives -f's directory with -f's last name after it,
+// compared without case, whether or not the file is there: an 8.3 name, a
+// link on the way or a SUBST drive. What the file itself leads to cannot make
+// it another (#538): a link another account put at world.conf, leading
+// elsewhere, is judged as the installer's configuration, which refuses it, not
+// read as a path the operator chose. TestConfigurationInstalledHoweverSpelled
 // runs the twin used off Windows.
 func TestIniSpelled(t *testing.T) {
 	installer := `C:\ProgramData\Mochi\world.conf`
@@ -302,8 +304,11 @@ func TestIniSpelled(t *testing.T) {
 		`C:\Link`:                 `\\?\C:\ProgramData\Mochi`,
 		`C:\PROGRA~3\Mochi`:       `\\?\C:\ProgramData\Mochi`,
 		`X:\Mochi`:                `\\?\C:\ProgramData\Mochi`,
+		`C:\Alias`:                `\\?\C:\ProgramData\Mochi`,
+		`C:\Alias\world.conf`:     `\\?\C:\Users\mallory\planted.conf`,
 		`C:\Elsewhere`:            `\\?\C:\Elsewhere`,
 		`C:\Elsewhere\world.conf`: `\\?\C:\Elsewhere\world.conf`,
+		`C:\Elsewhere\link.conf`:  `\\?\C:\ProgramData\Mochi\world.conf`,
 		`C:\Denied`:               `\\?\C:\ProgramData\Mochi`,
 		`C:\`:                     `\\?\C:\`,
 	}
@@ -311,7 +316,7 @@ func TestIniSpelled(t *testing.T) {
 		if name, found := finals[path]; found {
 			return name, nil
 		}
-		if path == `C:\Denied\world.conf` {
+		if path == `C:\Denied\world.conf` || strings.HasPrefix(path, `C:\Locked`) {
 			return "", fs.ErrPermission
 		}
 		return "", &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
@@ -330,7 +335,10 @@ func TestIniSpelled(t *testing.T) {
 		{"missing, in another directory", `C:\Elsewhere\other.conf`, false},
 		{"missing, and its directory too", `C:\Nowhere\world.conf`, false},
 		{"missing, in a volume's root", `C:\world.conf`, false},
-		{"not opened for another reason", `C:\Denied\world.conf`, false},
+		{"there, not opened for another reason", `C:\Denied\world.conf`, true},
+		{"there, a link at its last name leading elsewhere", `C:\Alias\world.conf`, true},
+		{"there, a link elsewhere leading to it", `C:\Elsewhere\link.conf`, true},
+		{"its directory not opened for another reason", `C:\Locked\world.conf`, true},
 	} {
 		if got := ini_spelled(c.path, installer, final); got != c.want {
 			t.Errorf("%s: ini_spelled(%q) = %v, want %v", c.name, c.path, got, c.want)
@@ -419,6 +427,21 @@ func TestConfigurationSeededFromTheDefault(t *testing.T) {
 		}
 		return string(content)
 	}
+	// copies is the names beside path a copy of it is written under.
+	copies := func(t *testing.T, path string) []string {
+		t.Helper()
+		entries, err := os.ReadDir(filepath.Dir(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := []string{}
+		for _, entry := range entries {
+			if ini_stray(entry.Name(), filepath.Base(path)) {
+				found = append(found, entry.Name())
+			}
+		}
+		return found
+	}
 
 	// The configuration is looked for first, through the check, which walks
 	// to it before anything opens it by name, then the default; what is made
@@ -438,8 +461,8 @@ func TestConfigurationSeededFromTheDefault(t *testing.T) {
 		if !slices.Equal(checked, []string{path, path + ".default"}) {
 			t.Errorf("checked %q, want the configuration, then the default", checked)
 		}
-		if _, err := os.Lstat(ini_temporary(path)); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("the copy was left beside world.conf: %v", err)
+		if left := copies(t, path); len(left) > 0 {
+			t.Errorf("the copy was left beside world.conf: %q", left)
 		}
 	})
 	// A restored file's dates say it was never edited: it is kept all the
@@ -480,11 +503,23 @@ func TestConfigurationSeededFromTheDefault(t *testing.T) {
 			t.Errorf("checked %q, want the configuration alone", checked)
 		}
 	})
-	// A copy an earlier start left behind, interrupted before it was put in
-	// place, is removed by its exact name, and the configuration made whole.
+	// Copies earlier starts left behind, interrupted before one was put in
+	// place, are removed, the fixed name earlier releases used among them,
+	// and the configuration made whole; another file named like one is not
+	// a copy, and is kept. Each start writes under a name of its own.
 	t.Run("a stray copy", func(t *testing.T) {
 		path := lay(t, "world.conf", "")
-		if err := os.WriteFile(ini_temporary(path), []byte("# half"), 0o644); err != nil {
+		temporary := ini_temporary(path)
+		if temporary == ini_temporary(path) || !ini_stray(filepath.Base(temporary), "world.conf") {
+			t.Errorf("the copy is written at %q, the same name twice or one not swept", temporary)
+		}
+		for _, stray := range []string{temporary, path + ".new", filepath.Join(filepath.Dir(path), "WORLD.CONF.NEW")} {
+			if err := os.WriteFile(stray, []byte("# half"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		kept := path + ".new-draft"
+		if err := os.WriteFile(kept, []byte(operator), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if seeded, err := ini_seed(path, path, ini_trusting); err != nil || !seeded {
@@ -493,22 +528,28 @@ func TestConfigurationSeededFromTheDefault(t *testing.T) {
 		if got := holds(t, path); got != shipped {
 			t.Errorf("world.conf holds %q, want the default", got)
 		}
-		if _, err := os.Lstat(ini_temporary(path)); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("the stray copy is still there: %v", err)
+		if left := copies(t, path); len(left) > 0 {
+			t.Errorf("the stray copies are still there: %q", left)
+		}
+		if got := holds(t, kept); got != operator {
+			t.Errorf("%s holds %q, want it kept", kept, got)
 		}
 	})
-	// A stray copy that cannot be removed stops the start, and nothing is
-	// made.
+	// One that cannot be removed, which any local account can leave at the
+	// name in ProgramData\Mochi (a directory holding a file), is passed over:
+	// the copy is written under a fresh name, and the start goes on.
 	t.Run("a stray copy that will not go", func(t *testing.T) {
 		path := lay(t, "world.conf", "")
-		if err := os.MkdirAll(filepath.Join(ini_temporary(path), "held"), 0o700); err != nil {
-			t.Fatal(err)
+		for _, stray := range []string{ini_temporary(path), path + ".new"} {
+			if err := os.MkdirAll(filepath.Join(stray, "held"), 0o700); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if seeded, err := ini_seed(path, path, ini_trusting); err == nil || seeded {
-			t.Errorf("seeded %v, %v; want an error", seeded, err)
+		if seeded, err := ini_seed(path, path, ini_trusting); err != nil || !seeded {
+			t.Errorf("seeded %v, %v; want world.conf made", seeded, err)
 		}
-		if got := holds(t, path); got != "" {
-			t.Errorf("world.conf holds %q, want nothing made", got)
+		if got := holds(t, path); got != shipped {
+			t.Errorf("world.conf holds %q, want the default", got)
 		}
 	})
 	// A configuration that appears after the check, before the copy is put in
@@ -529,8 +570,8 @@ func TestConfigurationSeededFromTheDefault(t *testing.T) {
 		if got := holds(t, path); got != operator {
 			t.Errorf("world.conf holds %q, want the one made meanwhile", got)
 		}
-		if _, err := os.Lstat(ini_temporary(path)); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("the copy was left beside world.conf: %v", err)
+		if left := copies(t, path); len(left) > 0 {
+			t.Errorf("the copy was left beside world.conf: %q", left)
 		}
 	})
 	t.Run("a path the operator chose", func(t *testing.T) {
@@ -586,8 +627,8 @@ func TestConfigurationSeededFromTheDefault(t *testing.T) {
 		if got := holds(t, path); got != "" {
 			t.Errorf("a refused default left world.conf holding %q", got)
 		}
-		if _, err := os.Lstat(ini_temporary(path)); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("a refused default left a copy beside world.conf: %v", err)
+		if left := copies(t, path); len(left) > 0 {
+			t.Errorf("a refused default left a copy beside world.conf: %q", left)
 		}
 	})
 	// What is copied is what was there once the check had passed.

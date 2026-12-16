@@ -288,6 +288,7 @@ func TestListingRefusesWithoutATransportAddress(t *testing.T) {
 
 	os.Setenv("MOCHI_TRANSPORT_ADDRESS", "https://example:4433")
 	t.Setenv("MOCHI_LOBBY_PORT", os.Getenv("MOCHI_TRANSPORT_PORT")) // one port, so the transport's address is the lobby's
+	t.Setenv("MOCHI_ACME_HOSTS", "example")                         // and it serves TLS, as that address says
 	name, ok := listing_ready()
 	if !ok || name != "Test world" {
 		t.Errorf("listing_ready() = %q, %v with an address set; want the name and true", name, ok)

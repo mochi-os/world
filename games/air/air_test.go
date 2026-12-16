@@ -4569,6 +4569,70 @@ func TestStrayHeaterDestruct(t *testing.T) {
 	}
 }
 
+// TestLeaveRetiresTheSlot (#556, #557): what a pilot left behind named his
+// slot, and the next joiner is seated in it, so the leaver's burst, rounds,
+// bombs and last damage credited the newcomer with his kills, or in a teams
+// match charged him and his side with friendly fire, and the leaver's fresh
+// rounds passed through the newcomer as his own. All of it goes on credited to
+// nobody, and his missile still reaches the wire as a stray of its own kind.
+func TestLeaveRetiresTheSlot(t *testing.T) {
+	for _, mode := range []string{"furball", "teams"} {
+		i := build(t, mode, map[string]any{"ground": true}, 4)
+		point, up, east := below(i)
+		nose := east.Scale(0.5).Subtract(up.Scale(math.Sqrt(0.75)))
+		plant(i.aircraft[0], point.Add(up.Scale(3000)))
+		plant(i.aircraft[1], point.Add(up.Scale(13)))
+		plant(i.aircraft[2], point.Add(east.Scale(2000)).Add(up.Scale(30)))
+		plant(i.aircraft[3], point.Add(east.Scale(4000)).Add(up.Scale(30)))
+		gone := i.aircraft[0]
+		i.clouds = append(i.clouds, battle.Cloud{Point: point, Axis: nose, Up: up, Surface: true, Density: 1.225, Store: "blu111", Shooter: 0, Number: 1})
+		i.bombs = append(i.bombs, battle.Bomb{Store: "blu111", Shooter: 0, Number: 2, Met: true, Position: point, Up: up})
+		i.rounds = append(i.rounds, battle.Round{Shooter: 0})
+		heater := &missile{shooter: 0, launcher: gone, target: 3, number: 7, position: i.aircraft[2].model.State.Position.Add(east.Scale(500)), life: 10, burn: 1}
+		i.flying = append(i.flying, heater)
+		i.aircraft[2].wounded(0)
+		i.Leave(game.Player{Slot: 0})
+		if _, err := i.Join(game.Player{Name: "newcomer", Slot: 0, Team: i.aircraft[1].team}); err != nil {
+			t.Fatalf("%s: the newcomer's join: %v", mode, err)
+		}
+		newcomer := i.aircraft[0]
+		plant(newcomer, point.Add(up.Scale(3000)))
+		score := map[string]int{"red": i.score["red"], "blue": i.score["blue"]}
+		if heater.shooter != -1 || i.rounds[0].Shooter != -1 || i.bombs[0].Shooter != -1 || i.clouds[0].Shooter != -1 {
+			t.Errorf("%s: after the leave the missile names %d, the round %d, the bomb %d and the burst %d, want -1 for each", mode, heater.shooter, i.rounds[0].Shooter, i.bombs[0].Shooter, i.clouds[0].Shooter)
+		}
+		if by := credit(i.aircraft[2]); by != -1 {
+			t.Errorf("%s: a jet the leaver wounded is credited to slot %d, want nobody", mode, by)
+		}
+		poses, _ := i.Snapshot(1)["poses"].(map[int]any)
+		mine, _ := poses[2].(map[string]any)
+		if darts, _ := mine["missiles"].([]byte); len(darts) != dart_record || darts[24]&0x80 != 0 || darts[25]&2 == 0 {
+			t.Errorf("%s: the leaver's heater on the wire: %v; want one record, a heater's kind and the stray flag", mode, darts)
+		}
+		i.events = i.events[:0]
+		i.plunge(1)
+		burst := false
+		for _, event := range i.events {
+			if event["kind"] == "burst" {
+				burst = true
+				if event["slot"] != -1 {
+					t.Errorf("%s: the leaver's bomb burst in the name of slot %v, want -1", mode, event["slot"])
+				}
+			}
+		}
+		if !burst {
+			t.Errorf("%s: the leaver's bomb told no burst", mode)
+		}
+		exhaust(t, i)
+		if kill := killed(i, 1); i.aircraft[1].alive || kill == nil || kill["by"] != -1 {
+			t.Errorf("%s: a jet over the leaver's burst: alive %v, kill %v; want it dead by nobody", mode, i.aircraft[1].alive, kill)
+		}
+		if newcomer.kills != 0 || i.score["red"] != score["red"] || i.score["blue"] != score["blue"] {
+			t.Errorf("%s: the newcomer scored %d and the sides %v from %v for the leaver's kill, want nothing", mode, newcomer.kills, i.score, score)
+		}
+	}
+}
+
 // TestSpentHeaterSplashes (#302): a spent 9M low over the water meets the sea
 // before its timed fuze, and ends there with no burst.
 func TestSpentHeaterSplashes(t *testing.T) {

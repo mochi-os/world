@@ -155,6 +155,23 @@ func TestListingPublishesTheLobby(t *testing.T) {
 	if got := lobby_origin(); got != "https://game.example:4433" {
 		t.Errorf("one port for both: published %q, want the transport's address, which is the lobby's too", got)
 	}
+	// Without [tls] or [acme] the lobby serves plain HTTP on that port, where
+	// the transport's https address meets no TLS.
+	t.Setenv("MOCHI_TLS_CERTIFICATE", "")
+	t.Setenv("MOCHI_ACME_HOSTS", "")
+	if _, ok := listing_ready(); ok {
+		t.Error("published the transport's https address for a lobby serving plain HTTP")
+	}
+	t.Setenv("MOCHI_ACME_HOSTS", "game.example")
+	if _, ok := listing_ready(); !ok {
+		t.Error("refused the transport's address for a lobby serving [acme]'s certificate")
+	}
+	t.Setenv("MOCHI_ACME_HOSTS", "")
+	t.Setenv("MOCHI_TLS_CERTIFICATE", "/etc/ssl/game.pem")
+	if _, ok := listing_ready(); !ok {
+		t.Error("refused the transport's address for a lobby serving [tls]'s certificate")
+	}
+	t.Setenv("MOCHI_TLS_CERTIFICATE", "")
 	t.Setenv("MOCHI_LOBBY_PORT", "443")
 	if _, ok := listing_ready(); ok {
 		t.Error("published a lobby on port 443 under the transport's address on 4433")
@@ -163,6 +180,12 @@ func TestListingPublishesTheLobby(t *testing.T) {
 	if _, ok := listing_ready(); !ok || lobby_origin() != "https://lobby.example" {
 		t.Errorf("with [lobby] address set: ready %v, publishing %q; want it published", ok, lobby_origin())
 	}
+	// A join page is served over https and cannot fetch an http lobby.
+	t.Setenv("MOCHI_LOBBY_ADDRESS", "http://lobby.example")
+	if _, ok := listing_ready(); ok {
+		t.Error("published an http [lobby] address, which a join page served over https cannot fetch")
+	}
+	t.Setenv("MOCHI_LOBBY_ADDRESS", "https://lobby.example/")
 	payload, err := listing_payload(strings.Repeat("a", 32), "Test world")
 	if err != nil || !strings.Contains(string(payload), `"address":"https://lobby.example"`) {
 		t.Errorf("the payload carries no lobby address: %s", payload)

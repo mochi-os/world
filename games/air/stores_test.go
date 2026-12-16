@@ -1672,6 +1672,48 @@ func TestJettisonLastsOneLife(t *testing.T) {
 	}
 }
 
+// TestJoustStartRegrants: the joust's start lays both jets down fresh, but it
+// armed each from its current loadout, so stores a pilot jettisoned while he
+// waited for his opponent stayed gone for the whole match, which has no
+// respawn to give them back.
+func TestJoustStartRegrants(t *testing.T) {
+	made, err := New().Create(game.Session{Identifier: "joustgrant", Game: "air", Mode: "joust", Seed: 7,
+		Parameters: map[string]any{"weapons": "fox2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := made.(*instance)
+	defer i.Close()
+	if _, err := i.Join(game.Player{Name: "first", Slot: 0, Stores: fox2()}); err != nil {
+		t.Fatal(err)
+	}
+	a := i.aircraft[0]
+	full := len(stores_rounds(a.loadout))
+	i.Jettison(0, []game.Departure{{Station: 2, What: "stores"}})
+	if got := len(stores_rounds(a.loadout)); got != full-1 {
+		t.Fatalf("the jettison while waiting left %d rounds of %d, want one gone", got, full)
+	}
+	i.events = i.events[:0]
+	if _, err := i.Join(game.Player{Name: "second", Slot: 1, Stores: fox2()}); err != nil {
+		t.Fatal(err)
+	}
+	if !i.started {
+		t.Fatal("the joust did not start with its pair")
+	}
+	if got := len(stores_rounds(a.loadout)); got != full || a.missiles != full {
+		t.Errorf("the first jet starts with %d rounds on its rails and %d in its magazine, want the full %d", got, a.missiles, full)
+	}
+	rostered := false
+	for _, e := range i.events {
+		if stores, _ := e["stores"].(loadout); e["kind"] == "roster" && e["slot"] == 0 && len(stores_rounds(stores)) == full {
+			rostered = true
+		}
+	}
+	if !rostered {
+		t.Error("the start did not tell the roster the first jet's stores came back")
+	}
+}
+
 // TestStoreVigil: a fighting bot fires a burning round off its rail once it
 // sees the fire. The machine sees it at once, the expert inside a couple of
 // seconds, and the novice may not see it before the warhead cooks off.

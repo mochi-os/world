@@ -26,16 +26,20 @@ var (
 	falling []battle.Bomb
 	clouds  []battle.Cloud // single player's bursts spreading out (bomb_harm)
 	copied  [9]float64     // bomb_copy's words
+	owed    []float64      // the records of bombs done that no bomb_fall output had room for, oldest first: each is told once, by the next call with room
+	report  []float64      // bomb_fall's output, kept between calls
 )
 
-// bombs_told is how many bombs one bomb_fall reports, and bomb_record the words
-// each takes there: its number, position, velocity, fate (0 falling, 1 burst,
-// 2 dud) and whether it met something in the air (a jet it struck) rather than
-// the ground or the sea. Sixteen jets carry four each at most.
-const (
-	bombs_told  = 64
-	bomb_record = 9
-)
+// bomb_record is the words bomb_fall gives each bomb: its number, position,
+// velocity, fate (0 falling, 1 burst, 2 dud) and whether it met something in
+// the air (a jet it struck) rather than the ground or the sea.
+const bomb_record = 9
+
+// bomb_copies is the most bombs in their fall the client flies before
+// bomb_copy refuses another: as many as a bomb_fall the page sizes for
+// (apps/air flight.ts BOMBS_TOLD) tells, so an untrusted world server's
+// flood of bomb events cannot have the core fly thousands for minutes.
+const bomb_copies = 64
 
 func bomb_exports() map[string]any {
 	return map[string]any{
@@ -50,6 +54,7 @@ func bomb_exports() map[string]any {
 func bomb_reset() {
 	falling = falling[:0]
 	clouds = clouds[:0]
+	owed = owed[:0]
 }
 
 // bomb_drop releases the ownship's bomb from a station (store, station,
@@ -73,9 +78,9 @@ func bomb_drop(this js.Value, arguments []js.Value) any {
 // bomb_copy copies a bomb another host released, in the client's frame
 // (words: 0 number, 1-3 position, 4-6 velocity, 7 the match's clock when it
 // left, 8 the shooter's slot; then the store's kind): true when the
-// catalogue knows the kind.
+// catalogue knows the kind and fewer than bomb_copies bombs are falling.
 func bomb_copy(this js.Value, arguments []js.Value) any {
-	if model == nil {
+	if model == nil || len(falling) >= bomb_copies {
 		return false
 	}
 	receive(arguments[0], copied[:])
@@ -121,28 +126,41 @@ func flag(b bool) float64 {
 	return 0
 }
 
-// bomb_fall flies every bomb on by dt seconds and writes how each stands:
-// [count, then bomb_record words a bomb]. A bomb done (burst, or a dud) is
-// told once and gone; one that burst leaves its cloud for bomb_harm (a copy's
-// safe fuze never bursts it). The output is written whatever happens, so a stale
-// buffer is never read as this frame's.
+// bomb_fall flies every bomb on by dt seconds and writes how each stands into
+// the output, as many as it holds: [count, then bomb_record words a bomb]. A
+// bomb done (burst, or a dud) is told once and gone: one the output has no
+// room for is kept and told first by the next call with room. One that burst
+// leaves its cloud for bomb_harm (a copy's safe fuze never bursts it). A
+// falling bomb the output has no room for flies on untold. With dt 0 nothing
+// flies, and the call tells what is owed and where the falling bombs are. It
+// returns how many bombs the output had no room for, so the page can call
+// again with dt 0 and a larger output. The count is written whatever happens,
+// so a stale buffer is never read as this frame's.
 func bomb_fall(this js.Value, arguments []js.Value) any {
-	var out [1 + bombs_told*bomb_record]float64
-	dt := arguments[0].Float()
-	if model != nil && dt > 0 {
+	dt, view := arguments[0].Float(), arguments[1]
+	room := max(0, (view.Length()/8-1)/bomb_record)
+	report = append(report[:0], 0)
+	waiting := owed
+	owed = nil
+	for at := 0; at+bomb_record <= len(waiting); at += bomb_record {
+		owed = bomb_tell(waiting[at:at+bomb_record], room, owed)
+	}
+	untold := 0
+	if model != nil && dt >= 0 {
 		kept := falling[:0]
 		for k := range falling {
 			b := &falling[k]
 			fate := battle.Fall(b, dt, model.Environment, &model.World)
-			if n := int(out[0]); n < bombs_told {
-				at := 1 + n*bomb_record
-				out[at], out[at+1], out[at+2], out[at+3] = float64(b.Number), b.Position.X, b.Position.Y, b.Position.Z
-				out[at+4], out[at+5], out[at+6], out[at+7] = b.Velocity.X, b.Velocity.Y, b.Velocity.Z, float64(fate)
-				out[at+8] = flag(b.Aloft)
-				out[0]++
-			}
-			if fate == battle.Falling {
+			record := [bomb_record]float64{float64(b.Number), b.Position.X, b.Position.Y, b.Position.Z, b.Velocity.X, b.Velocity.Y, b.Velocity.Z, float64(fate), flag(b.Aloft)}
+			switch {
+			case fate != battle.Falling:
+				owed = bomb_tell(record[:], room, owed)
+			case int(report[0]) < room:
 				kept = append(kept, *b)
+				bomb_tell(record[:], room, nil)
+			default:
+				kept = append(kept, *b)
+				untold++
 			}
 			if fate == battle.Burst {
 				clouds = append(clouds, battle.Explode(b, model.Environment))
@@ -150,8 +168,19 @@ func bomb_fall(this js.Value, arguments []js.Value) any {
 		}
 		falling = kept
 	}
-	send(out[:], arguments[1])
-	return int(out[0])
+	send(report, view)
+	return len(owed)/bomb_record + untold
+}
+
+// bomb_tell writes a bomb's record into bomb_fall's report when it has room,
+// and otherwise adds it to owed, which it returns.
+func bomb_tell(record []float64, room int, owed []float64) []float64 {
+	if int(report[0]) >= room {
+		return append(owed, record...)
+	}
+	report = append(report, record...)
+	report[0]++
+	return owed
 }
 
 // harmed is bomb_harm's output length: two blocks of four words, the impact

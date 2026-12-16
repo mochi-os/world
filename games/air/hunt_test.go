@@ -2618,11 +2618,50 @@ func TestHumanLockIsHeld(t *testing.T) {
 		t.Error("a lock 75 degrees up with the nose pitched 70 degrees down, away from him, was kept")
 	}
 	a.model.State.Attitude = flight.Quat{W: 1}
-	if !held(flight.Vec3{X: 20000, Y: 300}, flight.Vec3{Z: 250}, radar_memory) {
+	// The hold range and the memory are a lock's the server has already held
+	// (#559): taken as such from the first report, a modified client formed a
+	// lock out to radar_hold of the detection edge, and re-took a notched or
+	// jammed jet for the memory at a time. A lock formed on a jet the radar
+	// paints, starved by his turn into the notch, coasts the memory.
+	kept := func(from, to flight.Vec3, ticks uint64) bool {
+		held(from, flight.Vec3{Z: 250}, 1)
+		park(c, to, flight.Vec3{Z: 250})
+		for tick := uint64(2); tick <= ticks+1; tick++ {
+			i.locks(tick)
+		}
+		return a.emitter == 2 && a.lock == slot
+	}
+	sky, notch := flight.Vec3{X: 20000, Y: 3000}, flight.Vec3{X: 20000, Y: 300}
+	if !kept(sky, notch, radar_memory) {
 		t.Error("a lock in the notch dropped inside the radar's memory")
 	}
-	if held(flight.Vec3{X: 20000, Y: 300}, flight.Vec3{Z: 250}, radar_memory+2) {
+	if kept(sky, notch, radar_memory+2) {
 		t.Error("a lock in the notch outlasted the radar's memory")
+	}
+	if held(notch, flight.Vec3{Z: 250}, 1) {
+		t.Error("a fresh lock on a jet in the notch was taken")
+	}
+	if !kept(sky, notch, 1) {
+		t.Fatal("a lock in the notch dropped on its first starved tick")
+	}
+	i.Radar(own, 1, -1, 0)
+	i.Radar(own, 2, slot, 0)
+	i.locks(3)
+	if a.emitter == 2 {
+		t.Error("a lock reported again on a jet in the notch was taken as the one held before, for the memory again")
+	}
+	park(c, flight.Vec3{X: 50000, Y: 3000}, flight.Vec3{Z: 250})
+	edge := i.detection(a, c)
+	beyond, inside := flight.Vec3{X: 1.1 * edge, Y: 3000}, flight.Vec3{X: 0.9 * edge, Y: 3000}
+	park(c, beyond, flight.Vec3{Z: 250})
+	if reach := i.detection(a, c); 1.1*edge <= reach || 1.1*edge >= radar_hold*reach {
+		t.Fatalf("a jet %.0f m out sits outside the hold range %.0f or inside the detection range %.0f", 1.1*edge, radar_hold*reach, reach)
+	}
+	if held(beyond, flight.Vec3{Z: 250}, 1) {
+		t.Error("a fresh lock past the detection range, inside the hold range, was taken")
+	}
+	if !kept(inside, beyond, 1) {
+		t.Error("a lock taken inside the detection range dropped as he ran out to 1.1 of it, inside the hold range")
 	}
 	// And the session holds every tick to it, before any input reads a lock.
 	park(c, flight.Vec3{X: -20000, Y: 3000}, flight.Vec3{X: 250})

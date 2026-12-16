@@ -189,13 +189,19 @@ func bandit_step(this js.Value, arguments []js.Value) any {
 // bandit_aim writes what the AMRAAM the bandit launched in its last step was
 // handed of the player (#266) - position and velocity, six words - into the
 // given buffer, and returns 1; 0 when no round left that step with an
-// estimate, a round sent with its seeker live and nothing to fly to.
+// estimate, a round sent with its seeker live and nothing to fly to; 2 when
+// that round is a VISUAL shot after nothing, which hunts the circle about its
+// boresight (#307) and is launched with round_launch's boresight word set.
+// The buffer is written only for 1.
 func bandit_aim(this js.Value, arguments []js.Value) any {
 	if bandit == nil {
 		return -1
 	}
 	target, ok := bandit.Aim()
 	if !ok {
+		if bandit.Hunting() {
+			return 2
+		}
 		return 0
 	}
 	handed[0], handed[1], handed[2] = target.Position.X, target.Position.Y, target.Position.Z

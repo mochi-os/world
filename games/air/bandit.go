@@ -26,6 +26,7 @@ type Bandit struct {
 	tick     uint64
 	tank     float64       // spawn fuel, kg: the player's own load, so the single-player joust is fought on equal tanks
 	aim      *round.Target // what the AMRAAM it launched this frame was handed of the player: nil for none, or a round sent with its seeker live
+	hunting  bool          // that AMRAAM left with no estimate as a VISUAL shot after nothing, and hunts the circle about its boresight (#307)
 	declared int           // the rounds the client declared (Menace), first in the arena's list: the brain's own launches follow them
 }
 
@@ -223,7 +224,7 @@ func (b *Bandit) Step() (fire bool, flare bool, launch bool, heater bool, chaff 
 	b.arena.merge() // the mirror and the bandit, as they stand: the 3/9 crossing frees the brain's weapons before it thinks
 	b.arena.think(1, b.craft, b.tick)
 	b.arena.radiate(1, b.craft, b.tick) // its own jammer, after the brain has set the knob, as the server's tick settles it after minds()
-	b.aim = nil
+	b.aim, b.hunting = nil, false
 	for _, event := range b.arena.events {
 		if event["kind"] == "flare" {
 			flare = true
@@ -237,6 +238,9 @@ func (b *Bandit) Step() (fire bool, flare bool, launch bool, heater bool, chaff 
 			for _, m := range b.arena.flying[min(b.declared, len(b.arena.flying)):] { // its own launches, never a round the client declared under the client's numbers (#313)
 				if m.number == number && m.radar != nil && m.radar.Phase == round.Midcourse { // the round just launched, sent with an estimate
 					b.aim = &round.Target{Position: m.radar.Estimate, Velocity: m.radar.Drift}
+				}
+				if m.number == number && m.radar != nil && m.radar.Boresight { // or with none, after nothing in the circle: the client's round must hunt it as this one does
+					b.hunting = true
 				}
 			}
 		}
@@ -268,6 +272,12 @@ func (b *Bandit) Aim() (round.Target, bool) {
 	}
 	return *b.aim, true
 }
+
+// Hunting reports whether the AMRAAM the bandit launched this frame left with
+// no estimate as a VISUAL shot after nothing (#307): its seeker acts only on a
+// jet inside the circle about its boresight, as release3 flies it on the
+// server, and the client launches its round with that rule.
+func (b *Bandit) Hunting() bool { return b.hunting }
 
 // Loud reports whether the bandit's jammer is radiating this frame (#246): the
 // client strobes the pilot's radar with it, starves his lock outside

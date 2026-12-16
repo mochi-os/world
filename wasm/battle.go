@@ -23,7 +23,8 @@
 // damaged hulk 0, -1 if it never has or another has since; 61 and 64 the
 // seconds since the ownship and hulk 0 last damaged themselves (a mission open
 // to air-to-ground), -1 likewise; 62 and 63 the stores burning on the
-// ownship's and hulk 0's rails, as attach masks.
+// ownship's and hulk 0's rails, as attach masks; 65 the seconds since hulk 0
+// last damaged the ownship, -1 if it never has or another has since.
 package main
 
 import (
@@ -48,8 +49,8 @@ const (
 // hulks is how many target bodies rig accepts: the bandit and up to five
 // neutral traffic aircraft, which is what progress's 65 words hold - the
 // ownship's six, nine for each hulk, the bandit's damage age at 60, the
-// ownship's own at 61, the two cook-off masks at 62 and 63 and the bandit's
-// own damage age at 64.
+// ownship's own at 61, the two cook-off masks at 62 and 63, the bandit's
+// own damage age at 64 and the ownship's age of the bandit's damage at 65.
 // It used to accept nine, and the first used hulk past the sixth indexed off
 // the buffer, so the client read the previous frame's fires and kills for
 // every aircraft.
@@ -58,7 +59,7 @@ const hulks = 6
 // progress_words is the progress output's length, and the client's
 // battle_output (apps/air flight.ts) is that long. The constant below does not
 // compile if a hulk's block would reach the damage age.
-const progress_words = 65
+const progress_words = 66
 
 const _ = uint(60 - (6 + hulks*9))
 
@@ -494,6 +495,13 @@ func progress(this js.Value, arguments []js.Value) any {
 	}
 	if fleet[0].used && fleet[0].condition.Damager == 1 {
 		out[64] = fleet[0].condition.Damaged
+	}
+	// How long since the bandit last damaged the ownship: the pilot's fall
+	// inside the minute, the sea's or the ground's included, is its kill, as a
+	// match's credit names it.
+	out[65] = -1
+	if model != nil && condition.Damager == 1 {
+		out[65] = condition.Damaged
 	}
 	// The stores burning on the rails, as attach masks: the ownship's and
 	// the bandit's, in the last two words.

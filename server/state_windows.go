@@ -97,13 +97,25 @@ func ini_judged(path string, use ini_examination) error {
 		return err
 	}
 	service := state_service()
-	judge := state_judgement(state_accounts([]string{user, service}))
+	accounts, judge := state_trust(user, groups, service)
 	absolute, err := state_resolve(path)
 	if err != nil {
 		return err
 	}
-	use.accounts, use.privileged = state_granted(user, groups, service), state_privileged(user, groups)
+	use.accounts, use.privileged = accounts, state_privileged(user, groups)
 	return ini_examine(state_system{}, absolute, use, judge)
+}
+
+// state_trust is the accounts the lock names beside SYSTEM and Administrators
+// for a start whose token's user is user and groups are groups, as
+// state_granted chooses them, and the judge that trusts exactly those, made
+// together so the two never differ: an elevated administrator's own account,
+// which the lock leaves out since that administrator's programs that run
+// without elevation carry it too, is trusted neither as an owner nor in an
+// entry, and what those programs made is refused as another account's.
+func state_trust(user string, groups []state_group, service string) ([]string, state_judge) {
+	accounts := state_granted(user, groups, service)
+	return accounts, state_judgement(accounts)
 }
 
 // ini_same reports whether path, a configuration named with -f, is installer
@@ -188,7 +200,8 @@ func state_previous() string {
 // access; the running account is named only when SYSTEM's or
 // Administrators' entry does not cover it (state_granted), so an elevated
 // administrator's run leaves no entry the service's next start would refuse
-// as another account's. The judge trusts both accounts. A directory that is a
+// as another account's. The judge trusts the accounts the lock names
+// (state_trust). A directory that is a
 // link, holds one, has an owner other than those, lets another account
 // replace it, is or holds one of the directories state_reserve names, or
 // cannot be locked, is an error, and the server does not start; one on a
@@ -203,8 +216,7 @@ func state_prepare() error {
 		return fmt.Errorf("state: %w", err)
 	}
 	service := state_service()
-	accounts := state_granted(user, groups, service)
-	judge := state_judgement(state_accounts([]string{user, service}))
+	accounts, judge := state_trust(user, groups, service)
 	hosts := certificate_hosts()
 	bounds := state_bounds{reserved: state_reserve(judge), ours: func(name string) bool { return state_written(name, hosts) }, privileged: state_privileged(user, groups)}
 	current := state_directory()
@@ -238,6 +250,9 @@ func state_prepare() error {
 		}
 	}
 	previous := state_previous()
+	if !ini_bool("world", "public", false) {
+		previous = "" // not listed, so no listing id to carry: state_migrate looks at nothing, a start at a time
+	}
 	open := func(path string) (*os.File, error) { return state_open(path, judge) }
 	if copied, err := state_migrate(previous, current, ini_string("world", "data", ""), open); err != nil {
 		warn("state: cannot copy the listing id from %s into %s: %v", previous, current, err)
@@ -1386,8 +1401,9 @@ func state_names(handle windows.Handle, path string) ([]state_listed, error) {
 
 // state_open opens path, the world.id an earlier release kept under
 // state_previous, for state_migrate to read. Any authenticated account may
-// make that path, so: each directory on the way is examined as itself and
-// refused when it is a link or owned by an account the judge does not trust;
+// make that path, so: each directory on the way is examined as itself, and
+// one that is a link or owned by an account the judge does not trust holds
+// no id to carry (state_unreached), with nothing said about it;
 // the file is opened as itself by its \\?\ name, a link at it never followed,
 // sharing only reading; the open lets a named pipe that something on the way
 // was swapped for identify this server's account, never act as it; only a
@@ -1405,7 +1421,7 @@ func state_open(path string, judge state_judge) (*os.File, error) {
 	}
 	for _, component := range components[:len(components)-1] {
 		if err := state_inspect(component, judge); err != nil {
-			return nil, err
+			return nil, state_unreached(component, err)
 		}
 	}
 	long, err := state_absolute(path)

@@ -110,6 +110,12 @@ func main_serve() int {
 	// service was asked for during the lock ends it between two of its steps,
 	// and the next start finishes it; nothing has served yet, nor does.
 	if err := state_prepare(); errors.Is(err, state_stopped) || err == nil && state_halted() {
+		// What the lock moved out before the stop is named all the same:
+		// the next start finds nothing there to refuse.
+		var report *state_report
+		if errors.As(err, &report) {
+			warn("startup: %v", report.moves)
+		}
 		info("startup: stopped before serving; what the state directories' lock left unfinished, the next start finishes")
 		log_notice()
 		return 0

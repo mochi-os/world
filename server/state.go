@@ -90,6 +90,23 @@ func state_migrate(previous string, current string, data string, open func(strin
 	return true, nil
 }
 
+// state_unreached is err, met examining directory on the way to the world.id
+// an earlier release kept, as state_migrate's open answers it: a refusal of
+// it, a link or a directory another account made there, which any local
+// account may, or one the server may not open, is no id to carry, answered
+// as fs.ErrNotExist so nothing is said, at this start or the next: no
+// remedy, since nothing needs doing, and the directory may be another
+// program's own, such as a Unix-port toolchain's C:\var. A refusal of
+// world.id itself, below it, is still said. Anything else, as it is.
+func state_unreached(directory string, err error) error {
+	var refused *state_refused
+	var entitlement *state_entitlement
+	if errors.As(err, &refused) || errors.As(err, &entitlement) || errors.Is(err, fs.ErrPermission) {
+		return &fs.PathError{Op: "open", Path: directory, Err: fs.ErrNotExist}
+	}
+	return err
+}
+
 // state_identity is the listing id held by the file open gives for path: a
 // regular file of at most state_identity_most bytes holding an id
 // listing_parse accepts. found is false when there is no such id; err is why
@@ -214,7 +231,10 @@ type state_judge struct {
 // accounts' list, through files, shelter being the one in use, opened as path
 // once one is needed, judged by trusted; and refused, what it has moved.
 // privileged says the start runs as SYSTEM or an elevated administrator
-// (state_privileged), which no other start could move more than.
+// (state_privileged), which no other start could move more than. places are
+// the directories moves went into, or an earlier start's (state_recall), held
+// open with their state_telling mark until the refusal naming them is made
+// (state_proclaimed).
 type state_movements struct {
 	files      state_files
 	way        state_way
@@ -224,6 +244,14 @@ type state_movements struct {
 	shelter    uintptr
 	path       string
 	refused    []*state_refused
+	places     []state_place
+}
+
+// state_place is a directory in a holding directory a move went into, open
+// as handle, at path.
+type state_place struct {
+	handle uintptr
+	path   string
 }
 
 // state_moves is what a step answers when the server has moved out of a
@@ -290,7 +318,12 @@ func state_pending(judge state_judge, before int) error {
 // was a directory, which is restored otherwise. A move fails while
 // another process has what it moves open, or, for a directory, anything in
 // it: the refusal then says to restart the computer, or, for a start whose
-// account may not delete there, to start as one that may.
+// account may not delete there, to start as one that may. The directory
+// carries the state_telling mark, and is kept open, sharing no deletion, in
+// moves.places until the refusal naming the move is made (state_proclaimed),
+// so a start that ends between the two leaves one the next start names
+// (state_recall), and another start looking for such places meanwhile cannot
+// open it to name or delete it as an earlier start's.
 func state_relocate(moves *state_movements, parent uintptr, name string, refused *state_refused) error {
 	files := moves.files
 	if moves.shelter == 0 {
@@ -300,16 +333,17 @@ func state_relocate(moves *state_movements, parent uintptr, name string, refused
 		}
 		moves.shelter, moves.path = shelter, path
 	}
-	place, path, err := state_made(files, moves.shelter, moves.path, "", state_descriptor(moves.accounts))
+	place, path, err := state_made(files, moves.shelter, moves.path, "", state_unfinished(moves.accounts, state_telling))
 	if err != nil {
 		return state_stuck(moves, refused, moves.path, false, err)
 	}
 	attributes, err := files.relocate(parent, name, place)
-	files.close(place)
 	if err != nil {
+		files.close(place)
 		state_unmade(files, moves.shelter, path)
 		return state_stuck(moves, refused, path, true, err)
 	}
+	moves.places = append(moves.places, state_place{handle: place, path: path})
 	refused.place, refused.directory = path, attributes&ini_directory != 0
 	return nil
 }
@@ -359,12 +393,132 @@ func state_stuck(moves *state_movements, refused *state_refused, where string, m
 }
 
 // state_closed closes the holding directory moves has open, once judging is
-// done.
+// done, and the places in it still open: one a refusal has not named keeps
+// its mark, for the next start to name (state_recall).
 func state_closed(moves *state_movements) {
 	if moves != nil && moves.shelter != 0 {
 		moves.files.close(moves.shelter)
 		moves.shelter = 0
 	}
+	if moves != nil {
+		for _, place := range moves.places {
+			moves.files.close(place.handle)
+		}
+		moves.places = nil
+	}
+}
+
+// state_proclaimed is the refusal naming what moves moved out
+// (state_announced), once each place a move went into has the list it was
+// made with, its state_telling mark taken off, so the next start does not
+// name it again (state_recall); a place it cannot be taken off is named again
+// then.
+func state_proclaimed(moves *state_movements) error {
+	for _, place := range moves.places {
+		if node, err := moves.files.reopen(place.handle, place.path, state_permissions); err == nil {
+			_ = moves.files.seal(node, state_descriptor(moves.accounts))
+			moves.files.close(node)
+		}
+		moves.files.close(place.handle)
+	}
+	moves.places = nil
+	return state_announced(moves.refused)
+}
+
+// state_recall looks through the directory moves.way has open for the
+// holding directories state_shelter makes there, and in each for a place an
+// earlier start made, and moved what was not the server's into, but ended
+// before the refusal naming it was made: one the server's accounts own,
+// protected, still carrying the state_telling mark. Each is opened asking to
+// delete it and sharing no deletion, so one the start that made it still
+// holds, which names it itself, is passed over. One holding what was moved
+// is named with this start's moves, kept open in moves.places until it is
+// (state_proclaimed); one holding nothing, made by a start that ended before it
+// moved anything into it, is deleted. What it cannot read is passed over, for
+// a later start. It reports whether it found any to name.
+func state_recall(moves *state_movements, judge state_judge) bool {
+	files, way := moves.files, moves.way
+	target, err := files.target(state_unfinished(moves.accounts, state_removing))
+	if err != nil {
+		return false
+	}
+	lister, err := files.reopen(way.handle, way.path, state_control|state_reading)
+	if err != nil {
+		return false
+	}
+	listed, err := files.list(lister, way.path)
+	files.close(lister)
+	if err != nil {
+		return false
+	}
+	before := len(moves.refused)
+	for _, entry := range listed {
+		if entry.attributes&ini_directory == 0 || entry.attributes&ini_reparse != 0 || !strings.HasPrefix(strings.ToLower(entry.name), state_sheltered) {
+			continue
+		}
+		holding := state_join(way.path, entry.name)
+		shelter, err := files.open(way.handle, entry.name, state_control|state_reading)
+		if err != nil {
+			continue
+		}
+		object, err := files.read(shelter, holding, true)
+		if err == nil && state_sheltering(object, target, moves.trusted) {
+			if places, err := files.list(shelter, holding); err == nil {
+				for _, place := range places {
+					state_recalled(moves, shelter, holding, place, judge)
+				}
+			}
+		}
+		files.close(shelter)
+	}
+	return len(moves.refused) > before
+}
+
+// state_recalled names, or deletes when it holds nothing, listed, a place in
+// shelter, the holding directory open at holding, when it still carries the
+// state_telling mark and is the server's (state_recall). What was moved into
+// it is named by its name alone, all the place says of where it was, and by
+// the account that made it; a copy the server made of it beside it
+// (ini_frozen) is not what was moved.
+func state_recalled(moves *state_movements, shelter uintptr, holding string, listed state_listed, judge state_judge) {
+	files := moves.files
+	if listed.attributes&ini_directory == 0 || listed.attributes&ini_reparse != 0 {
+		return
+	}
+	path := state_join(holding, listed.name)
+	node, err := files.hold(shelter, listed.name, state_control|state_reading|state_delete)
+	if err != nil {
+		return // held by the start that made it, which names it itself
+	}
+	object, err := files.read(node, path, true)
+	if err != nil || object.attributes&ini_directory == 0 || object.attributes&ini_reparse != 0 || !moves.trusted(object.owner) || !object.protected || state_mark(object) != state_told {
+		files.close(node)
+		return
+	}
+	held, err := files.list(node, path)
+	if err != nil || len(held) == 0 {
+		if err == nil {
+			_ = files.remove(node)
+		}
+		files.close(node)
+		return
+	}
+	moved := held[0]
+	for _, entry := range held {
+		if !strings.HasSuffix(strings.ToLower(entry.name), "-checked") {
+			moved = entry
+			break
+		}
+	}
+	made := "an account the server cannot read"
+	if inside, err := files.open(node, moved.name, state_control); err == nil {
+		if object, err := files.read(inside, state_join(path, moved.name), true); err == nil {
+			made = state_account(object.owner, judge.name(object.owner))
+		}
+		files.close(inside)
+	}
+	moves.places = append(moves.places, state_place{handle: node, path: path})
+	moves.refused = append(moves.refused, &state_refused{path: moved.name, reason: fmt.Sprintf("refused: an earlier start of Mochi World moved out %s, made by %s, and ended before it said so", moved.name, made), removed: true, place: path, directory: moved.attributes&ini_directory != 0, earlier: true})
 }
 
 // state_owner_group is SE_GROUP_OWNER, the group attribute saying a token may
@@ -492,6 +646,8 @@ type state_refused struct {
 	served     bool   // path is a [tls] file, never copied back to its own path
 	operator   bool   // path is world.conf or its default, the server's accounts' own, moved for its permissions or other names
 	frozen     string // the copy of what an operator's file moved held, made beside it in its place (ini_frozen); "" when none was
+	link       bool   // path is a link or a junction at a configured file's name, which a copy of would read what it leads to (state_step)
+	earlier    bool   // an earlier start moved it into place and ended before naming it (state_recall); path is then only the name it had
 }
 
 func (refused *state_refused) Error() string {
@@ -817,8 +973,22 @@ func state_permission(path string, object state_object, rights uint32, judge sta
 	case object.null:
 		return state_unlisted(path)
 	default:
-		return fmt.Errorf("%s; remove that entry from its permissions, or take that right away", reason)
+		return &state_entitlement{path: path, reason: reason}
 	}
+}
+
+// state_entitlement is state_permission's refusal of path for reason, an
+// entry of its list another account may use, with the remedy that takes the
+// entry away: a type of its own rather than a state_refused, so the callers
+// that rewrite a refusal's remedy leave it as it reads, and ini_examine can
+// give a [tls] file's directory a remedy of its own (ini_along).
+type state_entitlement struct {
+	path   string
+	reason string
+}
+
+func (entitlement *state_entitlement) Error() string {
+	return entitlement.reason + "; remove that entry from its permissions, or take that right away"
 }
 
 // state_exposure is the reason state_permission refuses path, given object,
@@ -956,11 +1126,21 @@ func state_secret(path string, object state_object, judge state_judge) error {
 // and one letting such an account delete or rename what parent holds lets it
 // put a junction where path was. The root's own entries are passed over, since
 // a volume's root cannot be deleted or renamed; it is judged as the parent of
-// the first directory below it.
+// the first directory below it. A link or a junction at a configuration's
+// name that an owner judge does not trust made, as any account can at
+// world.conf's while it is missing, is moved out as itself (state_expel),
+// where ini_examine finds it could have been planted; one the server's
+// accounts own is the operator's, refused in place, the remedy removing the
+// link itself (state_unlinking).
 func state_step(path string, key string, object state_object, parent string, above *state_object, file bool, judge state_judge) error {
 	place := state_along
 	if file && object.attributes&ini_reparse != 0 && object.tag&state_surrogate != 0 {
-		return state_refusal(path, key, true, "", "", nil, state_below) // a link the configuration names, the operator's to put right
+		if object.persistent && !judge.trusted(object.owner) {
+			refused := state_expel(path, fmt.Sprintf("refused: %s is a link or a junction owned by %s", path, state_account(object.owner, judge.name(object.owner)))).(*state_refused)
+			refused.configured, refused.link = true, true
+			return refused
+		}
+		return state_refuse(path, fmt.Sprintf("refused: %s is a link or a junction", path), state_unlinking(path, object)+"; then start Mochi World")
 	} else if file {
 		place = state_below
 	}
@@ -975,6 +1155,18 @@ func state_step(path string, key string, object state_object, parent string, abo
 		return err
 	}
 	return state_permission(parent, *above, state_children, judge)
+}
+
+// state_unlinking is the remedy for path, a configured file's name holding
+// object, a link or a junction: remove the link itself, which rmdir does for
+// one to a directory and del for one to a file, leaving what it leads to as it
+// is, and put the file there, or name the file it leads to.
+func state_unlinking(path string, object state_object) string {
+	command := "del"
+	if object.attributes&ini_directory != 0 {
+		command = "rmdir"
+	}
+	return "remove the link " + state_command(path, command) + ", which leaves what it leads to as it is, and put the file itself there, or point the setting that named it at the file it leads to"
 }
 
 // state_kind is the refusal for path, given object, what was read of it, when
@@ -1786,22 +1978,30 @@ const state_null = "S-1-0-0"
 // still holds what the server keeps, that old directory once all it held is
 // carried out, about to be put aside and deleted, and the directory a refusal
 // names for what is moved out of a state directory (state_shelter), which
-// keeps its mark.
+// keeps its mark. That one is a mark no other Mochi program lays: mochi-server
+// shares ProgramData\Mochi and marks its own directories with FA, SD, FW, FR,
+// RC and WD, and gives the old data directory it purges FR, which a holding
+// directory carrying FR as well would be taken for, and purged with what it
+// holds. Last, a place in a holding directory a move goes into, until the
+// refusal naming the move is made (state_recall): no other program looks in
+// a holding directory.
 const (
 	state_beginning  = "FA" // FILE_ALL_ACCESS
 	state_redoing    = "SD" // DELETE, as mochi-server marks its own
 	state_discarding = "FW" // FILE_GENERIC_WRITE
 	state_draining   = "FX" // FILE_GENERIC_EXECUTE
-	state_removing   = "FR" // FILE_GENERIC_READ
+	state_removing   = "WO" // WRITE_OWNER
+	state_telling    = "WD" // WRITE_DAC
 )
 
-// The masks of state_beginning, state_discarding, state_draining and
-// state_removing.
+// The masks of state_beginning, state_discarding, state_draining,
+// state_removing and state_telling.
 const (
 	state_begun     = 0x001F01FF
 	state_discarded = 0x00120116
 	state_drained   = 0x001200A0
-	state_removed   = 0x00120089
+	state_removed   = 0x00080000
+	state_told      = 0x00040000
 )
 
 // state_unfinished is the access list a lock that changes a state directory's
@@ -2285,23 +2485,51 @@ func state_moving(way state_way, directory string, key string, bounds state_boun
 	var refused *state_refused
 	switch {
 	case errors.Is(err, state_moves):
-		return state_announced(judge.moves.refused)
+		return state_proclaimed(judge.moves)
 	case errors.As(err, &refused) && refused.removed && strings.EqualFold(refused.path, directory):
 		if failure := state_spared(judge.moves.files, way, key, bounds.reserved); failure != nil {
-			return failure
+			return state_reported(judge, failure)
 		}
 		if !state_movable(judge.moves.files, way, directory, bounds) {
-			return state_refuse(directory, refused.reason, fmt.Sprintf("Mochi World moves no directory that may be another account's own: set %s in world.conf to a directory of its own, or remove that one, then start Mochi World", key))
+			return state_reported(judge, state_refuse(directory, refused.reason, fmt.Sprintf("Mochi World moves no directory that may be another account's own: set %s in world.conf to a directory of its own, or remove that one, then start Mochi World", key)))
 		}
 		refused.top = true
 		if err := state_evicted(judge, err, way.handle, way.name, directory); err != nil {
-			return err
+			return state_reported(judge, err)
 		}
-		return state_announced(judge.moves.refused)
+		return state_proclaimed(judge.moves)
 	case errors.As(err, &refused) && refused.removed:
-		return state_refuse(refused.path, refused.reason, "restart the computer, then start Mochi World")
+		return state_reported(judge, state_refuse(refused.path, refused.reason, "restart the computer, then start Mochi World"))
 	}
-	return err
+	return state_reported(judge, err)
+}
+
+// state_reported is err, which ended a start, with what the start moved out
+// before it (judge.moves), which would otherwise go unnamed, at this start or
+// any later one, since the next finds nothing there to refuse: a later
+// refusal, an open that failed, or a stop the service was asked for
+// (state_stopped). err alone when nothing was moved.
+func state_reported(judge state_judge, err error) error {
+	if judge.moves == nil || len(judge.moves.refused) == 0 {
+		return err
+	}
+	return &state_report{err: err, moves: state_proclaimed(judge.moves)}
+}
+
+// state_report is state_reported's: err, what ended the start, which
+// errors.Is and errors.As find first, so a stop is still one, and moves, the
+// refusal naming what was moved out before it (state_announced).
+type state_report struct {
+	err   error
+	moves error
+}
+
+func (report *state_report) Error() string {
+	return report.err.Error() + "; and before that, " + report.moves.Error()
+}
+
+func (report *state_report) Unwrap() []error {
+	return []error{report.err, report.moves}
 }
 
 // state_plantable reports whether above, read from the directory a
@@ -2390,17 +2618,19 @@ func state_movable(files state_files, way state_way, directory string, bounds st
 // holds, never by its own name, which another account chose; or, when the
 // operator put it there, restored from an elevated command prompt, which
 // makes Administrators the owner of what it makes; the next start goes on
-// without it. A file is copied back. A directory never is, since a copy of
-// one carries whatever its maker put in it, links among them: only the files
-// the operator recognises are copied back, for the state directory itself
-// into the new one the next start makes, for one below it into one made
-// again. The only copy named restores a file whose name the operator chose:
-// world.conf from where it was moved to its path, and a [tls] file to
-// move.restore, a name free in the [world] data directory locked at this
-// start, which no other account can read or change, never back to a path
-// any account could read it at, or put a link at before it is copied; with
-// no such directory, the operator is told to choose one only the server's
-// accounts can read. No command names anything another account named. The delete is cmd's rmdir /s, run through cmd /c so it reads the
+// without it. What was moved keeps its owner, its own list and every handle
+// open to it, so its maker could change it after the operator checked it,
+// and it is never what is copied back: a file is written anew, and a
+// directory made again with only the files the operator recognises written
+// anew in it, for the state directory itself into the new one the next start
+// makes. The only copy named is of the copy the server made of a configured
+// file (ini_frozen), a name the operator chose: world.conf to its path, and
+// a [tls] file to move.restore, a name free in the [world] data directory
+// locked at this start, which no other account can read or change, never
+// back to a path any account could read it at, or put a link at before it is
+// copied; with no such directory, the operator is told to choose one only
+// the server's accounts can read, and with no copy, to write the file anew.
+// No command names anything another account named. The delete is cmd's rmdir /s, run through cmd /c so it reads the
 // same in PowerShell, which removes a link it meets as itself; PowerShell's
 // Remove-Item has followed a junction into what it leads to.
 func state_announced(moves []*state_refused) error {
@@ -2413,14 +2643,13 @@ func state_announced(moves []*state_refused) error {
 	}
 	reason := "refused: " + strings.Join(reasons, ", and ")
 	if len(moves) > 1 {
-		back := "delete each with: " + strings.Join(deletes, ", then ") + "; or if you put one there yourself, copy it back from an elevated command prompt, which makes Administrators its owner"
+		back := "delete each with: " + strings.Join(deletes, ", then ") + "; or if you put one there yourself, write it anew from an elevated command prompt, which makes Administrators its owner, with what it should hold, " + state_unchanged
 		if directories {
-			back += ", or for a directory that is yours, make it again from an elevated command prompt and copy back into it only the files you recognise, never the directory itself"
+			back += ", or for a directory that is yours, make it again from an elevated command prompt and write into it anew only the files you recognise"
 		}
 		return state_refuse(moves[0].path, reason, "Mochi World moved them, in that order, into "+strings.Join(places, ", ")+", which only SYSTEM, Administrators and the server's accounts can change: "+back+"; then start Mochi World")
 	}
 	move := moves[0]
-	_, name, _ := state_parent(move.path)
 	if move.operator {
 		// The operator's own: what it held, copied by the server beside
 		// it, where no other account can change the copy, checked there,
@@ -2434,18 +2663,35 @@ func state_announced(moves []*state_refused) error {
 		}
 		return state_refuse(move.path, reason, fmt.Sprintf("Mochi World moved it into %s, which only SYSTEM, Administrators and the server's accounts can change, and copied what it held there: check \"%s\", then from an elevated cmd prompt: copy \"%s\" \"%s\"; then start Mochi World", places[0], move.frozen, move.frozen, move.path))
 	}
-	restore := "copy it back from an elevated command prompt, which makes Administrators its owner"
+	// What was moved keeps its owner, its own list and every handle open to
+	// it, so the account that made it could change it after the operator
+	// checked it: no command copies it. A configured file's copy the server
+	// made beside it (ini_frozen) is what is checked and copied; anything
+	// else is written anew.
+	restore := "write it anew from an elevated command prompt, which makes Administrators its owner, with what it should hold, " + state_unchanged
 	switch {
+	case move.link && move.served:
+		restore = "copy the file it should be from an elevated command prompt into a directory only SYSTEM, Administrators and the server's accounts can read, such as the [world] data directory, and point the [tls] setting that named it at that copy, never copying what was moved, which reads what it leads to"
+	case move.link:
+		restore = fmt.Sprintf("write %s anew from an elevated command prompt with what it should hold, never copying what was moved, which reads what it leads to", move.path)
+	case move.earlier && move.directory:
+		restore = "make it again where it was from an elevated command prompt and write into it anew only the files you recognise, with what they should hold, " + state_unchanged
+	case move.earlier:
+		restore = "write it anew where it was from an elevated command prompt, which makes Administrators its owner, with what it should hold, " + state_unchanged
 	case move.directory && move.top:
-		restore = "start Mochi World, which makes a new directory, stop it, and copy back into the new directory from an elevated command prompt only the files you recognise (such as world.id), never the directory itself"
+		restore = "start Mochi World, which makes a new directory, stop it, and write into the new directory anew from an elevated command prompt only the files you recognise (such as world.id), with what they should hold, never copying what was moved, which the account that made it can still change"
 	case move.directory:
-		restore = "make it again from an elevated command prompt and copy back into it only the files you recognise, never the directory itself"
-	case move.served && move.restore != "":
-		restore = fmt.Sprintf("check what it holds, then copy it into the [world] data directory from an elevated command prompt with: copy \"%s\" \"%s\", and point the [tls] setting that named it at that copy", state_join(places[0], name), move.restore)
+		restore = "make it again from an elevated command prompt and write into it anew only the files you recognise, with what they should hold, never copying what was moved, which the account that made it can still change"
+	case move.served && move.frozen != "" && move.restore != "":
+		restore = fmt.Sprintf("check \"%s\", the copy Mochi World made of what it held, then copy that into the [world] data directory from an elevated command prompt with: copy \"%s\" \"%s\", and point the [tls] setting that named it at that copy", move.frozen, move.frozen, move.restore)
+	case move.served && move.frozen != "":
+		restore = fmt.Sprintf("check \"%s\", the copy Mochi World made of what it held, then copy that from an elevated command prompt into a directory only SYSTEM, Administrators and the server's accounts can read, and point the [tls] setting that named it at that copy", move.frozen)
 	case move.served:
-		restore = "check what it holds, then copy it from an elevated command prompt into a directory only SYSTEM, Administrators and the server's accounts can read, and point the [tls] setting that named it at that copy"
+		restore = "copy the file it should be from an elevated command prompt into a directory only SYSTEM, Administrators and the server's accounts can read, such as the [world] data directory, and point the [tls] setting that named it at that copy, " + state_unchanged
+	case move.configured && move.frozen != "":
+		restore = fmt.Sprintf("check \"%s\", the copy Mochi World made of what it held, then copy that back from an elevated command prompt, which makes Administrators its owner, with: copy \"%s\" \"%s\"", move.frozen, move.frozen, move.path)
 	case move.configured:
-		restore = fmt.Sprintf("check what it holds, then copy it back from an elevated command prompt, which makes Administrators its owner, with: copy \"%s\" \"%s\"", state_join(places[0], name), move.path)
+		restore = fmt.Sprintf("write %s anew from an elevated command prompt, which makes Administrators its owner, with what it should hold, %s", move.path, state_unchanged)
 	}
 	yours := "if you put it there yourself"
 	if move.directory {
@@ -2453,6 +2699,10 @@ func state_announced(moves []*state_refused) error {
 	}
 	return state_refuse(move.path, reason, fmt.Sprintf("Mochi World moved it into %s, which only SYSTEM, Administrators and the server's accounts can change: delete it with: %s; or %s, %s; then start Mochi World", places[0], deletes[0], yours, restore))
 }
+
+// state_unchanged is why a remedy never copies what the server moved out:
+// moved, it keeps its owner, its own list and every handle open to it.
+const state_unchanged = "never copying what was moved, which the account that made it can still change"
 
 // state_deleting is the command that deletes place, a directory the server
 // made for what it moved, and all it holds: cmd's rmdir, which removes a
@@ -2468,11 +2718,12 @@ const state_sheltered = "mochi-world-removed-"
 
 // state_shelter is the path of a directory, in way.handle beside the state
 // directory, that what a refusal moves out of it goes into: one made before,
-// found by its own list alone, whatever it is called, as state_survey finds
-// what a first lock left: a directory, not a reparse point, owned by an
-// account judge trusts, protected from inheriting and carrying exactly the
-// list state_shelter gives it, state_unfinished's with the state_removing
-// mark, which no other account can give it. Otherwise a new one, made with
+// found by its name, state_sheltered and the rest, and its own list, as
+// state_survey finds what a first lock left: a directory, not a reparse
+// point, owned by an account judge trusts, protected from inheriting and
+// carrying exactly the list state_shelter gives it, state_unfinished's with
+// the state_removing mark, which no other account can give it, nor any other
+// Mochi program lays down beside it. Otherwise a new one, made with
 // that list through way.handle, and a random name, so another account cannot
 // make it first. The list lets in SYSTEM, Administrators and the server's
 // accounts alone, so no other account can make anything in it, nor change
@@ -2494,7 +2745,7 @@ func state_shelter(files state_files, way state_way, accounts []string, trusted 
 		return 0, "", err
 	}
 	for _, entry := range listed {
-		if entry.attributes&ini_directory == 0 || entry.attributes&ini_reparse != 0 {
+		if entry.attributes&ini_directory == 0 || entry.attributes&ini_reparse != 0 || !strings.HasPrefix(strings.ToLower(entry.name), state_sheltered) {
 			continue
 		}
 		node, err := files.open(way.handle, entry.name, state_control)
@@ -2502,12 +2753,20 @@ func state_shelter(files state_files, way state_way, accounts []string, trusted 
 			continue // removed since it was listed, or not the server's, which opens
 		}
 		object, err := files.read(node, state_join(way.path, entry.name), true)
-		if err == nil && object.attributes&ini_directory != 0 && object.attributes&ini_reparse == 0 && trusted(object.owner) && state_locked(object, target) {
+		if err == nil && state_sheltering(object, target, trusted) {
 			return node, state_join(way.path, entry.name), nil
 		}
 		files.close(node)
 	}
 	return state_made(files, way.handle, way.path, state_sheltered, descriptor)
+}
+
+// state_sheltering reports whether object, read of an entry called as
+// state_shelter names them, is a holding directory it made: a directory, not
+// a reparse point, owned by an account trusted trusts, carrying target, the
+// list it gives one.
+func state_sheltering(object state_object, target state_object, trusted func(string) bool) bool {
+	return object.attributes&ini_directory != 0 && object.attributes&ini_reparse == 0 && trusted(object.owner) && state_locked(object, target)
 }
 
 // state_made makes a directory in parent, open as path, named stem and a
@@ -2725,6 +2984,11 @@ func state_ready(files state_files, directory string, key string, accounts []str
 	}
 	judge.moves = &state_movements{files: files, way: way, accounts: accounts, trusted: judge.trusted, privileged: bounds.privileged}
 	defer state_closed(judge.moves)
+	// What an earlier start moved out beside it but ended before naming
+	// refuses this one, named; the next goes on (state_recall).
+	if state_recall(judge.moves, judge) {
+		return true, state_proclaimed(judge.moves)
+	}
 	top, object, found, err := state_summit(files, way, directory, key, bounds.privileged, judge)
 	if err != nil {
 		return true, state_moving(way, directory, key, bounds, judge, err)

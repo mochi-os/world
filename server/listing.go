@@ -190,9 +190,10 @@ func listing_start() {
 // publishes under. Each refusal is an operator mistake caught here, naming the
 // setting, rather than downstream: an unnamed listing would put an
 // infrastructure name on a player-facing join page; a server with no address
-// set has nothing to publish that reaches it from elsewhere; and a name or
+// set has nothing to publish that reaches it from elsewhere; a name or
 // address past core's bounds is refused by core on every push, which the
-// operator would otherwise see only as a listing that never appears.
+// operator would otherwise see only as a listing that never appears; and a
+// lobby a join page cannot fetch over https would be listed and never joined.
 func listing_ready() (string, bool) {
 	if !ini_bool("world", "public", false) {
 		return "", false
@@ -223,6 +224,20 @@ func listing_ready() (string, bool) {
 	}
 	if !listing_address_valid(address) {
 		warn("listing: the lobby address %q is not an http or https URL of at most %d bytes - check [lobby] address and [transport] address - not publishing", address, LISTING_ADDRESS_MOST)
+		return "", false
+	}
+	// The join pages that read the listing are served over https, and fetch
+	// <address>/status from there: an http lobby is mixed content they cannot
+	// fetch. Without [tls] or [acme] (certificate_start's first two modes) the
+	// lobby itself serves plain HTTP, so the transport's https address names a
+	// TLS handshake nothing answers; only a [lobby] address the operator set,
+	// such as a proxy terminating TLS in front of it, reaches it over https.
+	if ini_string("lobby", "address", "") == "" && ini_string("tls", "certificate", "") == "" && certificate_hosts() == nil {
+		warn("listing: the lobby serves plain HTTP without [tls] or [acme]; set one, or set [lobby] address to where it is served over https - not publishing")
+		return "", false
+	}
+	if parsed, _ := url.Parse(address); parsed.Scheme != "https" {
+		warn("listing: the lobby address %q is not https, which the join pages served over https cannot fetch - check [lobby] address and [transport] address - not publishing", address)
 		return "", false
 	}
 	return name, true

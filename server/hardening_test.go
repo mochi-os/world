@@ -247,6 +247,38 @@ func TestLobbyBudgetsFollowHosts(t *testing.T) {
 		})
 	}
 	t.Setenv("MOCHI_LIMITS_HOSTS", "64")
+	// A /48 counts SITE_HOUSEHOLDS shares, which from hosts = 32 is the whole
+	// lobby; it holds half of it at most, as at the default hosts.
+	queue := &arriving{connections: make(chan net.Conn, LOBBY_CONNECTIONS_MAXIMUM)}
+	lobby := listener_limit(queue, LOBBY_CONNECTIONS_MAXIMUM, lobby_share())
+	arrive := func(address string) {
+		near, far := net.Pipe()
+		t.Cleanup(func() { near.Close(); far.Close() })
+		parsed, err := net.ResolveTCPAddr("tcp", address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		queue.connections <- addressed{Conn: near, remote: parsed}
+	}
+	for i := range LOBBY_CONNECTIONS_MAXIMUM/2 + 5 {
+		arrive(fmt.Sprintf("[2001:db8:f:%x::1]:443", i+1))
+	}
+	arrive("[2001:db8:7:1::1]:443")
+	site, other := 0, 0
+	for {
+		connection, err := lobby.Accept()
+		if err != nil {
+			break
+		}
+		if strings.HasPrefix(connection.RemoteAddr().String(), "[2001:db8:7:") {
+			other++
+		} else {
+			site++
+		}
+	}
+	if site != LOBBY_CONNECTIONS_MAXIMUM/2 || other != 1 {
+		t.Errorf("one /48 held %d of the lobby's %d connections at hosts 64 and another /48 %d, want half and 1", site, LOBBY_CONNECTIONS_MAXIMUM, other)
+	}
 	browses = map[string][]time.Time{}
 	request := httptest.NewRequest("GET", "/poll", nil)
 	request.RemoteAddr = "203.0.113.160:5555"

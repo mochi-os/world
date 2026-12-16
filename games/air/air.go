@@ -468,6 +468,7 @@ type craft struct {
 	lock       int          // the STT'd slot when emitter is 2, -1 otherwise
 	guiding    bool         // that STT is guiding a radar round of its own in flight at the jet it holds (#241), set each snapshot by guidance: the pose flags' high bit, which the victim's RWR flashes for
 	starved    uint64       // a human's STT: the tick the notch or a jammer began starving it, 0 while it is fed (locks)
+	confirmed  int          // a human's STT: the slot+1 locks() held on its last pass, 0 for none; only that lock is one already held, given radar_hold's reach and the memory
 	fix        echo         // the radar's last fed look at a jet (tracked): what a lock on memory hands a round
 	looks      map[int]echo // a human's search: its last look at each jet his client reports as a track, where the server says it paints him (sweep), which a TWS shot on a coasting trackfile is taken on
 	discharged bool         // the fire extinguisher bottle is spent this life (NATOPS 2.14.2): there is one
@@ -580,6 +581,7 @@ func (a *craft) arm(flares, chaff int) {
 	a.fix = echo{}               // nor has its radar seen anything (#252)
 	clear(a.looks)
 	a.splinter, a.shorn, a.due = 0, false, 0
+	a.confirmed = 0 // nor holds a lock the server has held (locks)
 	a.charge = 0
 	// The magazine is the granted loadout's round count in the SMS firing
 	// order (#17). A fighting bot's brain counts its own heaters, b.missiles,
@@ -1158,6 +1160,9 @@ func (i *instance) Join(player game.Player) (map[string]any, error) {
 			b := i.aircraft[slot]
 			i.spawn(slot, b.model, b.team, b.tank)
 			b.model.State.Damage = flight.DamageState{}
+			// The full grant, as a respawn gives: stores jettisoned in the
+			// waiting room are not carried into the match.
+			i.regrant(slot, b)
 			b.arm(i.fill(b.player.Stores))
 			b.rearm()
 			b.alive = true
@@ -1177,6 +1182,9 @@ func (i *instance) Join(player game.Player) (map[string]any, error) {
 func (i *instance) Leave(player game.Player) {
 	delete(i.aircraft, player.Slot)
 	i.wakes.Forget(player.Slot)
+	if i.mode != "joust" || !i.started {
+		i.retire(player.Slot)
+	}
 	if i.mode != "joust" || !i.started || i.finished {
 		return
 	}
@@ -1195,6 +1203,43 @@ func (i *instance) Leave(player game.Player) {
 	if len(i.aircraft) == 1 {
 		for slot := range i.aircraft {
 			i.finish(slot, player.Slot)
+		}
+	}
+}
+
+// retire ends a departed slot's claim on what it left behind. The next joiner
+// is seated in the lowest free slot, normally the one just vacated, so a
+// missile, a gun round, a bomb or its burst, or a jet's last damage still
+// naming the slot credited him with the leaver's kills, or charged him with
+// friendly fire, and let the leaver's rounds pass through him as his own. Each
+// flies on credited to nobody (-1), which every reader of a slot takes as no
+// one; a missile keeps its launcher, so the wire still calls it a stray. A
+// joust that has started seats no one in a seat left empty, and reads the
+// fallen jet's slot on what it left flying (undecided), so it is not retired.
+func (i *instance) retire(slot int) {
+	for _, m := range i.flying {
+		if m.shooter == slot {
+			m.shooter = -1
+		}
+	}
+	for r := range i.rounds {
+		if i.rounds[r].Shooter == slot {
+			i.rounds[r].Shooter = -1
+		}
+	}
+	for b := range i.bombs {
+		if i.bombs[b].Shooter == slot {
+			i.bombs[b].Shooter = -1
+		}
+	}
+	for c := range i.clouds {
+		if i.clouds[c].Shooter == slot {
+			i.clouds[c].Shooter = -1
+		}
+	}
+	for _, a := range i.aircraft {
+		if a.condition.Damager == slot {
+			a.condition.Damager = -1
 		}
 	}
 }
@@ -3501,7 +3546,7 @@ func (i *instance) Radar(slot int, mode int, target int, sequence uint64) {
 		target = -1 // an absent aircraft is no lock; every present one sits inside the pose record's seven bits
 	}
 	if target != a.lock {
-		a.starved = 0
+		a.starved, a.confirmed = 0, 0 // a lock reported anew is a fresh one, whatever it held before
 	}
 	a.emitter = mode
 	a.lock = target
@@ -3817,7 +3862,7 @@ func (i *instance) Snapshot(tick uint64) map[string]any {
 			binary.LittleEndian.PutUint32(d[12:], math.Float32bits(float32(sh.m.velocity.X)))
 			binary.LittleEndian.PutUint32(d[16:], math.Float32bits(float32(sh.m.velocity.Y)))
 			binary.LittleEndian.PutUint32(d[20:], math.Float32bits(float32(sh.m.velocity.Z)))
-			d[24] = byte(sh.m.shooter) // the client hides its own heaters' darts (it flies a launch visual for those) and draws its own AIM-120s and everyone else's
+			d[24] = byte(max(sh.m.shooter, 0)) // the client hides its own heaters' darts (it flies a launch visual for those) and draws its own AIM-120s and everyone else's; a retired round (-1) is a stray, whose flag below the client reads first, and must not spill into the kind bit
 			if sh.m.radar != nil {
 				d[24] |= 0x80 // the round's KIND rides the shooter byte's high bit (#27): slot_most keeps every slot inside seven bits, so the bit is free
 			}

@@ -7,6 +7,7 @@
 package main
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -65,7 +66,8 @@ func ini_load(path string, installer string, check func(string) error) error {
 // bytes are written whole to ini_temporary, synced, and put at path only if
 // nothing is there yet (ini_place), so a crash leaves a stray copy rather
 // than a configuration half written, and a configuration that appears
-// meanwhile is kept. A stray copy an earlier start left is removed first.
+// meanwhile is kept. Stray copies earlier starts left are removed first, as
+// far as they will go (ini_strays).
 func ini_seed(path string, installer string, check func(string) error) (bool, error) {
 	if !ini_installed(path, installer) {
 		return false, nil
@@ -92,9 +94,7 @@ func ini_made(path string, check func(string) error) (bool, error) {
 		return false, err
 	}
 	temporary := ini_temporary(path)
-	if err := os.Remove(temporary); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return false, err
-	}
+	ini_strays(path)
 	content, err := os.ReadFile(path + ".default")
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil // removed since it was checked
@@ -117,9 +117,47 @@ func ini_made(path string, check func(string) error) (bool, error) {
 }
 
 // ini_temporary is where ini_seed writes the configuration at path before it
-// puts it in place: a name beside it that is not path.
+// puts it in place: a name beside it that is not path, fresh at every start
+// (state_unique). A fixed name is one any local account may take first in
+// the installer's directory, with a directory holding a file that no remove
+// takes away, and every start failed until an administrator found it.
 func ini_temporary(path string) string {
-	return path + ".new"
+	return path + ".new-" + state_unique()
+}
+
+// ini_strays removes, as it can, the copies earlier starts left beside path
+// when they stopped before putting one in place: files named as
+// ini_temporary names them, or by the fixed name earlier releases used.
+// Anything else at such a name, a directory or a link, is passed over, and so
+// is a file that will not go: the copy is written under a fresh name, so
+// nothing left there stops a start.
+func ini_strays(path string) {
+	directory, name := filepath.Split(path)
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && ini_stray(entry.Name(), name) {
+			_ = os.Remove(filepath.Join(directory, entry.Name()))
+		}
+	}
+}
+
+// ini_stray reports whether called is a name ini_temporary gives a copy of
+// name, or name.new, the one earlier releases gave it, compared without case
+// as Windows compares names.
+func ini_stray(called string, name string) bool {
+	if len(called) < len(name)+len(".new") || !strings.EqualFold(called[:len(name)+len(".new")], name+".new") {
+		return false
+	}
+	suffix := called[len(name)+len(".new"):]
+	if suffix == "" {
+		return true
+	}
+	random, found := strings.CutPrefix(suffix, "-")
+	data, err := hex.DecodeString(random)
+	return found && err == nil && len(data) == 8
 }
 
 // ini_write writes content to path, a file it creates, so one already there
@@ -156,24 +194,28 @@ func ini_installed(path string, installer string) bool {
 // ini_spelled reports whether path, an absolute Windows path named with -f, is
 // installer, absolute too, under another spelling, given final, which opens a
 // path as reading it would and gives the \\?\ name Windows gives what it
-// opened: path's own when it is there, and when it is missing its directory's
-// with path's last name after it, compared without case as Windows compares
-// names, so the installer's configuration is recognised while it is still to
-// be made from its default.
+// opened. It is decided by path's directory, whose name with path's last name
+// after it is compared without case as Windows compares names, whether or not
+// the file is there, so the installer's configuration is recognised while it
+// is still to be made from its default, and a link another account puts at
+// its last name, which leads elsewhere, or a file that cannot be opened, is
+// still judged as it (ini_check). A directory that cannot be opened for any
+// reason but its absence is judged too. What path itself leads to is only a
+// further reason to judge it: a link of the operator's elsewhere that leads
+// to the installer's file.
 func ini_spelled(path string, installer string, final func(string) (string, error)) bool {
-	name, err := final(path)
-	if err == nil {
-		return state_same(name, installer)
-	}
-	if !errors.Is(err, fs.ErrNotExist) {
-		return false
+	if name, err := final(path); err == nil && state_same(name, installer) {
+		return true
 	}
 	directory, leaf, err := state_parent(path)
 	if err != nil {
 		return false
 	}
-	name, err = final(directory)
-	return err == nil && state_same(state_join(name, leaf), installer)
+	name, err := final(directory)
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	return state_same(state_join(name, leaf), installer)
 }
 
 // ini_examine refuses path, an absolute Windows path to world.conf at the
@@ -189,10 +231,13 @@ func ini_spelled(path string, installer string, final func(string) (string, erro
 // is read from a path another account may fill between this check and the
 // read. One another account owns is moved by the server, as itself, through
 // the directory's handle, into a directory of its own beside it, made with
-// use.accounts' list (state_evicted), where its maker can no longer change
-// it before the operator, having checked it, copies it back, world.conf to
-// its path and a [tls] file into use.restore under a name free there
-// (ini_destination), and the start is refused (state_announced); a start
+// use.accounts' list (state_evicted). It keeps its owner, its own list and
+// every handle open to it there, through which its maker could still change
+// it, so the server copies what it holds into a new file beside it, which
+// takes that directory's list (ini_frozen), and the operator, having checked
+// the copy, copies that back, world.conf to its path and a [tls] file into
+// use.restore under a name free there (ini_destination), and the start is
+// refused (state_announced); a start
 // whose account may not move it is told to start as one that may, unless
 // use.privileged says it is one. It is moved only where it could have been
 // planted, its directory letting an account judge does not trust make files
@@ -208,9 +253,19 @@ func ini_examine(files state_files, path string, use ini_examination, judge stat
 	}
 	handle, above, err := state_walk(files, directory, "", false, state_control, judge)
 	if err != nil {
-		return err
+		return ini_along(files, path, err, use, judge)
 	}
 	defer files.close(handle)
+	// What an earlier start moved out beside it but ended before naming
+	// refuses this one, named; the next goes on (state_recall). A reload
+	// moves nothing and names nothing.
+	if !use.running {
+		moves := &state_movements{files: files, way: state_way{handle: handle, path: directory}, accounts: use.accounts, trusted: judge.trusted, privileged: use.privileged}
+		defer state_closed(moves)
+		if state_recall(moves, judge) {
+			return state_proclaimed(moves)
+		}
+	}
 	node, err := files.open(handle, name, state_control)
 	if err != nil {
 		return fmt.Errorf("open %s: %w", path, err)
@@ -229,9 +284,11 @@ func ini_examine(files state_files, path string, use ini_examination, judge stat
 			if reason := ini_exposed(path, object, judge); reason != "" {
 				return ini_kept(files, state_way{handle: handle, path: directory}, path, reason, use, judge)
 			}
-			return err
+			return ini_along(files, path, err, use, judge)
 		case use.running:
 			return state_refuse(path, refused.reason, "")
+		case !state_plantable(above, judge) && refused.link:
+			return state_refuse(path, refused.reason, state_unlinking(path, object)+", then start Mochi World")
 		case !state_plantable(above, judge):
 			return state_refuse(path, refused.reason, "Mochi World moves no file another account may keep as its own: "+ini_elsewhere(path, use)+", then start Mochi World")
 		}
@@ -244,7 +301,8 @@ func ini_examine(files state_files, path string, use ini_examination, judge stat
 		if err := state_evicted(judge, err, handle, name, path); err != nil {
 			return err
 		}
-		return state_announced(judge.moves.refused)
+		refused.frozen = ini_frozen(files, judge.moves, refused.place, name)
+		return state_proclaimed(judge.moves)
 	}
 	// Other names are judged once the owner is: a hard link has the owner
 	// of the file it names, so another account's linked to world.conf is
@@ -264,6 +322,31 @@ func ini_examine(files state_files, path string, use ini_examination, judge stat
 		}
 	}
 	return nil
+}
+
+// ini_along is err, ini_examine's refusal of path, a [tls] file (use.served),
+// when what err refuses is a directory on the way to it or the one holding
+// it rather than the file: its reason alone, which names the directory and
+// its owner or the entry another account may use, with the remedy of a copy
+// of the file kept where only the server's accounts can change it
+// (ini_replacing). Never the walk's own remedy, which renames aside and makes
+// again, or takes entries off, a directory another account may own: an
+// operator keeps a certificate in a folder of their own, a user's profile
+// among them. Any other err is returned as it is; world.conf is judged only
+// at the installer's path, which no other account's directory holds.
+func ini_along(files state_files, path string, err error, use ini_examination, judge state_judge) error {
+	if !use.served {
+		return err
+	}
+	var refused *state_refused
+	var entitlement *state_entitlement
+	switch {
+	case errors.As(err, &refused) && !strings.EqualFold(refused.path, path):
+		return state_refuse(refused.path, refused.reason, ini_replacing(files, path, use, judge)+", then start Mochi World")
+	case errors.As(err, &entitlement) && !strings.EqualFold(entitlement.path, path):
+		return state_refuse(entitlement.path, entitlement.reason, ini_replacing(files, path, use, judge)+", then start Mochi World")
+	}
+	return err
 }
 
 // ini_exposed is the reason path, a configured file judge's accounts own,
@@ -306,10 +389,10 @@ func ini_kept(files state_files, way state_way, path string, reason string, use 
 		return err
 	}
 	refused.frozen = ini_frozen(files, judge.moves, refused.place, name)
-	return state_announced(judge.moves.refused)
+	return state_proclaimed(judge.moves)
 }
 
-// ini_frozen copies what the operator's file moved into place, in the
+// ini_frozen copies what a configured file moved into place, in the
 // holding directory moves has open, holds, read through a handle to what
 // was moved, opened as itself in place, to a new file beside it, name with
 // -checked added, which takes place's list, so no other account can change

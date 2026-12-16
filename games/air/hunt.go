@@ -350,11 +350,19 @@ func (i *instance) locks(tick uint64) {
 		}
 		if a.emitter == 2 && a.lock >= 0 {
 			prey := i.aircraft[a.lock]
-			if !a.alive || a.model == nil || prey == nil || !prey.alive || prey.model == nil || !i.gimballed(a, prey) || i.tilted(a, prey) || !i.tracked(a, prey, true, tick, &a.starved) {
+			// Held only if this pass's lock is the one the last pass held: a
+			// fresh one is held to the detection range and refused while
+			// starved, as a bot's is, and the hold range and the memory are
+			// for a lock the server has already held.
+			held := a.confirmed == a.lock+1
+			if !a.alive || a.model == nil || prey == nil || !prey.alive || prey.model == nil || !i.gimballed(a, prey) || i.tilted(a, prey) || !i.tracked(a, prey, held, tick, &a.starved) {
 				a.due, a.broken = a.lock+1, a.reported
-				a.emitter, a.lock, a.starved = 1, -1, 0
-			} else if a.due == a.lock+1 {
-				a.due = 0
+				a.emitter, a.lock, a.starved, a.confirmed = 1, -1, 0, 0
+			} else {
+				a.confirmed = a.lock + 1
+				if a.due == a.lock+1 {
+					a.due = 0
+				}
 			}
 		}
 		if a.due > 0 && !cooling(a.unlocked, tick) {
