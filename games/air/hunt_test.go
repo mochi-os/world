@@ -1116,8 +1116,9 @@ func TestRadarHold(t *testing.T) {
 // machine, which shoots from TWS, fires off its search track and lights no
 // STT, and holds its fire on a stale track; the intermediate fires off its STT,
 // which a target in the notch denies it, or off its search track against a
-// jammer (#266). One answer a round, a second from its last launch, and none
-// from the novice, or at a track carried on behind the jet past his turn. Off
+// jammer (#266). One answer a round, its own still guided at him or not, a
+// second from its last launch, none from the novice, and none at a track
+// carried on behind the jet past his turn. Off
 // the nose the reach shrinks, to three quarters of the zone at the cone's edge.
 func TestRadarCounterfire(t *testing.T) {
 	var carried *flight.Vec3 // where its search track has him, when not where he is
@@ -1145,7 +1146,7 @@ func TestRadarCounterfire(t *testing.T) {
 		before := a.amraams
 		i.assail(self, a, 100)
 		i.counterfire(self, a, 100)
-		return i, a, a.brain.answered == 1 && a.amraams < before
+		return i, a, a.amraams < before
 	}
 	off := flight.Vec3{X: math.Cos(55 * math.Pi / 180), Z: math.Sin(55 * math.Pi / 180)} // 55 degrees off the nose, inside the cone it scans
 	closing := off.Scale(-250)                                                           // coming at it down the line
@@ -1173,8 +1174,19 @@ func TestRadarCounterfire(t *testing.T) {
 	a.release = 2 // its second since the answer gone: only the count holds it
 	i.assail(self, a, 200)
 	i.counterfire(self, a, 200)
-	if a.amraams != before || a.brain.answered != 1 {
-		t.Errorf("the machine answered one round twice: %d rounds left of %d, %d answers", a.amraams, before, a.brain.answered)
+	if a.amraams != before || a.brain.launches != 1 {
+		t.Errorf("the machine answered one round twice: %d rounds left of %d, %d fired", a.amraams, before, a.brain.launches)
+	}
+	// A second round at it is owed a second of its own, the first still
+	// guided at him: a round for each round (owed).
+	var ours *missile
+	for _, m := range i.flying {
+		if m.shooter == self && m.radar != nil {
+			ours = m
+		}
+	}
+	if ours == nil || ours.target != other {
+		t.Fatalf("the machine's answer is not in the air at him: %+v", ours)
 	}
 	second := round.New(flight.Vec3{X: -4000, Y: 3000}, flight.Vec3{X: 900}, nil, flight.Environment{Frame: scene, Chart: scene}, 0)
 	i.flying = append(i.flying, &missile{radar: second, shooter: other, target: self, position: second.Position, velocity: second.Velocity, life: 60, number: 2})
@@ -1186,8 +1198,13 @@ func TestRadarCounterfire(t *testing.T) {
 	}
 	a.release = 2
 	i.counterfire(self, a, 220)
-	if a.amraams != before-1 || a.brain.answered != 2 {
-		t.Errorf("a second from its last launch the machine left the second round unanswered: %d rounds left of %d, %d answers", a.amraams, before-1, a.brain.answered)
+	if a.amraams != before-1 || a.brain.launches != 2 {
+		t.Errorf("its first answer still guided at him, a second from its last launch the machine left the second round unanswered: %d rounds left of %d, %d fired", a.amraams, before, a.brain.launches)
+	}
+	a.release = 2
+	i.counterfire(self, a, 230)
+	if a.amraams != before-1 {
+		t.Error("the machine answered the second round twice")
 	}
 	if _, _, fired := answer(4, flight.Vec3{X: 12000, Y: 3000}, away, 0, false); fired {
 		t.Error("the machine answered off a track its radar never painted")
@@ -1297,10 +1314,50 @@ func TestAssailHearsTheLaunch(t *testing.T) {
 	}
 }
 
+// TestAloftForecast: a round of the bot's own counts as reaching him (aloft),
+// which holds its suppression shot, only while its fire control forecasts it
+// reaching him (#313): flown on against the bot's track of him, once a second.
+// One he has run away from no longer counts, and with no track of him the
+// round is counted.
+func TestAloftForecast(t *testing.T) {
+	i, a, self, c, slot := machine_pair(t)
+	b := a.brain
+	park(c, flight.Vec3{X: 30000, Y: 3000}, flight.Vec3{X: -250})
+	env := flight.Environment{Frame: scene, Chart: scene}
+	toward := &round.Target{Position: c.model.State.Position, Velocity: c.model.State.Velocity}
+	ours := round.New(flight.Vec3{X: 1000, Y: 3000}, flight.Vec3{X: 900}, toward, env, 0)
+	ours.Time = 2
+	i.flying = append(i.flying, &missile{radar: ours, shooter: self, target: slot, position: ours.Position, velocity: ours.Velocity, life: 60, number: 1})
+	look := func(tick uint64, position, velocity flight.Vec3) {
+		b.known[slot] = &track{when: tick, position: position, velocity: velocity, painted: tick + 1}
+	}
+	hot, fled := flight.Vec3{X: -250}, flight.Vec3{X: 300}
+	look(100, c.model.State.Position, hot)
+	if !i.aloft(a, self, slot, 100) {
+		t.Fatal("a round fired at him 30 km off, closing at 900 m/s on a jet flying at it, reads as not reaching him")
+	}
+	far := flight.Vec3{X: 90000, Y: 3000}
+	look(130, far, fled)
+	if !i.aloft(a, self, slot, 130) {
+		t.Error("half a second after the last forecast the fire control forecast again: it forecasts once a second")
+	}
+	look(160, far, fled)
+	if i.aloft(a, self, slot, 160) {
+		t.Error("a round 89 km behind a jet running from it at 300 m/s reads as reaching him")
+	}
+	delete(b.known, slot)
+	if !i.aloft(a, self, slot, 220) {
+		t.Error("with no track of him, the round reads as not reaching him: the cockpit has nothing to forecast against")
+	}
+}
+
 // TestHuntAnswers: the machine, fired upon, shoots from the zone's maximum
 // where it held to its depth before, and answers each round it knows of with
-// one of its own over the look, once a round (#313). It shoots off its search
-// track beyond the seam, lighting no STT, and locks inside it.
+// one of its own over the look, a second apart, its own still guided at him or
+// not; every round it fires counts, its own shots as well as its answers
+// (owed). It keeps one round reaching him over the rack's lessons once the
+// suppression's spacing has passed (#313). It shoots off its search track
+// beyond the seam, lighting no STT, and locks inside it.
 func TestHuntAnswers(t *testing.T) {
 	i, a, self, c, slot := machine_pair(t)
 	b := a.brain
@@ -1331,8 +1388,8 @@ func TestHuntAnswers(t *testing.T) {
 	i.flying = append(i.flying, away(1))
 	look(200)
 	i.hunt(self, a, 200)
-	if a.amraams != before-1 || b.answered != 1 {
-		t.Fatalf("fired upon, the machine at %.0f km: %d rounds left of %d, %d answered, want one round away from the zone's maximum", span/1000, a.amraams, before, b.answered)
+	if a.amraams != before-1 || b.launches != 1 {
+		t.Fatalf("fired upon, the machine at %.0f km: %d rounds left of %d, %d fired, want one round away from the zone's maximum", span/1000, a.amraams, before, b.launches)
 	}
 	if a.emitter == 2 {
 		t.Error("the machine lit an STT for its shot beyond the seam: it shoots from TWS")
@@ -1342,48 +1399,62 @@ func TestHuntAnswers(t *testing.T) {
 		t.Fatalf("the machine's answer is not in the air in midcourse: %+v", ours)
 	}
 	// Its own round in midcourse holds the look: no second round of its own
-	// accord inside the suppression's spacing, but one for a second round at
-	// it.
+	// accord inside the suppression's spacing.
 	a.release = 5
 	look(400)
 	i.hunt(self, a, 400)
 	if a.amraams != before-1 {
 		t.Error("a second round left 5 s after the first, in midcourse, with nothing new fired at it: the look is gone")
 	}
+	// A second round at it is owed a second of its own, the first still
+	// guided at him, a second from its last launch.
 	i.flying = append(i.flying, away(2))
+	a.release = 0.5
 	look(500)
 	i.hunt(self, a, 500)
-	if a.amraams != before-2 || b.answered != 2 {
-		t.Errorf("a second round at it went unanswered over the look: %d rounds left, %d answered", a.amraams, b.answered)
+	if a.amraams != before-1 {
+		t.Error("a second round at it was answered half a second after its last launch: the answers leave a second apart")
 	}
-	// Its answers leave a second apart: a third round at it half a second
-	// after the second's answer waits.
-	i.flying = append(i.flying, away(3))
-	a.release = 0.5
+	a.release = 2
 	look(550)
 	i.hunt(self, a, 550)
-	if a.amraams != before-2 {
-		t.Error("a third round at it was answered half a second after the second: the answers leave a second apart")
+	if a.amraams != before-2 || b.launches != 2 {
+		t.Errorf("a second round at it, its first answer still guided at him: %d rounds left of %d, %d fired, want a second answer", a.amraams, before, b.launches)
 	}
 	a.release = 5
 	look(600)
 	i.hunt(self, a, 600)
-	if a.amraams != before-3 || b.answered != 3 {
-		t.Errorf("the third round at it went unanswered a second on: %d rounds left, %d answered", a.amraams, b.answered)
-	}
-	a.release = 5
-	look(650)
-	i.hunt(self, a, 650)
-	if a.amraams != before-3 {
+	if a.amraams != before-2 {
 		t.Error("one round at it was answered twice")
 	}
-	// Fired upon, it keeps a round coming at him over the look: one more once
-	// the suppression's spacing has passed since its last.
+	// Owed nothing, with its own still guided at him, it holds its fire past
+	// the suppression's spacing: one reaching him at a time.
 	a.release = suppression + 1
-	look(720)
-	i.hunt(self, a, 720)
-	if a.amraams != before-4 {
-		t.Errorf("fired upon, %.0f s after its last round with that one in midcourse, the machine held its fire", suppression+1)
+	look(650)
+	i.hunt(self, a, 650)
+	if a.amraams != before-2 {
+		t.Errorf("fired upon, %.0f s after its last round with that one still guided at him, the machine fired another: one reaching him at a time", suppression+1)
+	}
+	// Two rounds dead against his defence hold the rest of the rack for the
+	// merge, but fired upon, with none of its own guided at him, it keeps a
+	// round coming at him once the suppression's spacing has passed.
+	for _, m := range i.flying {
+		if m.shooter == self && m.radar != nil {
+			m.radar.Phase = round.Loose
+		}
+	}
+	b.futiled, b.futile = slot, 2
+	a.release = 5
+	look(760)
+	i.hunt(self, a, 760)
+	if a.amraams != before-2 {
+		t.Error("two rounds dead against his defence, 5 s after its last, the machine fired: the rack's lessons hold it inside the suppression's spacing")
+	}
+	a.release = suppression + 1
+	look(780)
+	i.hunt(self, a, 780)
+	if a.amraams != before-3 {
+		t.Errorf("fired upon, %.0f s after its last round with none of its own guided at him, the machine held its fire", suppression+1)
 	}
 	// Inside the seam the lock is the shot's.
 	park(c, flight.Vec3{X: 8000, Y: 3000}, flight.Vec3{X: -250})
@@ -1391,6 +1462,30 @@ func TestHuntAnswers(t *testing.T) {
 	i.hunt(self, a, 800)
 	if a.emitter != 2 || a.lock != slot {
 		t.Errorf("inside the seam the machine's radar reads emitter %d lock %d, want its STT on him", a.emitter, a.lock)
+	}
+	// Every round it fires counts, its own shots as well as its answers: a
+	// round heard after a shot of its own is owed nothing (owed).
+	i, a, self, c, slot = machine_pair(t)
+	b = a.brain
+	span = zone.Escape + 0.5*d.depth*(zone.Max-zone.Escape) // inside the depth it holds to
+	if span <= radar_seam {
+		t.Fatalf("the test range %.0f m is inside the seam: the zone is %+v", span, zone)
+	}
+	park(c, flight.Vec3{X: span, Y: 3000}, flight.Vec3{X: -250})
+	c.emitter, c.lock = 0, -1
+	a.release = 100
+	look(100)
+	before = a.amraams
+	i.hunt(self, a, 100)
+	if a.amraams != before-1 {
+		t.Fatalf("silent, at %.0f km inside its depth, the machine: %d rounds left of %d, want its own shot away", span/1000, a.amraams, before)
+	}
+	i.flying = append(i.flying, away(1))
+	a.release = 2
+	look(200)
+	i.hunt(self, a, 200)
+	if a.amraams != before-1 {
+		t.Error("a round heard after a shot of its own was answered: its own shot counts")
 	}
 }
 
@@ -1420,7 +1515,7 @@ func TestHuntPressed(t *testing.T) {
 			c.lock = self
 		}
 		if assailed {
-			b.heard, b.answered = map[uint64]uint64{1: 50}, 1 // a round at it, already answered
+			b.heard, b.launches = map[uint64]uint64{1: 50}, 1 // a round at it, already answered
 		}
 		b.known[slot] = &track{when: 100, position: c.model.State.Position, velocity: c.model.State.Velocity, painted: 101}
 		a.release, b.assessed = 100, 0
@@ -2006,13 +2101,13 @@ func TestNotchStokes(t *testing.T) {
 		t.Errorf("slowing through 0.9 of corner the notch flew reheat %v at %.1f g: the floor lights only below 0.8", b.reheat, b.g)
 	}
 	fly(0.7, 840)
-	b.heard, b.woken, b.answered = map[uint64]uint64{1: 600}, map[uint64]uint64{1: 600}, 1
+	b.heard, b.woken, b.launches = map[uint64]uint64{1: 600}, map[uint64]uint64{1: 600}, 1
 	b.reborn()
 	if b.stoked || b.sightings != nil {
 		t.Errorf("a new life kept the last one's energy floor (%v) and %d launch sightings", b.stoked, len(b.sightings))
 	}
-	if b.heard != nil || b.woken != nil || b.answered != 0 {
-		t.Errorf("a new life kept the last one's %d rounds heard, %d woken and %d answers", len(b.heard), len(b.woken), b.answered)
+	if b.heard != nil || b.woken != nil || b.launches != 0 {
+		t.Errorf("a new life kept the last one's %d rounds heard, %d woken and %d fired", len(b.heard), len(b.woken), b.launches)
 	}
 }
 

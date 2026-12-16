@@ -29,7 +29,7 @@ import (
 // its track as the pilot's TWS does (#313): his warning receiver hears a
 // search, never a lock or a launch, until the round's seeker wakes. Answer
 // fires sooner once fired upon (#313): at the zone's maximum from then on,
-// and a round for each round at it, over the look.
+// and a round for each round at it, over the look (owed).
 type press struct {
 	depth   float64
 	look    uint64
@@ -665,13 +665,13 @@ func (i *instance) assail(slot int, a *craft, tick uint64) {
 // counterfire is the answer a bot forced onto the defensive fires before it
 // turns away (#313): a round for the newest round it knows was fired at it,
 // from the zone's maximum, over the look and the rack's lessons, while the
-// target is still where its radar can shoot from. The tiers that shoot from
-// TWS fire off their search track, the intermediate off its STT, or its
-// search track on a jammer (#266).
+// target is still where its radar can shoot from and it has fired fewer
+// rounds than it heard fired at it (owed). The tiers that shoot from TWS fire off their search
+// track, the intermediate off its STT, or its search track on a jammer (#266).
 func (i *instance) counterfire(slot int, a *craft, tick uint64) {
 	b := a.brain
 	d := pressing(b.skill.library)
-	if i.weapons != "open" || a.amraams == 0 || !i.free() || !d.answer || b.answered >= len(b.heard) {
+	if i.weapons != "open" || a.amraams == 0 || !i.free() || !d.answer || !b.owed() {
 		return
 	}
 	if a.release <= 1 {
@@ -712,8 +712,59 @@ func (i *instance) counterfire(slot int, a *craft, tick uint64) {
 		}
 		a.release = 0
 		b.supported = tick
-		b.answered++
+		b.launches++
 	}
+}
+
+// owed reports whether a bot owes an answer to a round it heard fired at it
+// (#313): it has fired fewer radar rounds this life than it has heard fired at
+// it. Every round it fires counts, its own shots as well as its answers, so
+// two bots settle after one answer: his shot, mine back, and neither owes. A
+// count of answers alone made each answer a debt the other side paid with an
+// answer of its own, and two bots emptied both racks in most fights
+// (superhuman v expert, 18.3 AMRAAMs a fight of 20 over 12 seeds); counting
+// every round, 8.0. A pilot who fires on his own clock is answered round for
+// round, his rounds still in the air or not.
+func (b *brain) owed() bool {
+	return b.launches < len(b.heard)
+}
+
+// aloft reports whether a radar round the bot fired at him is still reaching
+// him as its fire control sees it (#313): not loose, which flies ballistic and
+// threatens no one it must find, and not one its forecast has missing (reach).
+// Pressed, the bot keeps one such round coming at him (hunt): a round fired
+// at the zone's edge flies guided for a minute after he turns away, and one
+// that counted for as long as it was guided held its fire for that minute.
+func (i *instance) aloft(a *craft, slot, target int, tick uint64) bool {
+	for _, m := range i.flying {
+		if m.radar == nil || m.shooter != slot || m.target != target || m.radar.Phase == round.Loose {
+			continue
+		}
+		if m.reckoned == 0 || tick-m.reckoned >= 60 {
+			m.reckoned, m.reaching = tick, i.reach(a, m, target, tick)
+		}
+		if m.reaching {
+			return true
+		}
+	}
+	return false
+}
+
+// reach is a bot's fire-control forecast for a round of its own (#313): the
+// cockpit's time to go (round.Predict, as the weapon view shows it), the round
+// flown on from where it is against the bot's track of him flying straight on.
+// It reads nothing of the round's seeker. With no fresh track of him the
+// cockpit has nothing to forecast against, and the round is counted reaching:
+// the bot cannot shoot him then anyway.
+func (i *instance) reach(a *craft, m *missile, target int, tick uint64) bool {
+	t, found := a.brain.known[target]
+	if !found || t.when > tick || tick-t.when > radar_track {
+		return true
+	}
+	air := a.model.Environment
+	carry := flight.Between(m.radar.Environment.Theatre(), air.Theatre())
+	him := round.Target{Position: t.position.Add(t.velocity.Scale(float64(tick-t.when) / 60)), Velocity: t.velocity}
+	return round.Predict(carry.Point(m.radar.Position), carry.Vector(m.radar.Velocity), m.radar.Time, him, air, m.radar.Clock).Impact >= 0
 }
 
 // hunt is a bot's whole BVR offence, run every tick from think() between decide
@@ -878,15 +929,16 @@ func (i *instance) hunt(slot int, a *craft, tick uint64) {
 		spaced = false
 	}
 	// The answer (#313): a round for each round it knows was fired at it,
-	// over the look and the rack's lessons, a second from its last launch.
-	due := d.answer && b.answered < len(b.heard)
+	// over the look and the rack's lessons, a second from its last launch
+	// (owed).
+	due := d.answer && b.owed()
 	if due && a.release > 1 {
 		spaced = true
 	}
-	if pressed && a.release > suppression && (b.launched == 0 || tick-b.launched > 60) {
-		// Pressed, it keeps a round coming at him over the look and the
-		// rack's lessons: a pilot with a round at him defends and does not
-		// shoot, and one left alone fires every twenty seconds.
+	if pressed && !i.aloft(a, slot, target, tick) && a.release > suppression && (b.launched == 0 || tick-b.launched > 60) {
+		// Pressed, it keeps a round coming at him over the rack's lessons,
+		// one reaching him at a time: a pilot with a round at him defends and does
+		// not shoot, and one left alone fires every twenty seconds.
 		spaced = true
 	}
 	// The search track (searched): the expert and the superhuman shoot from
@@ -951,9 +1003,7 @@ func (i *instance) hunt(slot int, a *craft, tick uint64) {
 			a.release = 0
 			b.supported = tick
 			b.volley++
-			if due {
-				b.answered++
-			}
+			b.launches++
 		}
 	}
 
@@ -1224,7 +1274,8 @@ func (i *instance) defend(slot int, a *craft, tick uint64) bool {
 			Z: line.X*sin + line.Z*cos,
 		})
 	}
-	b.aim = crab(b.beam, airspeed(&a.model.State, a.model.Environment), flight.Wind(a.model.State.Position, a.model.State.Time, a.model.Environment)) // the beam over the ground, which the notch is: the aim is flown through the air
+	speed, wind := airspeed(&a.model.State, a.model.Environment), flight.Wind(a.model.State.Position, a.model.State.Time, a.model.Environment)
+	b.aim = crab(b.beam, speed, wind) // the beam over the ground, which the notch is: the aim is flown through the air
 	if judges && a.model.State.Position.Y > notch_floor && round.Clutter(a.model.Environment, threat.position, a.model.State.Position) < 0.75 {
 		// The sea at its back (#313): the notch hides a jet only against
 		// the sea as the seeker sees it, and a round closing level, as a
@@ -1233,8 +1284,11 @@ func (i *instance) defend(slot int, a *craft, tick uint64) bool {
 		// does. The expert and the superhuman only, as the full pull onto
 		// the beam below and the pressed depth: with all three the
 		// intermediate beat the stand-in 22 fights to 5 of 32, where its tier
-		// is to be about even, and 16-11 without (2026-12-14).
-		b.aim = level(b.aim).Add(flight.Vec3{Y: notch_dive}).Normalize()
+		// is to be about even, and 16-11 without (2026-12-14). The dive
+		// flies the level share of the airspeed, so the crab is sized for
+		// that share and the track over the ground stays on the beam.
+		share := 1 / math.Hypot(1, notch_dive)
+		b.aim = crab(b.beam, speed*share, wind).Scale(share).Add(flight.Vec3{Y: notch_dive * share})
 	}
 	b.g = 4.5
 	b.throttle, b.reheat = 1, 0

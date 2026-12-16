@@ -2314,7 +2314,7 @@ func TestCrabHoldsTheTrack(t *testing.T) {
 // ground across the round's line: the beam. Flown at its airspeed and carried
 // by the match's wind, the aim makes good the beam; the beam itself, flown
 // through the air, would leave the wind's share along the line and the jet
-// out of the notch.
+// out of the notch. Diving the notch, it makes good the beam over the sea.
 func TestNotchCrabsThroughTheAir(t *testing.T) {
 	i, c, a, self := radar_pair(t)
 	slot := -1
@@ -2338,9 +2338,15 @@ func TestNotchCrabsThroughTheAir(t *testing.T) {
 	if a.brain.mode != "notch" {
 		t.Fatalf("an active round closing on the beam: mode %q, want the notch", a.brain.mode)
 	}
+	// The machine dives the notch with the sky behind it (#313): the dive
+	// flies the level share of its airspeed, and the crab is sized for it.
+	if a.brain.aim.Y >= 0 {
+		t.Errorf("the machine notched a round closing level with the sky behind it on aim %v: no dive", a.brain.aim)
+	}
 	ground := a.brain.aim.Scale(airspeed(s, a.model.Environment)).Add(wind)
-	if off := math.Acos(clamp(ground.Normalize().Dot(a.brain.beam), -1, 1)) * 180 / math.Pi; off > 0.5 {
-		t.Errorf("flown through the air, the notch's aim makes good a track %.1f degrees off the beam: out of the notch", off)
+	ground.Y = 0
+	if off := math.Acos(clamp(ground.Normalize().Dot(a.brain.beam), -1, 1)) * 180 / math.Pi; off > 0.01 {
+		t.Errorf("flown through the air, the notch's aim makes good a track %.3f degrees off the beam over the sea: out of the notch", off)
 	}
 }
 
