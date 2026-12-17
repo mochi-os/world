@@ -280,7 +280,7 @@ func TestHuntDefence(t *testing.T) {
 	//
 	// What it uniquely holds is statistical - the tier ladder's two ends, over
 	// 24 fights - which is exactly what a sweep is for. The behavioural rule it
-	// also happens to check, that no tier but the intermediate arms a jammer, is
+	// also happens to check, that no tier arms a jammer against home-on-jam rounds, is
 	// covered in full and in milliseconds by TestBotJams below, so nothing fast
 	// is lost by moving this behind the gate.
 	heavy(t)
@@ -343,8 +343,8 @@ func TestHuntDefence(t *testing.T) {
 			o := score[level]
 			for tick := uint64(0); tick < uint64(60*limit); tick++ {
 				i.Step(tick, nil)
-				if defender.latest.Jammer && level != "intermediate" {
-					t.Fatalf("%s armed the jammer: only the intermediate carries it", level)
+				if defender.latest.Jammer {
+					t.Fatalf("%s armed the jammer against rounds that home on it", level)
 				}
 				current := map[*missile]bool{}
 				if defender.alive && defender.model != nil {
@@ -476,17 +476,14 @@ func TestHuntSeam(t *testing.T) {
 	}
 }
 
-// TestBotJams (#246, #256): only the intermediate sets its jammer to XMIT, in
-// a match with radar rounds, so a hostile STT makes it radiate; it forgets the
-// set is armed and radiates through every launch at it. The novice, the
-// expert and the superhuman leave the set in standby whatever paints them or
-// flies at them. Driven through single player's bandit, the real path from the
-// mirror's lock and the menace words to the knob and the emission.
+// TestBotJams (#246, #256, #337): against rounds that home on a jammer no tier
+// sets its jammer to XMIT, whatever paints it or flies at it, in a match with
+// radar rounds or without. Driven through single player's bandit, the real
+// path from the mirror's lock and the menace words to the knob and the
+// emission.
 func TestBotJams(t *testing.T) {
 	type outcome struct {
-		armed, loud bool // on the first tick
-		rec         int  // the tick the knob went to REC, -1 never
-		radiated    bool // on any tick
+		armed, radiated bool // on any tick
 	}
 	fly := func(level, weapons string, locked bool, rounds func(tick int) []float64) outcome {
 		b := NewBandit(level, 1, "", false, true, weapons, 0, false)
@@ -496,17 +493,12 @@ func TestBotJams(t *testing.T) {
 		player.State = flight.Level(player, flight.Vec3{Y: 8000}, flight.Vec3{X: 1}, 260, fuel)
 		words := make([]float64, flight.Size)
 		player.State.Encode(words)
-		got := outcome{rec: -1}
+		var got outcome
 		for tick := 0; tick < 120; tick++ {
 			b.Mirror(words, false, true, locked)
 			b.Menace(rounds(tick))
 			b.Step()
-			if tick == 0 {
-				got.armed, got.loud = b.craft.latest.Jammer, b.Loud()
-			}
-			if !b.craft.latest.Jammer && got.rec < 0 {
-				got.rec = tick
-			}
+			got.armed = got.armed || b.craft.latest.Jammer
 			got.radiated = got.radiated || b.Loud()
 		}
 		return got
@@ -519,25 +511,15 @@ func TestBotJams(t *testing.T) {
 		}
 	}
 	threats := map[string]func(int) []float64{"nothing in the air": none, "a seeker on it": at(round.Pitbull), "a guided round": at(round.Midcourse)}
-	for _, level := range []string{"novice", "expert", "superhuman"} {
-		for name, rounds := range threats {
-			if got := fly(level, "open", true, rounds); got.armed || got.radiated {
-				t.Errorf("the %s under a hostile STT, %s: armed %v, radiated %v; it never jams", level, name, got.armed, got.radiated)
+	for _, level := range []string{"novice", "intermediate", "expert", "superhuman"} {
+		for _, weapons := range []string{"open", "fox2"} {
+			for name, rounds := range threats {
+				for _, locked := range []bool{true, false} {
+					if got := fly(level, weapons, locked, rounds); got.armed || got.radiated {
+						t.Errorf("the %s in a %s match, %s, locked %v: armed %v, radiated %v; it never jams at rounds that home on it", level, weapons, name, locked, got.armed, got.radiated)
+					}
+				}
 			}
-		}
-	}
-	if got := fly("intermediate", "open", true, none); !got.armed || !got.loud || got.rec >= 0 {
-		t.Errorf("the intermediate under a hostile STT, nothing in the air: armed %v, radiating %v, REC at tick %d; want XMIT, radiating, never REC", got.armed, got.loud, got.rec)
-	}
-	if got := fly("intermediate", "open", false, none); !got.armed || got.loud {
-		t.Errorf("the intermediate with nothing painting it: armed %v, radiating %v; want XMIT and silent", got.armed, got.loud)
-	}
-	if got := fly("intermediate", "fox2", true, none); got.armed {
-		t.Error("the intermediate armed its jammer in a heater match: no radar round to deny a lock to")
-	}
-	for name, rounds := range map[string]func(int) []float64{"a seeker on it": at(round.Pitbull), "a guided round": at(round.Midcourse)} {
-		if got := fly("intermediate", "open", name == "a guided round", rounds); got.rec >= 0 || !got.radiated {
-			t.Errorf("the intermediate under %s: REC at tick %d, radiated %v; it forgets the set is armed and radiates through the launch", name, got.rec, got.radiated)
 		}
 	}
 }
@@ -1585,14 +1567,17 @@ func TestFollowedBot(t *testing.T) {
 
 // TestDefendGuidesItsRound: under fire with a round of its own in midcourse,
 // supported, a bot holds its defence off while that round wakes before the
-// round at it is due, with the end game to spare (#313), and defends once it
-// would not, or once its support is gone: inside the end game whatever its
-// own round is doing, and the novice always.
+// bot must turn onto the beam of the round at it to be there as that round
+// comes inside its seeker's terminal range (#313, #338), and defends once it
+// would not, or once its support is gone, or once its defence of that round
+// has begun: the novice always.
 func TestDefendGuidesItsRound(t *testing.T) {
 	const now = 1000
-	woke := uint64(now) // the tick the round at it woke
-	defends := func(gap float64, support bool, library int) bool {
+	woke := uint64(now) // the tick the round at it woke: 11.25 s from terminal range at the speed it closes
+	across, at := flight.Vec3{Z: 250}, flight.Vec3{X: 250}
+	defends := func(gap float64, support bool, library int, course flight.Vec3, begun bool) bool {
 		i, a, self, c, slot := machine_pair(t)
+		a.model.State.Velocity = course
 		park(c, flight.Vec3{X: 60000, Y: 3000}, flight.Vec3{X: -250})
 		if support {
 			a.brain.known[slot] = &track{when: now, position: c.model.State.Position, velocity: c.model.State.Velocity, painted: now + 1}
@@ -1610,26 +1595,35 @@ func TestDefendGuidesItsRound(t *testing.T) {
 		}
 		i.assail(self, a, now)
 		a.brain.woken[2] = woke
+		if begun {
+			a.brain.guarding = 2
+		}
 		return i.defend(self, a, now)
 	}
-	if defends(4000, true, 4) {
-		t.Error("the machine beamed with its own round 3 s from waking and the round at it 22 s out: it should guide its round first")
+	if defends(4000, true, 4, across, false) {
+		t.Error("the machine on the beam beamed with its own round 3 s from waking and 10 s to turn onto it: it should guide its round first")
 	}
-	if !defends(20000, true, 4) {
-		t.Error("the machine held its defence for a round of its own 16 s from waking, past the round at it's end game")
+	if !defends(4000, true, 4, at, false) {
+		t.Error("the machine flying at the round held its defence for a round of its own 3 s from waking: it needs 9 s to turn onto the beam, and has 11 s before the round's seeker can take it off it")
 	}
-	if !defends(4000, false, 4) {
+	if !defends(20000, true, 4, across, false) {
+		t.Error("the machine held its defence for a round of its own 16 s from waking, past the round at it's terminal range")
+	}
+	if !defends(4000, false, 4, across, false) {
 		t.Error("the machine held its defence for a round of its own it is not supporting")
 	}
-	if defends(4000, true, 2) {
-		t.Error("the intermediate beamed with its own round 3 s from waking off its STT and the round at it 22 s out")
+	if !defends(4000, true, 4, across, true) {
+		t.Error("the machine broke off a defence it had begun to guide its round")
 	}
-	if !defends(4000, true, 1) {
+	if defends(4000, true, 2, across, false) {
+		t.Error("the intermediate on the beam beamed with its own round 3 s from waking off its STT and 10 s to turn onto it")
+	}
+	if !defends(4000, true, 1, across, false) {
 		t.Error("the novice held its defence to guide its own round: it defends at once")
 	}
-	woke = now - 640 // woken 10.7 s ago: due in 11.8 s, inside the end game
-	if !defends(-2000, true, 4) {
-		t.Error("the machine held its defence inside the end game for a round of its own already inside its seeker's reach")
+	woke = now - 640 // woken 10.7 s ago: half a second from terminal range
+	if !defends(-2000, true, 4, across, false) {
+		t.Error("the machine held its defence with the round at it half a second from terminal range for a round of its own already inside its seeker's reach")
 	}
 	woke = now
 }
@@ -1749,9 +1743,11 @@ func TestDefendFlinch(t *testing.T) {
 		t.Fatal("a fresh round raised no fresh panic")
 	}
 
-	// The machine, on an engagement its seeded lapse reverts to the drag.
+	// The expert, on an engagement its seeded lapse reverts to the drag: the
+	// machine never lapses (#338).
+	machine.brain.skill = skills["expert"]
 	number := uint64(1)
-	for chance(i.environment.Seed, other, number, 1) >= poising(machine.brain.skill.library).lapse {
+	for chance(i.environment.Seed, other, number, 1) >= poising(machine.brain.skill).lapse {
 		number++
 	}
 	machine.model.State.Position, machine.model.State.Velocity, machine.model.State.Attitude = flight.Vec3{Y: 3000}, flight.Vec3{X: 250}, flight.Quat{W: 1}
@@ -1770,7 +1766,7 @@ func TestDefendFlinch(t *testing.T) {
 // rather than lapsing into the drag: its seeded lapse is rolled per round.
 func beaming(i *instance, slot int, a *craft) uint64 {
 	number := uint64(1)
-	for chance(i.environment.Seed, slot, number, 1) < poising(a.brain.skill.library).lapse {
+	for chance(i.environment.Seed, slot, number, 1) < poising(a.brain.skill).lapse {
 		number++
 	}
 	return number
@@ -2053,7 +2049,7 @@ func TestReachPicturesARoundAimedAtIt(t *testing.T) {
 	if speed := s.pictured.Velocity.Length(); math.Abs(speed-280) > 1 {
 		t.Errorf("the picture left at %.0f m/s, not the shooter's 250 and the rail's 30", speed)
 	}
-	if due := i.due(machine, m, 600); due < 100 || due > 125 {
+	if due := i.due(machine, m, 600, 0); due < 100 || due > 125 {
 		t.Errorf("the pictured round 60 km off is due in %.0f s: want its own flight at the speeds pictured, 60 km at 530 m/s, about 113 s", due)
 	}
 }
@@ -2146,7 +2142,7 @@ func TestNotchPinsTheBeam(t *testing.T) {
 		line, _ := i.bearing(machine.model.State.Position, r.Position)
 		return math.Abs(math.Asin(clamp(b.beam.Dot(level(line)), -1, 1)))
 	}
-	tolerance := poising(b.skill.library).tolerance
+	tolerance := poising(b.skill).tolerance
 
 	r.Phase = round.Active
 	lay(0)
@@ -2308,6 +2304,54 @@ func TestDefendSoonest(t *testing.T) {
 	}
 	if got := guarded(4, round.Resolve+500, 9000); got != 1 { // 6.7 s and 6.9 s out
 		t.Errorf("the machine defended round %d, want 1, due soonest with both outside the chaff's floor", got)
+	}
+}
+
+// TestNotchLeansUnderARoundAbove: an expert or superhuman sinking on the
+// beam under a round that looks down on it leans toward the round in the
+// level, so its sink opens nothing from the round (#338); the intermediate
+// flies the level beam.
+func TestNotchLeansUnderARoundAbove(t *testing.T) {
+	// radial flies the jet slow and sinking on the beam of a round 8 km off
+	// in the level and the elevation given above it, and answers the radial
+	// speed it would hold flying the aim's level course through the air at
+	// its level airspeed with the sink it has.
+	radial := func(library int, elevation float64) float64 {
+		t.Helper()
+		i, novice, machine, self := radar_pair(t)
+		other := -1
+		for _, s := range i.slots() {
+			if i.aircraft[s] == novice {
+				other = s
+			}
+		}
+		park(novice, flight.Vec3{X: 60000, Y: 3000}, flight.Vec3{X: 250})
+		b := machine.brain
+		b.skill.library = library
+		pace(machine, flight.Vec3{Y: 7600}, flight.Vec3{Z: 1}, 0.6) // under the floor: the burner, 2 g and the nose below the horizon
+		s := &machine.model.State
+		s.Velocity = s.Velocity.Add(flight.Vec3{Y: -s.Velocity.Length() * math.Tan(10*math.Pi/180)})
+		from := flight.Vec3{X: -8000, Y: 7600 + 8000*math.Tan(elevation), Z: 0}
+		r := round.New(from, s.Position.Subtract(from).Normalize().Scale(900), nil, flight.Environment{Frame: scene, Chart: scene}, 0)
+		r.Phase = round.Active
+		i.flying = []*missile{{radar: r, shooter: other, target: self, position: r.Position, velocity: r.Velocity, life: 60, number: 1}}
+		b.alerted, b.guarding, b.lapse, b.askew = 1, 1, false, 0
+		if !i.defend(self, machine, 600) || b.mode != "notch" {
+			t.Fatalf("the defence flew %q, want the notch", b.mode)
+		}
+		line, _ := i.bearing(s.Position, r.Position)
+		wind := flight.Wind(s.Position, s.Time, machine.model.Environment)
+		air := s.Velocity.Subtract(wind)
+		course := flight.Vec3{X: b.aim.X, Z: b.aim.Z}.Normalize().Scale(math.Hypot(air.X, air.Z)).Add(flight.Vec3{X: wind.X, Z: wind.Z}) // the aim is flown through the air
+		return course.Add(flight.Vec3{Y: s.Velocity.Y}).Dot(line)
+	}
+	for _, elevation := range []float64{20, 40} {
+		if got := radial(4, elevation*math.Pi/180); math.Abs(got) > 1 {
+			t.Errorf("the machine sinking 10 degrees under a round %.0f degrees up flew a course %.1f m/s off its notch: its lean should cancel the sink", elevation, got)
+		}
+	}
+	if got := radial(2, 40*math.Pi/180); got > -5 {
+		t.Errorf("the intermediate sinking under a round 40 degrees up held %.1f m/s: it flies the level beam, opening by its sink", got)
 	}
 }
 

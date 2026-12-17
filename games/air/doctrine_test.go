@@ -377,6 +377,11 @@ func TestSuperhumanIsTheExpertWithoutHumanLimits(t *testing.T) {
 				name, expert.Field(at), machine.Field(at))
 		}
 	}
+	// The defence's execution (#338): the expert misjudges the beam and lapses
+	// into the drag, the machine does neither, and both re-square as often.
+	if human, machine := poising(mind("expert").skill), poising(mind("superhuman").skill); machine.tolerance != 0 || machine.lapse != 0 || machine.cadence != human.cadence {
+		t.Errorf("the machine's defence carries %+v against the expert's %+v: want no beam error, no lapse and the expert's re-square", machine, human)
+	}
 }
 
 // TestFlinchHoldsAWalkedBurst: with his gun lining up from 400 m astern, the

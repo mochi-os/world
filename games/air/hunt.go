@@ -1078,15 +1078,25 @@ type poise struct {
 	lapse     float64 // chance this engagement's defence reverts to drag
 }
 
-func poising(library int) poise {
+func poising(s skill) poise {
 	switch {
-	case library == 2:
+	case s.library == 2:
 		// Measured against the BVR stand-in over 72 jousts (2026-10-21): at a
 		// 0.5 rad tolerance and a lapse one engagement in four the pilot beat the
 		// intermediate 34-38, where the target is that the intermediate wins most.
 		// Here it wins 52-20; the shot depth instead, 0.7 to 0.5, gave 44-28.
 		return poise{tolerance: 0.3, cadence: 300, lapse: 0.12}
-	case library >= 3:
+	case s.library >= 3 && s.machine:
+		// The machine misjudges no beam and never lapses (#338): both are a
+		// pilot's execution, and the superhuman carries no human factor
+		// (skills). Rolled as the expert's they cost it most of its deaths:
+		// over 24 fights the user's style won 10 against it, and 7 with 3
+		// traded with the beam squared in the round's plane; with neither, 5
+		// with 1 traded, every round that still killed it the second of two
+		// closing 17-41 degrees apart, which no one beam notches. The expert
+		// with them halved or the lapse gone still lost 7-9 (2026-12-16).
+		return poise{cadence: 1}
+	case s.library >= 3:
 		// Re-squared every tick (#313). Only an active seeker is defended
 		// (incoming), and it takes the jet on the first tick its radial speed
 		// leaves the notch, holding it through every notch after (round.go). At
@@ -1110,6 +1120,9 @@ const (
 	notch_dive  = -0.35
 	notch_floor = 2000.0
 )
+
+// notch_pull is the g the beam is turned onto and held at (#313).
+const notch_pull = 4.5
 
 // ceiling is the highest a cranking bot climbs to meet a jet above it, m
 // (35,000 ft) (#313).
@@ -1222,7 +1235,7 @@ func (i *instance) defend(slot int, a *craft, tick uint64) bool {
 	if b.guarding != threat.number {
 		// A fresh engagement: roll its character once, deterministically.
 		b.guarding = threat.number
-		p := poising(b.skill.library)
+		p := poising(b.skill)
 		b.lapse = chance(i.environment.Seed, slot, threat.number, 1) < p.lapse
 		b.askew = (chance(i.environment.Seed, slot, threat.number, 2)*2 - 1) * p.tolerance
 		b.squared, b.fled = 0, 0
@@ -1258,7 +1271,7 @@ func (i *instance) defend(slot int, a *craft, tick uint64) bool {
 	// The beam, re-squared at the cadence dial and drifting in between —
 	// the LOS rotates as the round closes, so a held heading decays out of
 	// the notch and gets reacquired: bought time, not a binary win.
-	p := poising(b.skill.library)
+	p := poising(b.skill)
 	if b.squared == 0 || tick-b.squared >= p.cadence {
 		b.squared = tick
 		velocity := a.model.State.Velocity
@@ -1290,15 +1303,31 @@ func (i *instance) defend(slot int, a *craft, tick uint64) bool {
 		share := 1 / math.Hypot(1, notch_dive)
 		b.aim = crab(b.beam, speed*share, wind).Scale(share).Add(flight.Vec3{Y: notch_dive * share})
 	}
-	b.g = 4.5
+	b.g = notch_pull
 	b.throttle, b.reheat = 1, 0
 	stoke(a)
+	if rise := math.Hypot(line.X, line.Z); judges && rise > 0.5 {
+		// The beam square to the round in its own plane (#338): a jet
+		// sinking under a round that looks down on it opens from the round
+		// by its sink times the sine of the round's elevation, which the
+		// level beam does not see. The expert and the superhuman lean
+		// toward the round in the level by as much, so the sink the floor
+		// asks for (stoke) and the dive cost the notch nothing. Sinking 6-12
+		// degrees under rounds 30-45 degrees up, they opened 12-29 m/s more
+		// than the level beam's 32-49, and the round's seeker took them at
+		// the notch's 60 m/s edge in eight of the 11 fights a notched round
+		// won against them for the user's style (2026-12-16).
+		velocity := a.model.State.Velocity
+		sink := velocity.Y / math.Max(velocity.Length(), 1)
+		lean := clamp(-sink*line.Y/rise, -0.5, 0.5)
+		b.aim = b.aim.Add(flight.Vec3{X: line.X / rise * lean, Z: line.Z / rise * lean}).Normalize()
+	}
 	if judges && !round.Beaming(threat.position, a.model.State.Position, a.model.State.Velocity) {
 		// Off the beam, the turn onto it is the defence (#313): at the
 		// floor's 2 g a slow jet needed 16 s for the 73 degrees a round
 		// that woke at 18 km gave it 7 s for, and the round took it at 9 km
 		// with the beam still ahead. It pulls in burner until it is there.
-		b.g = 4.5
+		b.g = notch_pull
 	}
 	b.mode = "notch"
 	// A bloom is worth dispensing only outside the seeker's Resolve range, while
@@ -1316,16 +1345,25 @@ func (i *instance) defend(slot int, a *craft, tick uint64) bool {
 
 // guiding reports whether a bot under fire supports its own round on before
 // it defends (#313): a round of its own at its target is in midcourse,
-// supported, and wakes on its own seeker before the round at the bot is due,
-// with the end game to spare. The pilot holds his TWS on the target through
-// the round's last seconds of midcourse and then beams: a defence that turned
-// away the moment a round woke on it left the round it had in the air
-// unsupported, and the pilot it was fired at never defended. A round that
-// needs nothing more from its shooter, or one starved of him, holds no beam
-// off.
+// supported, and wakes on its own seeker before the bot must turn onto the
+// beam of the round at it to be there as that round comes inside its seeker's
+// terminal range (#338), where it takes a jet off the beam. The pilot holds
+// his TWS on the target through the round's last seconds of midcourse and
+// then beams: a defence that turned away the moment a round woke on it left
+// the round it had in the air unsupported, and the pilot it was fired at
+// never defended. A round that needs nothing more from its shooter, or one
+// starved of him, holds no beam off, and neither does a defence already
+// begun, so the turn is never thrown away for the support.
+//
+// Held until the round at it was due with the end game to spare, impact less
+// 12 s, the bot turned with the round 0.75 s from terminal range and was
+// still turning when its seeker took it: the expert's guiding cost it three of
+// the 11 fights the user's style won or traded against it, each round woken
+// at 18 km and pitbull at 9 km with the jet 60-90 degrees off the beam
+// (2026-12-16).
 func (i *instance) guiding(slot int, a *craft, threat *missile, tick uint64) bool {
 	target := a.brain.target
-	if target < 0 || !((a.emitter == 2 && a.lock == target && a.fed()) || i.followed(a, target, tick)) {
+	if target < 0 || a.brain.guarding == threat.number || !((a.emitter == 2 && a.lock == target && a.fed()) || i.followed(a, target, tick)) {
 		return false
 	}
 	soonest := math.Inf(1)
@@ -1343,27 +1381,42 @@ func (i *instance) guiding(slot int, a *craft, threat *missile, tick uint64) boo
 			soonest = math.Min(soonest, gap/closure)
 		}
 	}
-	return soonest <= i.due(a, threat, tick)-endgame
+	line, _ := i.bearing(a.model.State.Position, threat.position)
+	return soonest <= i.due(a, threat, tick, round.Terminal)-swing(a, line)
 }
 
-// due is how long a round closing on a bot has before it arrives, as the bot
-// reckons it (#313). A round it saw fired it flies as it pictures it, at the
-// speed it has, to the bot as though the bot flew straight at it; one it
-// first heard as its seeker woke, by the time since then, from the seeker's
-// activation range at the speed such a round closes from there. One it knows
-// nothing of is due now.
-func (i *instance) due(a *craft, m *missile, tick uint64) float64 {
+// swing is how long a bot takes to turn onto the beam of a round along line,
+// seconds (#338): the angle from its course to the nearer perpendicular at the
+// notch's pull, and a second to roll into it.
+func swing(a *craft, line flight.Vec3) float64 {
+	velocity := a.model.State.Velocity
+	course, toward := flight.Vec3{X: velocity.X, Z: velocity.Z}, flight.Vec3{X: line.X, Z: line.Z}
+	if course.Length() < 1 || toward.Length() < 1e-6 {
+		return 1
+	}
+	off := math.Abs(math.Asin(clamp(course.Normalize().Dot(toward.Normalize()), -1, 1))) // 0 on the beam, a right angle flying at the round or away
+	rate := 9.80665 * math.Sqrt(notch_pull*notch_pull-1) / math.Max(airspeed(&a.model.State, a.model.Environment), 50)
+	return off/rate + 1
+}
+
+// due is how long a round closing on a bot has before it comes within short
+// metres of it, as the bot reckons it (#313, #338). A round it saw fired it
+// flies as it pictures it, at the speed it has, to the bot as though the bot
+// flew straight at it; one it first heard as its seeker woke, by the time
+// since then, from the seeker's activation range at the speed such a round
+// closes from there. One it knows nothing of is due now.
+func (i *instance) due(a *craft, m *missile, tick uint64, short float64) float64 {
 	b := a.brain
 	if s := b.sightings[m.number]; s != nil && s.pictured != nil {
 		i.follow(a, m, tick, true)
 		if p := s.pictured; p != nil {
 			me, air := &a.model.State, a.model.Environment
 			near := flight.Between(p.Environment.Theatre(), air.Theatre()).Point(p.Position).Subtract(me.Position).Length()
-			return near / (p.Velocity.Length() + airspeed(me, air))
+			return math.Max(near-short, 0) / (p.Velocity.Length() + airspeed(me, air))
 		}
 	}
 	if woke, found := b.woken[m.number]; found && tick >= woke {
-		return round.Activation/onrush - float64(tick-woke)/60
+		return (round.Activation-short)/onrush - float64(tick-woke)/60
 	}
 	return 0
 }
@@ -1384,11 +1437,12 @@ const onrush = 800.0
 // #266), as the pilot shoots a jamming bot from his TWS.
 //
 // By tier (#256): the novice never jams, so a new pilot learns BVR against
-// locks that hold; the intermediate leaves the set at XMIT through every
-// launch, so the rounds fired at it home on its jamming; the expert and the
-// superhuman leave it in standby, since a pilot who shoots from TWS, or on the
-// starved lock's memory, loses nothing to it and his round gains the jammer's
-// exact position.
+// locks that hold; the expert and the superhuman leave it in standby, since a
+// pilot who shoots from TWS, or on the starved lock's memory, loses nothing to
+// it and his round gains the jammer's exact position. Against a round a
+// jammer draws home (round.Beckoned) the intermediate leaves it in standby
+// too (#337): it left the set at XMIT through every launch, the one tier that
+// jammed, and the user ruled that poor balance (2026-12-14).
 //
 // Measured over 72 fights a tier against the stand-in pilot (2026-12-09,
 // world 23c8da8 with #256-#258), the stand-in's wins against the expert and
@@ -1399,20 +1453,23 @@ const onrush = 800.0
 // it: an expert that jammed until the call flew 8-40 s of each fight radiating
 // with a home-on-jam round in the air at it.
 //
-// The rule reads the match, since the AMRAAM is the only radar round and it
-// homes on a jammer: a match with radar rounds is a match against home-on-jam
-// rounds, and one without has nothing the jammer would deny, its heater and
-// gun fights well inside burnthrough. A radar round that does not home on a
-// jammer, if one is added, takes the cost away, and the doctrine for it
-// (decided 2026-12-10) is: the novice never jams; the intermediate's mistake is
-// lateness, XMIT only once a launch at it is called, so the lock that guided
-// the shot held until then, and on from there; the expert and the superhuman
-// leave the set at XMIT all fight, since with nothing homing on the jamming it
-// costs nothing at any range: outside burnthrough it starves the lock, inside
-// it does nothing, and a radar close enough to lock them already has their
-// bearing that the strobe gives away. A jet facing both kinds jams by the
-// home-on-jam rule, so the rule then reads what each threat carries, not the
-// match.
+// The rule reads the match and the round, since the AMRAAM is the only radar
+// round and a jammer draws it home: a match with radar rounds is a match
+// against home-on-jam rounds, and one without has nothing the jammer would
+// deny, its heater and gun fights well inside burnthrough. A radar round that
+// does not home on a jammer, if one is added, takes the cost away, and the
+// doctrine for it (decided 2026-12-10) is: the novice never jams; the
+// intermediate's mistake is lateness, XMIT only once a launch at it is called,
+// so the lock that guided the shot held until then, and on from there; the
+// expert and the superhuman leave the set at XMIT all fight, since with
+// nothing homing on the jamming it costs nothing at any range: outside
+// burnthrough it starves the lock, inside it does nothing, and a radar close
+// enough to lock them already has their bearing that the strobe gives away. A
+// jet facing both kinds jams by the home-on-jam rule, so the rule then reads
+// what each threat carries, not the round package.
 func (i *instance) jam(a *craft) bool {
-	return i.weapons == "open" && a.brain.skill.library == 2 // the intermediate's set at XMIT; a heater or gun match has no radar round to deny a lock to
+	if i.weapons != "open" || round.Beckoned {
+		return false // a heater or gun match has no radar round to deny a lock to, and a round a jammer draws home is no round to radiate at
+	}
+	return a.brain.skill.library >= 3 || a.brain.skill.library == 2 && len(a.brain.heard) > 0
 }

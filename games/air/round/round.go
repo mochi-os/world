@@ -54,6 +54,12 @@ const (
 // degraded pursuit.
 const Burnthrough = 9000.0 // m — inside this the echo wins and jamming stops working on the radar
 
+// Beckoned is whether a jammer draws the round home (#337): every round this
+// package flies is an AIM-120C, whose seeker takes a radiating target's angle
+// (Beacon) past the beam and the chaff. A jet facing it gives itself away by
+// jamming (hunt.go jam).
+const Beckoned = true
+
 // Guidance phases, in flight order.
 const (
 	Midcourse = iota // command inertial toward the datalinked prediction, loft available

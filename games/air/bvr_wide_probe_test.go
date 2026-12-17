@@ -157,10 +157,13 @@ func TestBvrWide(t *testing.T) {
 		// exists for: 11-35 when the superhuman jammed under every seeker.
 		//
 		// THE MAGAZINE GATE (#225), which lived at six seeds and could not.
-		// Measured over 48 seeds on the Fox 3 fit, six rounds a jet: two experts
-		// spend 8.08 AMRAAMs a fight with a deviation of 2.04, so n fights
-		// centre on 8.1n and wander by 2.04*sqrt(n). The allowance is three of
-		// those deviations.
+		// Measured over 48 seeds on the Fox 3 fit, ten rounds a jet (#338,
+		// 2026-12-16): two experts spend 9.33 AMRAAMs a fight with a deviation
+		// of 1.95, so n fights centre on 9.33n and wander by 1.95*sqrt(n). The
+		// allowance is three of those deviations. It was 8.1n + 6.1*sqrt(n),
+		// measured on the six-round fit, and two experts on the #313 doctrine
+		// already spent 432 against its 431 at 48 seeds; the mirror rung, at
+		// 24, sat on the line without crossing it.
 		//
 		// WHY IT MOVED. On the four-round fit the six-seed cap sat only 2.2
 		// deviations above the mean, so the old gate at 44 of 48 tripped about
@@ -172,7 +175,7 @@ func TestBvrWide(t *testing.T) {
 		// empty the rack (measured 8.90 a fight against the expert's 8.08), so only
 		// pairings where BOTH sides hold rounds are judged.
 		if weak != "novice" && weak != "intermediate" {
-			if allowed := 8.1*float64(count) + 6.1*math.Sqrt(float64(count)); float64(spent) > allowed {
+			if allowed := 9.33*float64(count) + 5.85*math.Sqrt(float64(count)); float64(spent) > allowed {
 				t.Errorf("bvr wide: %s v %s dumped magazines: %d of %d AMRAAMs spent over %d seeds, past an allowance of %.0f",
 					strong, weak, spent, carried, count, allowed)
 			}

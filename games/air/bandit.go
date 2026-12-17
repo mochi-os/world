@@ -284,8 +284,8 @@ func (b *Bandit) Hunting() bool { return b.hunting }
 // burnthrough and lets his AMRAAM home on it, as it does a remote's.
 func (b *Bandit) Loud() bool { return b.craft.loud }
 
-// Armed reports the bandit's ECM knob (#246): at XMIT, or at REC once a launch
-// at it has been called. The recording writes it, so a debrief sees the switch.
+// Armed reports whether the bandit's ECM knob is at XMIT (#246, jam). The
+// recording writes it, so a debrief sees the switch.
 func (b *Bandit) Armed() bool { return b.craft.latest.Jammer }
 
 // Free reports whether the joust's weapons are free: the merge has been made,
