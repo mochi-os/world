@@ -1039,10 +1039,11 @@ func TestSeparation(t *testing.T) {
 }
 
 // TestOpening (#46): a BVR joust's start is drawn from a seed - each block
-// inside 15,000-35,000 ft, one speed, a hot start about a third of the time
-// and otherwise a 20-45 degree flank, inside the radar's scan - and opens far
-// enough apart that neither jet starts inside the other's Rmax, and near
-// enough that a fair share start inside both radars' reach.
+// inside 15,000-35,000 ft, and each jet's own speed and its own flank, drawn
+// evenly from nose on to 45 degrees either way, inside the radar's scan
+// (#319) - and opens far enough apart that neither jet starts inside the
+// other's Rmax, and near enough that a fair share start inside both radars'
+// reach.
 func TestOpening(t *testing.T) {
 	if testing.Short() {
 		t.Skip("seconds of simulated flight: the full suite (make test) runs it")
@@ -1050,8 +1051,10 @@ func TestOpening(t *testing.T) {
 	if Draw(7) != Draw(7) {
 		t.Fatal("one seed drew two openings: a match and its client would disagree")
 	}
-	hot, split, seen := 0, 0, 0
-	var quarters [4]int // the line's bearing by quadrant (#295)
+	split, blind, weaker := 0, 0, 0.0       // starts with one jet beyond the other's radar, and the weaker radar's odds on the mean
+	nose, aside, apart, paced := 0, 0, 0, 0 // flanks inside 5 degrees, flanks 5-20 degrees, pairs whose flanks differ by more than 5 degrees, pairs whose speeds differ by more than 10 m/s
+	var right [2]int                        // flanks turned toward +Z, by slot
+	var quarters [4]int                     // the line's bearing by quadrant (#295)
 	for seed := uint64(1); seed <= 300; seed++ {
 		o := Draw(seed)
 		if o.Bearing < 0 || o.Bearing >= 2*math.Pi {
@@ -1063,18 +1066,31 @@ func TestOpening(t *testing.T) {
 				t.Fatalf("seed %d: block %.0f m outside 15,000-35,000 ft", seed, h)
 			}
 		}
-		if o.Speed < 230 || o.Speed > 290 {
-			t.Fatalf("seed %d: block speed %.0f m/s outside 230-290", seed, o.Speed)
+		for slot := 0; slot < 2; slot++ {
+			if o.Speed[slot] < 230 || o.Speed[slot] > 290 {
+				t.Fatalf("seed %d: slot %d's speed %.0f m/s outside 230-290", seed, slot, o.Speed[slot])
+			}
+			f := math.Abs(o.Flank[slot])
+			if f > math.Pi/4+1e-9 {
+				t.Fatalf("seed %d: slot %d's flank %.1f deg, past 45", seed, slot, f*180/math.Pi)
+			}
+			switch {
+			case f < math.Pi/36:
+				nose++
+			case f < math.Pi/9:
+				aside++
+			}
+			if o.Flank[slot] > 0 {
+				right[slot]++
+			}
 		}
-		if f := math.Abs(o.Flank); f != 0 && (f < math.Pi/9-1e-9 || f > math.Pi/4+1e-9) {
-			t.Fatalf("seed %d: flank %.1f deg, neither hot nor 20-45", seed, f*180/math.Pi)
+		if math.Abs(o.Flank[0]-o.Flank[1]) > math.Pi/36 {
+			apart++
 		}
-		// Both turned the same way off the line: their tracks run antiparallel
-		// and pass abeam, rather than converging on a point to one side.
+		if math.Abs(o.Speed[0]-o.Speed[1]) > 10 {
+			paced++
+		}
 		zero, one := o.state(0, o.Apart), o.state(1, o.Apart)
-		if zero.Velocity.Add(one.Velocity).Length() > 1e-6 {
-			t.Fatalf("seed %d: the pair's tracks are not antiparallel: %+v and %+v", seed, zero.Velocity, one.Velocity)
-		}
 		// The line runs through the arena's middle along the bearing, slot 0's
 		// end on it and slot 1's opposite, the separation apart.
 		along := flight.Vec3{X: math.Cos(o.Bearing), Z: math.Sin(o.Bearing)}
@@ -1082,29 +1098,29 @@ func TestOpening(t *testing.T) {
 		if level := (flight.Vec3{X: zero.Position.X, Z: zero.Position.Z}); math.Hypot(middle.X, middle.Z) > 1e-6 || level.Normalize().Dot(along) < 1-1e-9 || math.Abs(2*level.Length()-o.Apart) > 1e-6 {
 			t.Fatalf("seed %d: the ends %+v and %+v do not lie %.0f m apart along bearing %.3f", seed, zero.Position, one.Position, o.Apart, o.Bearing)
 		}
-		for _, end := range [][2]round.Target{{zero, one}, {one, zero}} {
+		for slot, end := range [][2]round.Target{{zero, one}, {one, zero}} {
 			sight := end[1].Position.Subtract(end[0].Position)
 			sight.Y = 0
-			if off := math.Acos(math.Min(1, sight.Normalize().Dot(end[0].Velocity.Normalize()))); math.Abs(off-math.Abs(o.Flank)) > 1e-6 {
-				t.Fatalf("seed %d: one end sees the other %.1f deg off its nose, not the %.1f flank", seed, off*180/math.Pi, math.Abs(o.Flank)*180/math.Pi)
+			flank := math.Abs(o.Flank[slot])
+			if off := math.Acos(math.Min(1, sight.Normalize().Dot(end[0].Velocity.Normalize()))); math.Abs(off-flank) > 1e-6 {
+				t.Fatalf("seed %d: slot %d sees the other %.1f deg off its nose, not its %.1f flank", seed, slot, off*180/math.Pi, flank*180/math.Pi)
+			}
+			if math.Cos(flank) < round.Gimbal {
+				t.Fatalf("seed %d: slot %d starts with the other jet %.0f deg off its nose, outside the radar's scan", seed, slot, flank*180/math.Pi)
+			}
+			if through := end[0].Velocity.Length(); math.Abs(through-o.Speed[slot]) > 1e-9 {
+				t.Fatalf("seed %d: slot %d starts at %.1f m/s, not its drawn %.1f", seed, slot, through, o.Speed[slot])
 			}
 		}
-		if math.Cos(o.Flank) < round.Gimbal {
-			t.Fatalf("seed %d: the other jet starts %.0f deg off the nose, outside the radar's scan", seed, math.Abs(o.Flank)*180/math.Pi)
-		}
-		if o.Flank == 0 {
-			hot++
-		}
-		reached := true // each end paints the other at even odds or better from the first look (hunt.go detection)
+		low := 1.0 // the weaker of the two radars' odds of painting the other from the first look (hunt.go detection)
 		for slot := 0; slot < 2; slot++ {
 			me, him := o.state(slot, o.Apart), o.state(1-slot, o.Apart)
 			line := him.Position.Subtract(me.Position).Normalize()
-			if probability(o.Apart, extent(line, him.Velocity, round.Clutter(flight.Environment{Frame: scene}, me.Position, him.Position))) < 0.5 { // the opening is charted in the scene
-				reached = false
-			}
+			low = math.Min(low, probability(o.Apart, extent(line, him.Velocity, round.Clutter(flight.Environment{Frame: scene}, me.Position, him.Position)))) // the opening is charted in the scene
 		}
-		if reached {
-			seen++
+		weaker += low / 300
+		if low == 0 {
+			blind++
 		}
 		if math.Abs(o.Altitude[0]-o.Altitude[1]) > 1500 {
 			split++
@@ -1115,8 +1131,26 @@ func TestOpening(t *testing.T) {
 			}
 		}
 	}
-	if hot < 70 || hot > 130 {
-		t.Errorf("%d of 300 starts hot, want about a third", hot)
+	// Drawn evenly over 0-45 degrees, a ninth of the 600 flanks lie inside 5
+	// degrees of the line and a third between 5 and 20: the old draw put a
+	// third exactly on it and none between.
+	if nose > 110 {
+		t.Errorf("%d of 600 flanks inside 5 degrees of the line, want about 67: the nose-on start is predictable", nose)
+	}
+	if aside < 140 {
+		t.Errorf("only %d of 600 flanks between 5 and 20 degrees, want about 200", aside)
+	}
+	for slot, n := range right {
+		if n < 110 || n > 190 {
+			t.Errorf("slot %d turned toward +Z in %d of 300 starts, want about half", slot, n)
+		}
+	}
+	// Each jet draws its own: the two flanks and the two speeds differ.
+	if apart < 220 {
+		t.Errorf("the two flanks differ by more than 5 degrees in only %d of 300 starts, want about 268", apart)
+	}
+	if paced < 160 {
+		t.Errorf("the two speeds differ by more than 10 m/s in only %d of 300 starts, want about 208", paced)
 	}
 	for quarter, n := range quarters {
 		if n < 50 {
@@ -1126,12 +1160,18 @@ func TestOpening(t *testing.T) {
 	if split < 150 {
 		t.Errorf("only %d of 300 starts split the blocks by more than 1,500 m", split)
 	}
-	// Just outside Rmax, about a third of starts lie where both radars paint
-	// half their looks from the first: the published range is where half do.
-	if seen < 80 {
-		t.Errorf("only %d of 300 starts where both radars paint at even odds", seen)
+	// Just outside Rmax the radars paint about a third of their first looks:
+	// the published range is where half do. Judged by the weaker radar of each
+	// pair, as each jet's own flank and speed (#319) set its own odds: 0.31 on
+	// the mean, and 32 of 300 starts with one jet beyond the other's reach until
+	// the range closes (0.36 and 50 when both shared one flank and speed).
+	if weaker < 0.28 {
+		t.Errorf("the weaker radar paints %.2f of its first looks on the mean, want about 0.31: the starts have drifted beyond the radars' reach", weaker)
 	}
-	if h := headon(); h.Altitude != [2]float64{bvraltitude, bvraltitude} || h.Speed != bvrspeed || h.Flank != 0 || h.Bearing != 0 || h.Apart != separation() {
+	if blind > 60 {
+		t.Errorf("%d of 300 starts put one jet beyond the other's radar, want about 32", blind)
+	}
+	if h := headon(); h.Altitude != [2]float64{bvraltitude, bvraltitude} || h.Speed != [2]float64{bvrspeed, bvrspeed} || h.Flank != [2]float64{} || h.Bearing != 0 || h.Apart != separation() {
 		t.Errorf("the pinned head-on start moved: %+v", h)
 	}
 }
@@ -1140,8 +1180,10 @@ func TestOpening(t *testing.T) {
 // the classic head-on block when "opening": "head" pins it.
 func TestOpeningSpawn(t *testing.T) {
 	seed := uint64(11)
-	for Draw(seed).Flank == 0 { // a flanked start, so the spawn's heading is tested off the line
-		seed++
+	for o := Draw(seed); math.Abs(o.Flank[0]-o.Flank[1]) < 0.1 || math.Abs(o.Speed[0]-o.Speed[1]) < 10; o = Draw(seed) { // each jet on its own flank and speed, so a spawn that swapped or shared them is seen
+		if seed++; seed > 100 {
+			t.Fatal("no seed from 11 to 100 draws the two jets their own flanks and speeds")
+		}
 	}
 	joust := func(extra map[string]any) (*instance, [2]*flight.State) {
 		parameters := map[string]any{"missiles": true, "start": "bvr", "bots": map[string]any{"novice": 1.0, "expert": 1.0}}
@@ -1183,8 +1225,8 @@ func TestOpeningSpawn(t *testing.T) {
 		if heading := through(i, st).Normalize(); heading.Dot(want.Velocity.Normalize()) < 0.999 {
 			t.Errorf("slot %d spawned heading %+v through the air, want %+v", slot, heading, want.Velocity.Normalize())
 		}
-		if speed := through(i, st).Length(); math.Abs(speed-o.Speed) > 0.5 {
-			t.Errorf("slot %d spawned at %.1f m/s through the air, want the drawn %.1f", slot, speed, o.Speed)
+		if speed := through(i, st).Length(); math.Abs(speed-o.Speed[slot]) > 0.5 {
+			t.Errorf("slot %d spawned at %.1f m/s through the air, want its drawn %.1f", slot, speed, o.Speed[slot])
 		}
 	}
 	i, pair = joust(map[string]any{"opening": "head"})

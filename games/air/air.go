@@ -111,19 +111,23 @@ var stage = flight.Environment{Frame: flight.Midway}
 
 // Opening is a BVR joust's start (#46), drawn from a seed so the world server
 // and the browser's core draw the same one: each jet's block between 15,000
-// and 35,000 ft, one block speed for both, the line between them laid at any
-// bearing through the arena's middle (#295: on one east-west line the bandit
-// always began on the same bearing), and a flank both hold off that line,
-// turned the same way so each sees the other the same angle off its nose -
-// none a third of the time, a hot start. The flank stays inside 45 degrees,
-// well within the radar's scan (round.Gimbal): with no AWACS to give the
-// picture, a jet starting outside the other's scan is never found. Apart keeps
-// each outside the other's Rmax by the commit buffer. A dogfight joust keeps
-// its fixed east-west line, where the sun's place has to be fair.
+// and 35,000 ft, its speed, the line between them laid at any bearing through
+// the arena's middle (#295: on one east-west line the bandit always began on
+// the same bearing), and its flank off that line, drawn evenly from nose on to
+// 45 degrees either way. Each jet draws its own speed and flank (#319): with a
+// third of the starts nose to nose and the rest 20-45 degrees, both jets
+// turned the same way by the same angle at one speed, the pilot knew where the
+// bandit would be before he looked. One start may hand one jet the first look
+// or the faster run-in; over many starts the draws favour neither end. The
+// flank stays inside 45 degrees, well within the radar's scan (round.Gimbal):
+// with no AWACS to give a bot the picture, a jet starting outside its scan is
+// never found. Apart keeps each outside the other's Rmax by the commit buffer.
+// A dogfight joust keeps its fixed east-west line, where the sun's place has
+// to be fair.
 type Opening struct {
 	Altitude [2]float64 // m, by slot
-	Speed    float64    // m/s
-	Flank    float64    // rad each jet's heading turns off the line to the other, the same way for both
+	Speed    [2]float64 // m/s, by slot
+	Flank    [2]float64 // rad, by slot: its heading turned off the line to the other jet, positive turning from +X toward +Z at either end
 	Bearing  float64    // rad the line turns from east (+X) toward +Z, slot 0's end along it; 0 the classic east-west line
 	Apart    float64    // m
 }
@@ -131,18 +135,17 @@ type Opening struct {
 // headon is the classic start the tests and probes pin: both at the block,
 // nose to nose across the head-on separation.
 func headon() Opening {
-	return Opening{Altitude: [2]float64{bvraltitude, bvraltitude}, Speed: bvrspeed, Apart: separation()}
+	return Opening{Altitude: [2]float64{bvraltitude, bvraltitude}, Speed: [2]float64{bvrspeed, bvrspeed}, Apart: separation()}
 }
 
 // Draw is the opening a seed gives in an arena of this wrap (0 unwrapped).
 func Draw(seed uint64) Opening {
 	roll := func(salt uint64) float64 { return battle.Roll(seed, 0x6f70656e, salt) }
-	o := Opening{Altitude: [2]float64{4572 + roll(1)*6096, 4572 + roll(2)*6096}, Speed: 230 + roll(3)*60, Bearing: roll(7) * 2 * math.Pi}
-	if roll(4) >= 1.0/3 {
-		o.Flank = math.Pi/9 + roll(5)*(math.Pi/4-math.Pi/9) // 20-45 degrees
-		if roll(6) < 0.5 {
-			o.Flank = -o.Flank
-		}
+	o := Opening{
+		Altitude: [2]float64{4572 + roll(1)*6096, 4572 + roll(2)*6096},
+		Speed:    [2]float64{230 + roll(3)*60, 230 + roll(4)*60},
+		Flank:    [2]float64{(2*roll(5) - 1) * math.Pi / 4, (2*roll(6) - 1) * math.Pi / 4},
+		Bearing:  roll(7) * 2 * math.Pi,
 	}
 	// Rmax moves a little with the range it is judged at once the blocks
 	// differ, so judge it at the separation it gives until that settles.
@@ -160,19 +163,21 @@ func Draw(seed uint64) Opening {
 
 // state is slot's spawn this far apart: at its end of the line laid at the
 // bearing - slot 0 along it, east on the classic line, as bvr() has always put
-// it - on its block, heading the flank off the line to the other jet.
+// it - on its block, at its speed, heading its flank off the line to the
+// other jet.
 func (o Opening) state(slot int, apart float64) round.Target {
 	side := 1.0 - 2*float64(slot%2)
-	heading := flight.Vec3{X: -side * math.Cos(o.Bearing+o.Flank), Z: -side * math.Sin(o.Bearing+o.Flank)}
+	turn := o.Bearing + o.Flank[slot%2]
+	heading := flight.Vec3{X: -side * math.Cos(turn), Z: -side * math.Sin(turn)}
 	end := flight.Vec3{X: side * apart / 2 * math.Cos(o.Bearing), Y: o.Altitude[slot%2], Z: side * apart / 2 * math.Sin(o.Bearing)}
-	return round.Target{Position: end, Velocity: heading.Scale(o.Speed)}
+	return round.Target{Position: end, Velocity: heading.Scale(o.Speed[slot%2])}
 }
 
 // shooter is a slot's state at the opening as the ladder takes a shooter: its
 // round fired along its heading (rail), level at the spawn, nose on its path.
 func (o Opening) shooter(slot int, apart float64) round.Target {
 	s := o.state(slot, apart)
-	s.Velocity = rail(s.Velocity, o.Speed)
+	s.Velocity = rail(s.Velocity, o.Speed[slot%2])
 	return s
 }
 
@@ -979,7 +984,7 @@ func (i *instance) bvr(slot int, m *flight.Model, team string, tank float64) boo
 	if i.mode == "joust" {
 		spawn := i.opening.state(slot, i.apart)
 		r := i.opened()
-		m.State = flight.Level(m, r.Point(spawn.Position), r.Vector(spawn.Velocity.Normalize()), i.opening.Speed, tank)
+		m.State = flight.Level(m, r.Point(spawn.Position), r.Vector(spawn.Velocity.Normalize()), i.opening.Speed[slot%2], tank)
 		return true
 	}
 	// The spaced respawn point is derived from the fight's centre of mass,

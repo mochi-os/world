@@ -75,14 +75,15 @@ func rounds() map[string]any {
 }
 
 // joust_opening input words: 0 seed. Output words: 0-1 each slot's
-// block, 2 block speed, 3 flank, 4 separation, 5 the line's bearing (#295) -
-// the start the world server draws a BVR joust with (#46), so single player
-// draws it the same way.
+// block, 2 slot 0's speed, 3 slot 0's flank, 4 separation, 5 the line's
+// bearing (#295), 6 slot 1's speed, 7 slot 1's flank (#319) - the start the
+// world server draws a BVR joust with (#46), so single player draws it the
+// same way.
 func joust_opening(this js.Value, arguments []js.Value) any {
 	receive(arguments[0], quiver[:1])
 	o := air.Draw(uint64(quiver[0]))
-	out := quiver[:6]
-	out[0], out[1], out[2], out[3], out[4], out[5] = o.Altitude[0], o.Altitude[1], o.Speed, o.Flank, o.Apart, o.Bearing
+	out := quiver[:8]
+	out[0], out[1], out[2], out[3], out[4], out[5], out[6], out[7] = o.Altitude[0], o.Altitude[1], o.Speed[0], o.Flank[0], o.Apart, o.Bearing, o.Speed[1], o.Flank[1]
 	send(out, arguments[1])
 	return nil
 }
