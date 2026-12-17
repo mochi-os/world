@@ -7,6 +7,7 @@
 package air
 
 import (
+	"math"
 	"testing"
 
 	"world/game"
@@ -19,7 +20,7 @@ import (
 func flee(me *flight.State, altitude float64) map[string]any {
 	up := me.Attitude.Rotate(flight.Vec3{Y: 1})
 	right := me.Attitude.Rotate(flight.Vec3{Z: 1})
-	roll := clamp(-right.Y*3, -1, 1)
+	roll := clamp(-math.Atan2(-right.Y, up.Y)*3, -1, 1) // the bank, right wing down positive, rolled out to wings level (#339)
 	climb := (altitude-me.Position.Y)*0.004 - me.Velocity.Y*0.05
 	pitch := clamp(climb+0.1*(1-up.Y), -0.5, 0.5)
 	return map[string]any{"pitch": pitch, "roll": roll, "throttle": 0.85}

@@ -3586,7 +3586,21 @@ func (b *brain) compose(m *flight.Model, aim flight.Vec3, want, throttle, reheat
 	// on the same tree. Under a crude tail-chase the fuller pull
 	// spends more of the fight below 250 kt (31% against 15%). The rolling tax
 	// keeps its above-corner gating (`limited`).
+	//
+	// Except while the pipper owns the stick (#339). The tracking loop's gains
+	// (aim.walk, aim.settle, the tripled error and the soften cone above) were
+	// fitted to the short stick, and on the law's range the same error asks for
+	// more g: TestGunLadderWide went from passing (expert v intermediate 18-3,
+	// 27 undecided; superhuman v expert 9-8) to failing (14-2 with 32
+	// undecided; 5-10), the 2026-09-18 measurement's forecast that the change
+	// "stiffens the fine-tracking loop". Tracking keeps the range the gains
+	// were fitted to, cos γ to the placard; every other pull reads the law's.
+	// On 0195f40 that reads 16-3 with 29 undecided and 9-7, against 15-3
+	// with 30 and 7-11 on the law's range throughout.
 	neutral, top := m.Envelope(0, false)
+	if b.tracking {
+		neutral, top = level, m.Airframe.Limit.Positive
+	}
 	ceiling := top * (1 - 0.2*limited*clamp((math.Abs(rolled)-0.25)/0.75, 0, 1))
 	// The load the demanded lift vector actually represents: gravity support
 	// and the turn, at right angles. Aligned and settled it falls to `level`.

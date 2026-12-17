@@ -169,4 +169,14 @@ func TestStickAsksForTheIntendedLoad(t *testing.T) {
 	if asked := level + in.Pitch*(ceiling-level); math.Abs(asked-intended) > 0.02 {
 		t.Errorf("stick %.3f asks the law for %.2f g where compose() intends %.2f g", in.Pitch, asked, intended)
 	}
+	// While the pipper owns the stick the pull keeps the range the tracking
+	// loop's gains were fitted to, cos γ to the placard (#339): read on the
+	// law's range the guns ladder inverted, superhuman v expert 7-11.
+	c.brain.tracking = true
+	air := airflow(s, m.Environment)
+	gamma := math.Hypot(air.X, air.Z) / air.Length()
+	tracked := c.brain.compose(m, aim, want, 1, 0, 0, false, 0)
+	if fitted := (intended - gamma) / (m.Airframe.Limit.Positive - gamma); math.Abs(tracked.Pitch-fitted) > 0.01 {
+		t.Errorf("tracking, the stick reads %.3f where the range the tracking gains were fitted to gives %.3f (the law's own range gave %.3f)", tracked.Pitch, fitted, in.Pitch)
+	}
 }

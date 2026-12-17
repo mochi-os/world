@@ -1446,14 +1446,19 @@ func TestTierAgainstTheHornet(t *testing.T) {
 				// gain, an alpha rate term, the regain's exit speed, the throttle)
 				// were each measured to buy it only by spending departure margin.
 				// What is left looks like the ceiling of a 0.85 stick limit at
-				// these speeds, not a defect with a fix waiting.
+				// these speeds, not a defect with a fix waiting. (31.7 since the
+				// scripts fly the air their jet is in, the other jet's wake
+				// included, 2026-10-06; 34.4 on the same tree before.)
 				//
-				// So this check is EXPECTED RED at 34.8 until the scripted human
-				// is made to fight harder without departing. (31.7 since the scripts
-				// fly the air their jet is in, the other jet's wake included,
-				// 2026-10-06; 34.4 on the same tree before.) That is deliberate,
-				// and it is the one known-failing check in the package: anything
-				// else going red here is a real regression, not this.
+				// The share has since crossed the band to its other edge, and the
+				// check is expected GREEN (#339). It read 68.2-69.7% on world
+				// cdb4a63~1 to f15ac27 (2026-12-11 to 12-16), over the ceiling, and
+				// 62.1% (peak 32.4, mean 286 kt) at 0195f40 once 42d43c2's flaps law,
+				// muzzle gun line and deck contact landed, and 64.8% (peak 32.4,
+				// mean 282 kt) once the expert's gun tracking kept its fitted stick
+				// range, 0.2 under the ceiling. Either edge failing is now a change
+				// in the script or in the bot it fights, to be read before the
+				// bot's line is.
 				high := 100 * float64(b.closeHigh[1]) / math.Max(float64(b.close[1]), 1)
 				mean := b.speed[1] / math.Max(float64(b.ticks), 1) * 1.944
 				if high < 35 || high > 65 || mean < 240 || mean > 340 {
