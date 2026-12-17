@@ -180,8 +180,13 @@ func (m *Model) fcs(in Inputs, local Air) {
 	// flips a law under the pilot's hand. The old gear-and-CAS trigger put a
 	// hysteresis band at 243-250 KCAS, exactly where a dirty arrival flies,
 	// and laundered the trim on every crossing. The deck's HALF latch counts
-	// as a selection: the jet is handed over configured for the takeoff leg,
-	// and the clean-up passing 180 KCAS clean returns it to AUTO. Launder the
+	// as a selection for a switch left at AUTO: the jet is handed over
+	// configured for the takeoff leg, and the clean-up passing 180 KCAS clean
+	// returns it to AUTO. A switch at HALF or FULL airborne keys the law itself,
+	// so the latch stands down and moving the switch to AUTO is the clean-up:
+	// NATOPS 2.8.2.2.1 puts the controls in auto flap up mode at AUTO, and held
+	// past it the catapult capture flew a light jet's climb up to 53 degrees
+	// and down to 29 m/s, the 180 KCAS it waited for never coming. Launder the
 	// integral across ANY law change - it means a pitch-RATE bias up-and-away
 	// and a direct stabilator add in PA.
 	if m.State.Gear.Wow && m.State.Velocity.Length() < 40 {
@@ -189,6 +194,9 @@ func (m *Model) fcs(in Inputs, local Air) {
 	}
 	if !in.Gear && calibrated > 92.6 && in.Flap < 1 {
 		m.halfleg = false // the clean-up ended the takeoff leg
+	}
+	if !m.State.Gear.Wow && in.Flap >= 1 {
+		m.halfleg = false // the switch, at HALF or FULL airborne, keys the law from here
 	}
 	// The catapult takeoff trim (NATOPS 8.2.5): the stabilator is set before the
 	// shot for the flyaway, and at the end of the stroke its moment is what

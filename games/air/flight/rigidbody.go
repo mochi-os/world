@@ -33,7 +33,7 @@ type Model struct {
 	pa       bool
 	fast     bool // above the ~240 KCAS AUTO-mode switch, with hysteresis
 	lawInit  bool
-	halfleg  bool    // takeoff flap HALF latched on deck, held through the clean-up climb whatever the gear handle does (#44 regression: droop halved at gear-up)
+	halfleg  bool    // takeoff flap HALF latched on deck, held through the clean-up climb whatever the gear handle does (#44 regression: droop halved at gear-up), standing down once airborne with the switch at HALF or FULL
 	launch   bool    // the catapult takeoff trim is set: from the stroke until the wheels leave the deck
 	flyaway  bool    // airborne off a catapult shot: the PA law holds the trimmed reference alpha until the law changes or the wheels touch
 	path     float64 // PA flight-path hold datum, rad: the stick-free auto-trim past the approach band

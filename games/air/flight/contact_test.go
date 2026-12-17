@@ -407,10 +407,13 @@ func full(m *Model) {
 
 // TestTrapOffset: a catch five metres left of the wire's centre. The V pulls
 // the tail toward the centre and the nose swings away, but the jet stays
-// close to level and stops upright. The hook's pivot stands 0.71 m below the
-// centre of mass (fa18c.json), so the V's sideways pull rolls the jet onto
-// one main as it yaws it: the nose swings to about 18°, where a pivot level
-// with the centre swung it under 15.
+// close to level and stops upright. The swing is set by where the V pulls,
+// at the hook's pivot, against the mains (fa18c.json): with the pivot 4.86 m
+// aft of the centre of mass and 0.71 m below it, the hook 1.73 m long and
+// the mains 0.94 m aft, the nose swings 17.4° and the jet leans 4.0°; the
+// pivot 1.14 m further aft and 0.16 m higher swings it 14.5°, and one level
+// with the centre never reaches a wire. The bound is a degree over the
+// measured swing.
 func TestTrapOffset(t *testing.T) {
 	m := aboard()
 	approach(m, 5)
@@ -444,7 +447,7 @@ func TestTrapOffset(t *testing.T) {
 	if leaned > 8*math.Pi/180 {
 		t.Fatalf("leaned %.1f° on the wire", leaned*180/math.Pi)
 	}
-	if swung > 20*math.Pi/180 {
+	if swung > (17.4+1)*math.Pi/180 {
 		t.Fatalf("swung %.1f° off the landing line", swung*180/math.Pi)
 	}
 }
@@ -522,26 +525,27 @@ func TestBelly(t *testing.T) {
 	}
 }
 
-// TestTopple: parked with its right main and its centreline past the deck
-// edge, the jet rolls over and goes into the sea — emergent, no scripting.
-// With only the right main over the edge it settles on its belly at about
-// 33° of bank, its centre of mass still over the deck.
+// TestTopple: parked with a wheel past the deck's edge (z=22), the jet rolls
+// over and falls into the sea - emergent, no scripting. With its right main
+// past the edge and its centreline 0.8 m inside it, its centre of mass
+// stands 1.3 m outboard of the line through the nose and left wheels, so
+// nothing stands it up (stance): it rolls over that line and is 4 m under
+// the deck in 3.2 s, the right main, swung in under the edge, thrown up by
+// the deck from below on the way, and not righted by it (with a leg under the
+// deck counted as standing it takes 3.7 s). With its centreline 0.5 m past
+// the edge it is there in 1.9 s.
 func TestTopple(t *testing.T) {
-	m := aboard()
-	park(m, -30, 22.5) // the centreline 0.5 m beyond the deck edge at z=22, the left main on the deck
-	toppled := false
-	for i := 0; i < 240*10; i++ {
-		m.Step(Inputs{Gear: true})
-		right := m.State.Attitude.Rotate(Vec3{Z: 1})
-		bank := math.Asin(clamp(-right.Y, -1, 1))
-		if m.State.Position.Y < 15 || math.Abs(bank) > 0.6 {
-			toppled = true
-			break
+	for _, c := range []struct{ z, within float64 }{{21.2, 3.4}, {22.5, 2.3}} {
+		m := aboard()
+		park(m, -30, c.z)
+		fallen := false
+		for i := 0; float64(i) < 240*c.within && !fallen; i++ {
+			m.Step(Inputs{Gear: true})
+			fallen = m.State.Position.Y < m.World.Carrier.Position.Y-4
 		}
-	}
-	if !toppled {
-		right := m.State.Attitude.Rotate(Vec3{Z: 1})
-		t.Fatalf("did not topple: y=%.1f z=%.1f bank=%.2f", m.State.Position.Y, m.State.Position.Z, math.Asin(clamp(-right.Y, -1, 1)))
+		if !fallen {
+			t.Errorf("parked at z=%.1f: still aboard after %.1f s, y=%.1f z=%.1f bank=%.1f°", c.z, c.within, m.State.Position.Y, m.State.Position.Z, bank(m)*180/math.Pi)
+		}
 	}
 }
 

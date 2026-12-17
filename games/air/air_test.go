@@ -1953,6 +1953,56 @@ func TestTriggerAcrossALook(t *testing.T) {
 	}
 }
 
+// TestGunLine: the rounds leave the muzzle, half a metre over the centre of
+// mass, along the nose, so the solution aims the muzzle's line: with the nose
+// held on the solved bore, wings level or rolled either way, the line the
+// burst flies passes through the solved aim point.
+func TestGunLine(t *testing.T) {
+	g := New()
+	made, _ := g.Create(game.Session{Identifier: "line", Game: "air", Mode: "teams", Capacity: 16, Seed: 7,
+		Parameters: map[string]any{"bots": map[string]any{
+			"red":  map[string]any{"expert": 1.0},
+			"blue": map[string]any{"drone": 1.0},
+		}}})
+	i := made.(*instance)
+	shooter := i.aircraft[99]
+	b := shooter.brain
+	if b == nil || b.skill != skills["expert"] || !shooter.alive {
+		t.Fatal("slot 99 is not a live expert")
+	}
+	if gun := shooter.model.Airframe.Gun.Position; math.Hypot(gun.Y, gun.Z) < 0.3 {
+		t.Fatalf("the muzzle %+v stands on the centre's line: nothing to test", gun)
+	}
+	base := flight.Vec3{Y: 4000}
+	prey := &track{when: 1000, position: base.Add(flight.Vec3{X: 450, Y: 40, Z: 120}), velocity: flight.Vec3{X: 200, Z: -40}}
+	for _, roll := range []float64{0, 60, -120} {
+		aloft(shooter, base, flight.Vec3{X: 220})
+		// The nose onto the bore, rolled about it: each look solves from the
+		// attitude the last one gave, as the steering converges on it
+		var direction flight.Vec3
+		for k := 0; k < 4; k++ {
+			direction, _, _, _ = b.solve(shooter.model, 1000, prey)
+			pitch := flight.Axis(flight.Vec3{Z: 1}, math.Asin(direction.Y))
+			shooter.model.State.Attitude = flight.Axis(direction, roll*math.Pi/180).Multiply(flight.Look(direction)).Multiply(pitch)
+		}
+		forward := shooter.model.State.Attitude.Rotate(flight.Vec3{X: 1})
+		if forward.Dot(direction) < 1-1e-9 {
+			t.Fatalf("rolled %+.0f°: the nose %+v is not on the bore %+v", roll, forward, direction)
+		}
+		spot, _, _ := b.lead(shooter.model, 1000, prey)
+		shooter.latest.Fire, shooter.ammunition, shooter.charge = true, rounds, 0
+		i.rounds = i.rounds[:0]
+		i.guns(1.0/60, 1000)
+		if len(i.rounds) == 0 {
+			t.Fatal("the gun fired nothing")
+		}
+		off := spot.Subtract(i.rounds[0].Position)
+		if gap := off.Subtract(forward.Scale(off.Dot(forward))).Length(); gap > 0.005 {
+			t.Errorf("rolled %+.0f°: the burst's line passes %.3f m from the solved aim point", roll, gap)
+		}
+	}
+}
+
 // TestTeamsMissileHold: a teammate the seeker would acquire declines the
 // launch — the AIM-9 has no IFF — and the shot comes back once the line
 // clears, locked on the enemy.

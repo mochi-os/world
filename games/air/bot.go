@@ -3273,8 +3273,21 @@ func (b *brain) pipper(m *flight.Model, tick uint64) (direction flight.Vec3, mis
 	return b.solve(m, tick, b.prey)
 }
 
-// solve is the pipper against a given picture of him.
+// solve is the pipper against a given picture of him: the bore that puts the
+// gun's line through the point the stream must pass.
 func (b *brain) solve(m *flight.Model, tick uint64, prey *track) (direction flight.Vec3, miss, span, horizon float64) {
+	spot, span, horizon := b.lead(m, tick, prey)
+	direction = spot.Subtract(bore(m)).Normalize()
+	nose := m.State.Attitude.Rotate(flight.Vec3{X: 1})
+	miss = math.Acos(clamp(nose.Dot(direction), -1, 1)) * math.Max(span, 50)
+	return direction, miss, span, horizon
+}
+
+// lead is the point a picture of him says the stream must pass: where he
+// will be when the rounds arrive, less my own velocity, which every round
+// carries, and raised by their drop. span is the range to him now, horizon
+// the track's age and the rounds' transit.
+func (b *brain) lead(m *flight.Model, tick uint64, prey *track) (spot flight.Vec3, span, horizon float64) {
 	s := &m.State
 	age := float64(tick-prey.when) / 60
 	curved := b.skill.library >= 3
@@ -3283,13 +3296,18 @@ func (b *brain) solve(m *flight.Model, tick uint64, prey *track) (direction flig
 	span = math.Max(line.Length(), 1)
 	closure := s.Velocity.Subtract(prey.velocity).Dot(line.Scale(1 / span))
 	transit := span / math.Max(battle.Average(span, s.Position.Y)+closure, 200)
-	spot := predict(prey, age+transit, curved).
+	spot = predict(prey, age+transit, curved).
 		Subtract(s.Velocity.Scale(transit)).
 		Add(flight.Vec3{Y: 4.9 * transit * transit})
-	direction = spot.Subtract(s.Position).Normalize()
-	nose := s.Attitude.Rotate(flight.Vec3{X: 1})
-	miss = math.Acos(clamp(nose.Dot(direction), -1, 1)) * math.Max(span, 50)
-	return direction, miss, span, age + transit
+	return spot, span, age + transit
+}
+
+// bore is the point abeam the centre of mass that the gun's line passes: the
+// rounds leave the muzzle along the nose (guns), so wherever the nose points
+// their line runs off the centre's by the muzzle's height and buttline.
+func bore(m *flight.Model) flight.Vec3 {
+	gun := m.Airframe.Gun.Position
+	return m.State.Position.Add(m.State.Attitude.Rotate(flight.Vec3{Y: gun.Y, Z: gun.Z}))
 }
 
 // solution decides the trigger. It is a WAGER, not a verdict (#235): the old

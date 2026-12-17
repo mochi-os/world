@@ -42,7 +42,7 @@ type Airframe struct {
 		Position Vec3
 		Length   float64
 	}
-	Probes []Vec3 // crash probes: nose, tail, wingtips, fins (any contact = crash)
+	Probes []Vec3 // crash probes: nose first, then tail, wingtips, fins (any contact = crash)
 	Belly  []Vec3 // permitted skid contacts for gear-up arrivals
 }
 

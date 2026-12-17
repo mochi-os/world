@@ -93,15 +93,39 @@ func TestPointsFile(t *testing.T) {
 	for i := range p.Belly {
 		near("belly skid", a.Belly[i], v(p.Belly[i]))
 	}
-	exit := p.Nozzles["left"]
+	// Each nozzle's probe at the bottom of its own exit, so a jet rolled
+	// either way scrapes the lower nozzle's probe as it scrapes the drawn one
+	low := func(side string) flight.Vec3 {
+		exit := p.Nozzles[side]
+		return v(exit.Exit).Subtract(flight.Vec3{Y: exit.Radius})
+	}
 	middle := func(side string) flight.Vec3 {
 		return v(p.Landmarks["fin_tip_leading_"+side]).Add(v(p.Landmarks["fin_tip_trailing_"+side])).Scale(0.5)
 	}
-	probes := []flight.Vec3{v(p.Landmarks["apex"]), {X: exit.Exit[0], Y: exit.Exit[1] - exit.Radius}, v(p.Wingtips["left"]), v(p.Wingtips["right"]), middle("left"), middle("right")}
+	probes := []flight.Vec3{v(p.Landmarks["apex"]), low("left"), low("right"), v(p.Wingtips["left"]), v(p.Wingtips["right"]), middle("left"), middle("right")}
 	if len(a.Probes) != len(probes) {
 		t.Fatalf("%d crash probes against the %d the points file places", len(a.Probes), len(probes))
 	}
 	for i := range probes {
 		near("crash probe", a.Probes[i], probes[i])
+	}
+	// Over-rotated 14° with a wing 10° low, either wing, the lowest probe
+	// stands within a centimetre of the drawn nozzles' lowest point, so it
+	// meets the runway as they do. Each exit's circle lies across the body's
+	// x axis, so its lowest point is its centre less the radius times the
+	// share of the world's down across that axis.
+	for _, roll := range []float64{-10, 10} {
+		turn := flight.Axis(flight.Vec3{Z: 1}, 14*math.Pi/180).Multiply(flight.Axis(flight.Vec3{X: 1}, roll*math.Pi/180))
+		down := turn.Unrotate(flight.Vec3{Y: -1})
+		drawn, probe := math.Inf(1), math.Inf(1)
+		for _, exit := range p.Nozzles {
+			drawn = math.Min(drawn, turn.Rotate(v(exit.Exit)).Y-exit.Radius*math.Hypot(down.Y, down.Z))
+		}
+		for _, at := range a.Probes {
+			probe = math.Min(probe, turn.Rotate(at).Y)
+		}
+		if math.Abs(probe-drawn) > 0.01 {
+			t.Errorf("rolled %+.0f° and 14° nose high, the lowest probe stands %+.3f m from the drawn nozzles' lowest point", roll, probe-drawn)
+		}
 	}
 }

@@ -14,13 +14,15 @@ import (
 // flyaway is one hands-off catapult shot: the settle below the release
 // height, the pitch at release, the peak alpha after it, the alpha each
 // second after release, whether the takeoff trim latch was still set once
-// airborne, whether the flyaway capture outlived the approach law, and the
-// pitch at the end of the flight.
+// airborne, and whether the flyaway capture outlived the approach law. With
+// the clean-up flown, from it to the end: how long the takeoff law outlived it
+// (NaN if it never yielded), the climb's steepest and flattest pitch and its
+// slowest airspeed, beside the airspeed at release.
 type flyaway struct {
-	settle, pitch, peak float64
-	alphas              []float64
-	latched, lingered   bool
-	final               float64
+	settle, pitch, peak                           float64
+	alphas                                        []float64
+	latched, lingered, held                       bool
+	handed, steepest, flattest, slowest, endspeed float64
 }
 
 // shoot flies the game's deck start: the Fox 3 fit with its centreline tank,
@@ -49,9 +51,9 @@ func shoot(t *testing.T, fuel float64, stroke float64, clean bool) flyaway {
 	if clean {
 		duration = 40
 	}
-	result := flyaway{}
+	result := flyaway{handed: math.NaN(), steepest: math.Inf(-1), flattest: math.Inf(1), slowest: math.Inf(1)}
 	release, lowest := math.NaN(), math.Inf(1)
-	released, positive := -1, -1
+	released, positive, cleaned := -1, -1, -1
 	gear, flap := true, 1.0
 	airborne := false // off the deck since the previous step, so the FCS has run once without weight on wheels
 	for i := 0; i < 240*duration; i++ {
@@ -61,6 +63,7 @@ func shoot(t *testing.T, fuel float64, stroke float64, clean bool) flyaway {
 				release, released = m.State.Position.Y, i
 				forward := m.State.Attitude.Rotate(Vec3{X: 1})
 				result.pitch = math.Asin(clamp(forward.Y, -1, 1))
+				result.endspeed = m.State.Velocity.Subtract(m.gust).Length()
 			}
 			continue
 		}
@@ -77,8 +80,19 @@ func shoot(t *testing.T, fuel float64, stroke float64, clean bool) flyaway {
 		if positive < 0 && airborne && m.State.Velocity.Y > 0.5 {
 			positive = i
 		}
-		if clean && positive >= 0 && i-positive >= 240*6 {
-			gear, flap = false, 0
+		if cleaned >= 0 {
+			forward := m.State.Attitude.Rotate(Vec3{X: 1})
+			pitch := math.Asin(clamp(forward.Y, -1, 1))
+			result.steepest = math.Max(result.steepest, pitch)
+			result.flattest = math.Min(result.flattest, pitch)
+			result.slowest = math.Min(result.slowest, m.State.Velocity.Subtract(m.gust).Length())
+			if math.IsNaN(result.handed) && !m.pa {
+				result.handed = float64(i-cleaned) / 240
+			}
+		}
+		if clean && cleaned < 0 && positive >= 0 && i-positive >= 240*6 {
+			gear, flap, cleaned = false, 0, i
+			result.held = m.pa // the takeoff law still in force as the pilot cleans up, so handed times its handover
 		}
 		if !m.pa && m.flyaway {
 			result.lingered = true
@@ -87,8 +101,6 @@ func shoot(t *testing.T, fuel float64, stroke float64, clean bool) flyaway {
 	if math.IsNaN(release) {
 		t.Fatal("the catapult never released")
 	}
-	forward := m.State.Attitude.Rotate(Vec3{X: 1})
-	result.final = math.Asin(clamp(forward.Y, -1, 1))
 	result.settle = release - lowest
 	return result
 }
@@ -135,6 +147,14 @@ func TestCatapultSettle(t *testing.T) {
 // is not an attitude: captured as one, the light jet's alpha bled to 7° by
 // six seconds as it accelerated. The capture ends with the approach law at the
 // clean-up, and the climb survives the change to the up-and-away law.
+//
+// The clean-up selects AUTO, the auto flap up mode (NATOPS 2.8.2.2.1), so the
+// up-and-away law takes the jet at once and its stick-free hold keeps the
+// attitude it took over: a climb, flown at a speed it can hold. Left in the
+// capture until 180 KCAS, a speed its climb never let it reach, the light
+// jet's 10 degrees of alpha flew it up to 53 degrees of pitch and down to
+// 29 m/s by 30 s, and the phugoid after it passed a 6 degree trough at 40 s,
+// where one sample of the pitch had read a climb.
 func TestFlyawayCapture(t *testing.T) {
 	for _, fuel := range []float64{952, 4900} {
 		shot := shoot(t, fuel, 85, true)
@@ -148,9 +168,22 @@ func TestFlyawayCapture(t *testing.T) {
 		if shot.lingered {
 			t.Errorf("fuel %.0f kg: the flyaway capture outlived the approach law", fuel)
 		}
-		t.Logf("fuel %.0f kg: pitch %.1f° after 40 s", fuel, shot.final*180/math.Pi)
-		if shot.final < 5*math.Pi/180 { // the light jet holds 5.8° (6.4° before the true frame moved its nose gear aft)
-			t.Errorf("fuel %.0f kg: climb collapsed after the law switch: pitch %.1f°", fuel, shot.final*180/math.Pi)
+		t.Logf("fuel %.0f kg: up-and-away %.2f s after the clean-up, pitch %.1f° to %.1f°, airspeed down to %.1f m/s from %.1f at release",
+			fuel, shot.handed, shot.flattest*180/math.Pi, shot.steepest*180/math.Pi, shot.slowest, shot.endspeed)
+		if !shot.held {
+			t.Errorf("fuel %.0f kg: the takeoff law had already gone before the clean-up", fuel)
+		}
+		if math.IsNaN(shot.handed) || shot.handed > 0.5 {
+			t.Errorf("fuel %.0f kg: the takeoff law outlived the clean-up's AUTO (%.2f s)", fuel, shot.handed)
+		}
+		if spread := shot.steepest - shot.flattest; spread > 8*math.Pi/180 {
+			t.Errorf("fuel %.0f kg: the climb's pitch wandered %.1f° after the clean-up", fuel, spread*180/math.Pi)
+		}
+		if shot.flattest < 15*math.Pi/180 {
+			t.Errorf("fuel %.0f kg: climb collapsed after the law switch: pitch down to %.1f°", fuel, shot.flattest*180/math.Pi)
+		}
+		if shot.slowest < 0.8*shot.endspeed {
+			t.Errorf("fuel %.0f kg: the climb bled to %.1f m/s from %.1f at release", fuel, shot.slowest, shot.endspeed)
 		}
 	}
 }

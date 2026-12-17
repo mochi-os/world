@@ -292,10 +292,12 @@ func build() *flight.Airframe {
 	// The hook: its pivot, and its length to the point (fa18c.json hook).
 	a.Hook.Position = flight.Vec3{X: -4.8641, Y: -0.71374}
 	a.Hook.Length = 1.72556
-	// Crash probes: the radome's apex, the nozzles' exits at their lowest
-	// (on the centreline), the wingtips and the fins' tips, between their
-	// leading and trailing corners (fa18c.json landmarks, nozzles, wingtips).
-	a.Probes = []flight.Vec3{{X: 10.04062, Y: -0.11555}, {X: -6.53542, Y: -0.4445}, {X: -1.69081, Y: 0.10144, Z: -5.70235}, {X: -1.69081, Y: 0.10144, Z: 5.70235},
+	// Crash probes: the radome's apex (first: the nose's), each nozzle's exit
+	// at its lowest, under its own engine, the wingtips and the fins' tips,
+	// between their leading and trailing corners (fa18c.json landmarks,
+	// nozzles, wingtips).
+	a.Probes = []flight.Vec3{{X: 10.04062, Y: -0.11555}, {X: -6.53542, Y: -0.4445, Z: -0.48423}, {X: -6.53542, Y: -0.4445, Z: 0.48423},
+		{X: -1.69081, Y: 0.10144, Z: -5.70235}, {X: -1.69081, Y: 0.10144, Z: 5.70235},
 		{X: -4.511455, Y: 2.75262, Z: -1.80338}, {X: -4.511455, Y: 2.75262, Z: 1.80338}}
 	// Belly skids, what the airframe rests on with its gear up (fa18c.json
 	// belly): on the centreline at the lowest skin by the nose barrel (FS 200),

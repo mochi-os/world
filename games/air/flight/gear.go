@@ -62,10 +62,14 @@ func (m *Model) contact(s *State, in Inputs, total *Forces) {
 		// low-speed arrest has no air for the flaperons. Scaled by extension.
 		// bank is NEGATIVE with the right wing down (right.Y falls below zero)
 		// and +X rolls right, so the restoring term carries bank's own sign.
-		up := s.Attitude.Rotate(Vec3{Y: 1})
-		right := s.Attitude.Rotate(Vec3{Z: 1})
-		bank := math.Atan2(right.Y, up.Y)
-		total.Moment = total.Moment.Add(Vec3{X: (bank*6e5 - s.Omega.X*1.2e6) * down})
+		// Only while all three wheels have a surface under them (stance): with
+		// one past a deck's edge it would hold up a jet that is falling.
+		if m.stance(s) {
+			up := s.Attitude.Rotate(Vec3{Y: 1})
+			right := s.Attitude.Rotate(Vec3{Z: 1})
+			bank := math.Atan2(right.Y, up.Y)
+			total.Moment = total.Moment.Add(Vec3{X: (bank*6e5 - s.Omega.X*1.2e6) * down})
+		}
 		if s.Gear.Wire >= 0 {
 			// Pitch RATE damping DURING THE ARREST only: the wire decelerates through a
 			// hook below the CG and the nose strut rebounds. Gated on the wire so it
@@ -163,6 +167,23 @@ func (leg *Strut) limit(mode int) float64 {
 		return leg.Steer
 	}
 	return math.Min(16*math.Pi/180, leg.Steer)
+}
+
+// stance reports whether the wheels can stand the jet up: each leg's contact
+// over a surface and within its strut's reach of it (strut()'s bottoming
+// depth). With a wheel past a deck's edge the jet's weight turns it over the
+// line of the other two, and the tyres resist none of that; a leg swung in
+// under the edge as the jet rolls off finds the deck far above it, which
+// holds it up no more.
+func (m *Model) stance(s *State) bool {
+	a := m.Airframe
+	for _, leg := range [3]*Strut{&a.Gear.Nose, &a.Gear.Left, &a.Gear.Right} {
+		point := s.Position.Add(s.Attitude.Rotate(leg.Attach.Subtract(m.center)))
+		if height, _, _, found := m.World.surface(point, s.Time, m.place); !found || height-point.Y > leg.Travel*3 {
+			return false
+		}
+	}
+	return true
 }
 
 // carried reports whether the fuselage belly (the |Z|<3 points) is in ground
