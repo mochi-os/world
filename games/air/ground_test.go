@@ -445,6 +445,32 @@ func TestBombBurstStrikesItsBomber(t *testing.T) {
 	}
 }
 
+// TestBombProximity: a release fuzed EFUZ VT, "proximity" on the wire, falls
+// with its own DSU-33's height on its fuze, the match's seed and its number's,
+// and bursts in the air that far over the sea, and everyone is told of a burst
+// aloft, which leaves no surface burst.
+func TestBombProximity(t *testing.T) {
+	i, a := bomber(t, map[string]any{"ground": true, "weapons": "open"}, 3000, 250)
+	released(i, 1, map[string]any{"stations": []any{3.0}, "mechanical": "nose", "electronic": "proximity"})
+	i.Events()
+	height := battle.Sensed(a.model.Environment.Seed, 1)
+	if len(i.bombs) != 1 || i.bombs[0].Fuze != (battle.Fuze{Live: true, Arm: battle.Arming, Height: height}) {
+		t.Fatalf("released %d bombs, fuzed %+v, want its sensor's %.3f m", len(i.bombs), i.bombs, height)
+	}
+	var bursts []map[string]any
+	for tick := 0; tick < 60*60 && len(bursts) == 0; tick++ {
+		i.plunge(1.0 / 60)
+		bursts = kinds(i, "burst")
+	}
+	if len(bursts) != 1 || bursts[0]["dud"] != false || bursts[0]["aloft"] != true || len(i.clouds) != 1 || i.clouds[0].Surface {
+		t.Fatalf("bursts %v, clouds %+v", bursts, i.clouds)
+	}
+	p := bursts[0]["position"].([]float64)
+	if altitude := i.environment.Theatre().Altitude(flight.Vec3{X: p[0], Y: p[1], Z: p[2]}); math.Abs(altitude-height) > 0.05 {
+		t.Errorf("burst %.3f m over the sea, want %.3f m", altitude, height)
+	}
+}
+
 // TestBombSmashesJets: a bomb that falls onto a jet smashes it, credited to the
 // bomber, and an armed one bursts on it there in the air, its blast finishing
 // it; one not yet armed falls dead, and a human under the invulnerability

@@ -74,12 +74,14 @@ func (b Ballistics) coefficient(mach float64) float64 {
 }
 
 // Fuze is how a bomb's fuze functions: armed Arm seconds after the release,
-// and bursting Delay seconds after the bomb meets something. One released with
-// no fuzing selected (Live false) never functions.
+// and bursting Delay seconds after the bomb meets something, or in the air
+// Height over what lies under it when its proximity sensor fires it. One
+// released with no fuzing selected (Live false) never functions.
 type Fuze struct {
-	Live  bool
-	Arm   float64 // s
-	Delay float64 // s
+	Live   bool
+	Arm    float64 // s
+	Delay  float64 // s
+	Height float64 // m over what lies under the bomb at which the proximity sensor fires the armed fuze; 0 without proximity fuzing
 }
 
 // Arming is the fuze's arming time, s. The FMU-139 arms 2.6, 5.5 or 10.0 s
@@ -93,14 +95,42 @@ const Arming = 5.5
 // 12309); which two DLY1 and DLY2 name is the loading's, here 25 and 60 ms.
 var Delays = map[string]float64{"instant": 0, "delay1": 0.025, "delay2": 0.060}
 
+// Proximity is the height over the surface at which the DSU-33 proximity
+// sensor fires the fuze, m: 20 ft, its nominal, set at the factory (USAF
+// Precision Strike SPO, NDIA fuze conference 2003). Tolerance is how far
+// either side of it one sensor's own preset may lie: the DSU-33D/B's sheet
+// gives 14 to 26 ft (Northrop Grumman, 2024).
+const (
+	Proximity = 20 * 0.3048
+	Tolerance = 6 * 0.3048
+)
+
+// sensing keys the roll of a sensor's preset apart from the battle's others.
+const sensing = 70
+
+// Sensed is the height one bomb's sensor fires its fuze at, m: its own
+// preset, anywhere in the sheet's span about the nominal with equal chance,
+// the same for a match's seed and a bomb's number on every host.
+func Sensed(seed, number uint64) float64 {
+	return Proximity + Tolerance*(2*roll(seed, number, sensing)-1)
+}
+
 // Fuzing is the fuze a release sets from the delivery program's choices
 // (apps/air delivery.ts): the mechanical fuzing (MFUZ: off, nose, tail, both)
-// and the electronic (EFUZ: off, instant, delay1, delay2). The electronic
-// fuze's delay is the burst's, and a mechanical fuze alone bursts on impact;
-// with both off the bomb leaves safe. A choice it does not know is off.
+// and the electronic (EFUZ: off, proximity, instant, delay1, delay2). The
+// electronic fuze's delay is the burst's, and the tail's mechanical arming
+// alone bursts on impact; with both off the bomb leaves safe. The bombs carry
+// their fuze in the tail and a DSU-33 proximity sensor in the nose
+// (claude/plans/air-ground.md, Stores): MFUZ NOSE alone arms nothing, the
+// sensor being no fuze, and EFUZ VT (proximity) has it fire the tail fuze
+// Proximity over what lies under the bomb, which still bursts on anything it
+// meets first. A choice it does not know is off.
 func Fuzing(mechanical, electronic string) Fuze {
+	if electronic == "proximity" {
+		return Fuze{Live: true, Arm: Arming, Height: Proximity}
+	}
 	delay, electric := Delays[electronic]
-	struck := mechanical == "nose" || mechanical == "tail" || mechanical == "both"
+	struck := mechanical == "tail" || mechanical == "both"
 	if !electric && !struck {
 		return Fuze{}
 	}
@@ -155,15 +185,16 @@ type Bomb struct {
 	Up       flight.Vec3
 	Fuze     Fuze
 	Met      bool
-	Aloft    bool        // what it met was a jet in the air (Smash), not the ground or the sea
+	Aloft    bool        // it met a jet in the air (Smash) or its proximity sensor fired it over the surface: its burst is in the air, not on the ground or the sea
 	Struck   float64     // its age when it met something
 	Impact   flight.Vec3 // where it met it
 }
 
 // Release is a bomb leaving a jet's point, with the fuze given: from where
 // the store hangs, at the jet's velocity there, pushed down from the airframe
-// by the ejector. False when the jet does not carry that store there, fitted
-// and attached, or it is not a bomb this package flies.
+// by the ejector. One fuzed for proximity takes its own sensor's height
+// (Sensed) for the fuze's nominal. False when the jet does not carry that
+// store there, fitted and attached, or it is not a bomb this package flies.
 func Release(m *flight.Model, point, store int, shooter int, number uint64, fuze Fuze) (Bomb, bool) {
 	a := m.Airframe
 	if point < 0 || point >= len(a.Points) || store < 0 || store >= len(a.Stores) {
@@ -176,6 +207,9 @@ func Release(m *flight.Model, point, store int, shooter int, number uint64, fuze
 	arm := a.Carriage(point, store).Position.Subtract(m.Center())
 	position := s.Position.Add(s.Attitude.Rotate(arm))
 	velocity := s.Velocity.Add(s.Attitude.Rotate(s.Omega.Cross(arm).Add(flight.Vec3{Y: -Ejection})))
+	if fuze.Height > 0 {
+		fuze.Height = Sensed(m.Environment.Seed, number)
+	}
 	return Released(a, m.Environment.Theatre(), a.Stores[store].Name, position, velocity, s.Time, shooter, number, fuze)
 }
 
@@ -229,7 +263,11 @@ func (l Level) Meets(p flight.Vec3, t float64, frame flight.Frame, place flight.
 // Fall flies the bomb on by dt, in whole steps, through the environment's air
 // over the ground, and says how it stands. A bomb that meets something rests
 // where it met it, and its fuze functions there after its delay if it was
-// armed when it met it: a jet it struck (Smash) as the ground.
+// armed when it met it: a jet it struck (Smash) as the ground. One fuzed for
+// proximity bursts in the air where it comes within its fuze's Height of what
+// lies under it (the ground, the sea, a deck, a building), once armed; armed
+// only after that, it bursts where it is then; never armed, it falls on, a
+// dud where it lands.
 func Fall(b *Bomb, dt float64, environment flight.Environment, world Ground) Fate {
 	b.Owed += dt
 	frame, place := environment.Theatre(), environment.Placement()
@@ -247,6 +285,30 @@ func Fall(b *Bomb, dt float64, environment flight.Environment, world Ground) Fat
 		}
 		before, age := b.Position, b.Age
 		b.fly(environment, frame)
+		if b.Fuze.Live && b.Fuze.Height > 0 && b.Age >= b.Fuze.Arm {
+			// The sensor ranges what lies under the bomb: the world, met
+			// Height straight down from it.
+			under := b.Up.Scale(-b.Fuze.Height)
+			if world.Meets(b.Position.Add(under), b.Released+b.Age, frame, place) {
+				b.Met, b.Aloft, b.Struck, b.Impact = true, true, b.Age, b.Position
+				if !world.Meets(before.Add(under), b.Released+age, frame, place) && age >= b.Fuze.Arm {
+					// Where along the step it came within the height, halved as a meeting is below.
+					low, high := 0.0, 1.0
+					path := b.Position.Subtract(before)
+					for range 10 {
+						middle := (low + high) / 2
+						if world.Meets(before.Add(path.Scale(middle)).Add(under), b.Released+age+middle*Step, frame, place) {
+							high = middle
+						} else {
+							low = middle
+						}
+					}
+					b.Struck, b.Impact = age+high*Step, before.Add(path.Scale(high))
+				}
+				b.Position = b.Impact
+				return Burst
+			}
+		}
 		if world.Meets(b.Position, b.Released+b.Age, frame, place) {
 			// Where along the step it met: halved down to a centimetre or so
 			// of a step a bomb crosses in four metres at most.
@@ -304,13 +366,15 @@ func (b *Bomb) fly(environment flight.Environment, frame flight.Frame) {
 
 // Predict is the fall a bomb released now from the jet's point, with the fuze
 // given, would fly, step for step as the release flies it, to where it meets
-// the ground: Impact, after Struck seconds. False as Release is, or when it
-// falls Fallen seconds without meeting anything.
+// the ground: Impact, after Struck seconds. A proximity fuze is predicted at
+// its nominal height: the aiming cannot know one sensor's own. False as
+// Release is, or when it falls Fallen seconds without meeting anything.
 func Predict(m *flight.Model, point, store int, fuze Fuze, world Ground) (Bomb, bool) {
 	b, ok := Release(m, point, store, 0, 0, fuze)
 	if !ok {
 		return Bomb{}, false
 	}
+	b.Fuze = fuze
 	Fall(&b, Fallen+Step, m.Environment, world) // done at the step it meets the world, or at Fallen
 	return b, b.Met
 }

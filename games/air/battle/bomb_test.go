@@ -29,21 +29,27 @@ func TestBombDrag(t *testing.T) {
 }
 
 // TestFuzing: the delivery program's fuzing sets the fuze. The electronic
-// fuze's delay is the burst's, a mechanical fuze alone bursts on impact, and
-// with both off, or with choices the program never offers, the bomb is safe.
+// fuze's delay is the burst's, the tail's mechanical arming alone bursts on
+// impact, EFUZ VT has the nose's sensor fire it 20 ft up whatever the
+// mechanical fuzing, and with both off, with the nose alone (a sensor, no
+// fuze), or with choices the program never offers, the bomb is safe.
 func TestFuzing(t *testing.T) {
 	armed := func(delay float64) Fuze { return Fuze{Live: true, Arm: Arming, Delay: delay} }
+	sensed := Fuze{Live: true, Arm: Arming, Height: 6.096}
 	for _, c := range []struct {
 		mechanical, electronic string
 		want                   Fuze
 	}{
 		{"off", "off", Fuze{}},
-		{"nose", "off", armed(0)},
+		{"nose", "off", Fuze{}},
 		{"tail", "off", armed(0)},
 		{"both", "off", armed(0)},
 		{"off", "instant", armed(0)},
 		{"off", "delay1", armed(0.025)},
 		{"nose", "delay2", armed(0.060)},
+		{"off", "proximity", sensed},
+		{"nose", "proximity", sensed},
+		{"both", "proximity", sensed},
 		{"proximity", "vt", Fuze{}},
 	} {
 		if got := Fuzing(c.mechanical, c.electronic); got != c.want {
@@ -155,7 +161,7 @@ func reference(b Bomb, environment flight.Environment) (flight.Vec3, float64) {
 }
 
 // fallen flies a bomb until it is done, in steps of dt, and says how it ended.
-func fallen(b *Bomb, dt float64, environment flight.Environment, world *flight.World) Fate {
+func fallen(b *Bomb, dt float64, environment flight.Environment, world Ground) Fate {
 	for range 100000 {
 		if fate := Fall(b, dt, environment, world); fate != Falling {
 			return fate
@@ -200,7 +206,7 @@ func TestBombFall(t *testing.T) {
 // fall.
 func TestBombSteps(t *testing.T) {
 	m := bomber(t, 2000, 230, flight.World{Sea: 0})
-	ticked := dropped(t, m, Fuzing("nose", "off"))
+	ticked := dropped(t, m, Fuzing("tail", "off"))
 	framed := ticked
 	fallen(&ticked, Step, m.Environment, &m.World)
 	frames := []float64{0.007, 0.013, 0.031, 0.002, 0.0166, 0.05}
@@ -222,11 +228,11 @@ func TestBombSteps(t *testing.T) {
 // TestBombWind: the bomb falls through the match's air, which carries it.
 func TestBombWind(t *testing.T) {
 	still := bomber(t, 3000, 250, flight.World{Sea: 0})
-	calm := dropped(t, still, Fuzing("nose", "off"))
+	calm := dropped(t, still, Fuzing("tail", "off"))
 	fallen(&calm, Step, still.Environment, &still.World)
 	windy := bomber(t, 3000, 250, flight.World{Sea: 0})
 	windy.Environment.Wind = flight.Vec3{X: 15} // the way the air moves, in the chart's axes
-	carried := dropped(t, windy, Fuzing("nose", "off"))
+	carried := dropped(t, windy, Fuzing("tail", "off"))
 	blowing := flight.Wind(carried.Position, carried.Released, windy.Environment)
 	blowing.Y = 0
 	blowing = blowing.Normalize()
@@ -279,6 +285,98 @@ func TestBombFuze(t *testing.T) {
 	roof := dropped(t, roofed, Fuzing("off", "instant"))
 	if fate := fallen(&roof, Step, roofed.Environment, &roofed.World); fate != Burst || math.Abs(roof.Impact.Y-30) > 0.05 {
 		t.Errorf("over the hangar: fate %d at %v, want a burst on its 30 m roof", fate, roof.Impact)
+	}
+}
+
+// TestSensed: each bomb's sensor fires at its own preset, somewhere in the
+// DSU-33D/B's 14 to 26 ft about the nominal 20 ft, the whole span in use, the
+// same for a seed and a number however often asked, and another for another
+// seed or another bomb.
+func TestSensed(t *testing.T) {
+	const feet = 0.3048
+	low, high, sum := math.Inf(1), math.Inf(-1), 0.0
+	for number := uint64(1); number <= 2000; number++ {
+		h := Sensed(7, number)
+		if h != Sensed(7, number) {
+			t.Fatalf("bomb %d: two answers", number)
+		}
+		low, high, sum = math.Min(low, h), math.Max(high, h), sum+h
+	}
+	if low < 14*feet || high > 26*feet || low > 14.2*feet || high < 25.8*feet {
+		t.Errorf("heights from %.2f to %.2f ft, want the span of 14 to 26", low/feet, high/feet)
+	}
+	if mean := sum / 2000; math.Abs(mean-Proximity) > 0.1 {
+		t.Errorf("mean height %.3f m, want about the nominal %.3f", mean, Proximity)
+	}
+	if Sensed(7, 1) == Sensed(7, 2) || Sensed(7, 1) == Sensed(8, 1) {
+		t.Errorf("one height for two bombs or two matches: %v, %v, %v", Sensed(7, 1), Sensed(7, 2), Sensed(8, 1))
+	}
+}
+
+// TestBombProximity: a bomb fuzed for proximity bursts in the air at its own
+// sensor's height over what lies under it, the sea, higher ground or a roof,
+// where an impact fuze would have carried on to meet it; released too low to
+// arm it falls on, a dud on the sea; armed only once inside that height it
+// bursts where it is then; and the aiming's prediction ends at a burst at the
+// nominal height, not that bomb's own.
+func TestBombProximity(t *testing.T) {
+	high := bomber(t, 3000, 250, flight.World{Sea: 0})
+	fuze := Fuzing("off", "proximity")
+	sensed := Sensed(7, 9) // the bomber's seed and the number dropped gives its bombs
+	if math.Abs(sensed-Proximity) < 0.3 {
+		t.Fatalf("this bomb's own height, %.3f m, is too near the nominal to tell them apart: number it otherwise", sensed)
+	}
+	struck := dropped(t, high, Fuzing("off", "instant"))
+	fallen(&struck, Step, high.Environment, &high.World)
+	b := dropped(t, high, fuze)
+	if fate := fallen(&b, Step, high.Environment, &high.World); fate != Burst {
+		t.Fatalf("over the sea: fate %d, want a burst", fate)
+	}
+	if altitude := scene.Altitude(b.Impact); math.Abs(altitude-sensed) > 0.02 || b.Fuze.Height != sensed {
+		t.Errorf("over the sea: burst %.3f m up fuzed for %.3f m, want its own sensor's %.3f m", altitude, b.Fuze.Height, sensed)
+	}
+	if !b.Aloft || !b.Armed() || b.Position != b.Impact || b.Struck >= struck.Struck || struck.Aloft {
+		t.Errorf("over the sea: aloft %v, armed %v, at %v having burst at %v after %.4f s (an impact fuze met the sea after %.4f s, aloft %v)",
+			b.Aloft, b.Armed(), b.Position, b.Impact, b.Struck, struck.Struck, struck.Aloft)
+	}
+	if cloud := Explode(&b, high.Environment); cloud.Surface || cloud.Point != b.Impact {
+		t.Errorf("its cloud: on the surface %v, at %v", cloud.Surface, cloud.Point)
+	}
+	raised := dropped(t, high, fuze)
+	if fate := fallen(&raised, Step, high.Environment, Level(400)); fate != Burst || math.Abs(scene.Altitude(raised.Impact)-400-sensed) > 0.02 {
+		t.Errorf("over ground 400 m up: fate %d, burst %.3f m up", fate, scene.Altitude(raised.Impact))
+	}
+	at := struck.Impact
+	built := flight.World{Sea: 0, Prisms: []flight.Prism{{Outline: []flight.Vec3{{X: at.X - 50, Z: at.Z - 50}, {X: at.X + 50, Z: at.Z - 50}, {X: at.X + 50, Z: at.Z + 50}, {X: at.X - 50, Z: at.Z + 50}}, Top: 30}}}
+	roofed := bomber(t, 3000, 250, built)
+	roof := dropped(t, roofed, fuze)
+	if fate := fallen(&roof, Step, roofed.Environment, &roofed.World); fate != Burst || math.Abs(roof.Impact.Y-30-sensed) > 0.05 {
+		t.Errorf("over the hangar: fate %d at %v, want a burst %.1f m over its 30 m roof", fate, roof.Impact, sensed)
+	}
+	low := bomber(t, 60, 250, flight.World{Sea: 0})
+	early := dropped(t, low, fuze)
+	if fate := fallen(&early, Step, low.Environment, &low.World); fate != Dud || early.Aloft || math.Abs(scene.Altitude(early.Impact)) > 0.02 {
+		t.Errorf("from 60 m: fate %d, aloft %v, %.3f m up; want a dud on the sea", fate, early.Aloft, scene.Altitude(early.Impact))
+	}
+	// Armed on its second step, 3 m over the sea and well inside the height.
+	late := dropped(t, high, Fuze{Live: true, Arm: 2 * Step, Height: Proximity})
+	late.Position, late.Velocity = flight.Vec3{Y: 3}, flight.Vec3{}
+	if fate := Fall(&late, Step, high.Environment, &high.World); fate != Falling || late.Met {
+		t.Fatalf("a step before it arms: fate %d, met %v", fate, late.Met)
+	}
+	if fate := Fall(&late, Step, high.Environment, &high.World); fate != Burst || !late.Armed() || !late.Aloft || late.Struck != 2*Step || late.Impact != late.Position || late.Impact.Y < 2.9 {
+		t.Errorf("on the step it arms: fate %d, armed %v, aloft %v, after %v s at %v", fate, late.Armed(), late.Aloft, late.Struck, late.Impact)
+	}
+	point, store, _ := high.Airframe.Resolve("blu1112")
+	predicted, ok := Predict(high, point, store, fuze, Level(400))
+	flown := dropped(t, high, fuze)
+	fallen(&flown, Step, high.Environment, Level(400))
+	if !ok || !predicted.Armed() || predicted.Fuze.Height != Proximity || math.Abs(scene.Altitude(predicted.Impact)-400-Proximity) > 0.02 {
+		t.Errorf("predicted onto a level at 400 m: %v, armed %v, fuzed for %.3f m, %.3f m up after %v s",
+			ok, predicted.Armed(), predicted.Fuze.Height, scene.Altitude(predicted.Impact), predicted.Struck)
+	}
+	if gap := predicted.Impact.Subtract(flown.Impact).Length(); math.Abs(scene.Altitude(flown.Impact)-400-sensed) > 0.02 || gap > 25 {
+		t.Errorf("the release burst %.3f m over the level, %.1f m from the prediction; want its own %.3f m and a burst near it", scene.Altitude(flown.Impact)-400, gap, sensed)
 	}
 }
 

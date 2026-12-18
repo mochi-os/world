@@ -146,15 +146,16 @@ func build() *flight.Airframe {
 		{Name: "shoulder", Offset: flight.Vec3{Y: 0.13}, Mass: 41, Area: 0.01},
 		// The BLU-111A/B (#20): the Navy's thermally coated Mk 82, 500 lb
 		// class. 241 kg assembled (the Mk 82's 531 lb; the BLU-111/B body
-		// alone is 481 lb), 2.21 m long and 0.273 m across (Wikipedia, Mark
-		// 82 bomb), hung on the pylon's BRU-32 with its axis 0.07 m below a
+		// alone is 481 lb) and 0.273 m across (Wikipedia, Mark 82 bomb), 2.27 m
+		// long from its DSU-33's tip to its fin's end (its drawn model's points
+		// file), hung on the pylon's BRU-32 with its axis 0.07 m below a
 		// round's, the difference in their radii. Drag about its 0.059 m²
 		// face with the conical fin and the rack, an estimate: no public
 		// figure. Under the wing it engages R-LIM as a tank does (NATOPS
 		// 2.8.4.5.15: wing pylon mounted air-to-ground stores). Inert to a hit
 		// until a carried bomb has its own damage (#42): its 89 kg of PBXN-109
 		// is the burst's.
-		{Name: "blu111", Offset: flight.Vec3{Y: -0.07}, Mass: 241, Area: 0.03, Length: 2.21, Radius: 0.137, Limit: struct{ Roll bool }{Roll: true}},
+		{Name: "blu111", Offset: flight.Vec3{Y: -0.07}, Mass: 241, Area: 0.03, Length: 2.27, Radius: 0.137, Limit: struct{ Roll bool }{Roll: true}},
 		// The fixtures. The wing stations' single launcher and the LAU-115
 		// with a LAU-127 each side for two rounds; the inboard pylon alone;
 		// the centreline pylon; the cheeks' LAU-116 ejector.
