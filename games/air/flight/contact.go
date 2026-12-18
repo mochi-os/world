@@ -21,6 +21,84 @@ type World struct {
 	Carrier *Carrier // nil for pure-airfield sessions
 	Prisms  []Prism  // buildings, the carrier's island: solids the probes must not meet
 	Posts   []Post   // masts and lights
+	Craters []Crater // bombs' craters in the ground, left for the whole match (Dig)
+}
+
+// Crater is a bomb's crater in the ground, in the chart: a bowl Radius across
+// at the ground's level and Depth deep at its middle, its lip thrown up round
+// it. The ground under a wheel or a skid follows it, paved or soft, so a jet
+// rolling into one at speed strikes its far wall hard enough to break its gear
+// (events.go), and a cratered runway is closed where it lies.
+type Crater struct {
+	Position Vec3 // its middle, x/z
+	Radius   float64
+	Depth    float64
+}
+
+// lip is a crater's rim's height over the ground as a share of its depth, and
+// spread how far out past its radius the rim falls back to the ground, as a
+// share of the radius: a bomb's crater in soil throws a lip about a quarter of
+// its depth high (ours: no public source gives a bomb's).
+const (
+	lip    = 0.25
+	spread = 0.5
+)
+
+// dip is how far the ground at a chart point stands above (+) or below (-) its
+// own level for the craters in it: inside a bowl, the deepest bowl there, a
+// paraboloid from Depth down at the middle up to the lip at the edge; else the
+// highest lip, falling to nothing at spread past the edge.
+func (w *World) dip(q Vec3) float64 {
+	bowl, rim, inside := 0.0, 0.0, false
+	for k := range w.Craters {
+		c := &w.Craters[k]
+		dx, dz := q.X-c.Position.X, q.Z-c.Position.Z
+		reach := c.Radius * (1 + spread)
+		if dx*dx+dz*dz >= reach*reach || c.Radius <= 0 {
+			continue
+		}
+		r := math.Sqrt(dx*dx+dz*dz) / c.Radius
+		if r < 1 {
+			h := -c.Depth + (c.Depth+lip*c.Depth)*r*r
+			if !inside || h < bowl {
+				bowl, inside = h, true
+			}
+			continue
+		}
+		t := 1 - (r-1)/spread
+		rim = math.Max(rim, lip*c.Depth*t*t)
+	}
+	if inside {
+		return bowl
+	}
+	return rim
+}
+
+// rise is how far the craters lift the ground from a point of the caller's
+// frame to the point ahead of it, m: none without craters.
+func (w *World) rise(p, ahead Vec3, place Rigid) float64 {
+	if len(w.Craters) == 0 {
+		return 0
+	}
+	return w.dip(place.Point(p.Add(ahead))) - w.dip(place.Point(p))
+}
+
+// Dig leaves a crater where a burst on the ground at p in the caller's frame
+// met it, at time t: on land, paved or soft, where the burst is at the ground
+// (within a metre of it), and not on the deck, a roof or at sea. Answers the
+// crater, in the chart, and whether one was left.
+func (w *World) Dig(p Vec3, t float64, place Rigid, radius, depth float64) (Crater, bool) {
+	if radius <= 0 || depth <= 0 {
+		return Crater{}, false
+	}
+	height, kind, _, found := w.under(p, t, place)
+	if !found || kind == Deck || math.Abs(p.Y-height) > 1 {
+		return Crater{}, false
+	}
+	q := place.Point(p)
+	c := Crater{Position: Vec3{X: q.X, Z: q.Z}, Radius: radius, Depth: depth}
+	w.Craters = append(w.Craters, c)
+	return c, true
 }
 
 // Prism is a building: a solid over its footprint polygon up to Top, from
@@ -357,11 +435,11 @@ func (w *World) under(p Vec3, t float64, place Rigid) (float64, int, Vec3, bool)
 			ox := dx - f*ex
 			oz := dz - f*ez
 			if ox*ox+oz*oz <= strip.Width*strip.Width/4 {
-				return p.Y - (q.Y - field.Height), Paved, Vec3{}, true
+				return p.Y - (q.Y - field.Height - w.dip(q)), Paved, Vec3{}, true
 			}
 		}
 		if len(field.Coast) > 2 && inside(q, field.Coast) {
-			return p.Y - (q.Y - field.Height), Soft, Vec3{}, true
+			return p.Y - (q.Y - field.Height - w.dip(q)), Soft, Vec3{}, true
 		}
 	}
 	return 0, 0, Vec3{}, false

@@ -31,9 +31,10 @@ var (
 )
 
 // bomb_record is the words bomb_fall gives each bomb: its number, position,
-// velocity, fate (0 falling, 1 burst, 2 dud) and whether it met something in
-// the air (a jet it struck) rather than the ground or the sea.
-const bomb_record = 9
+// velocity, fate (0 falling, 1 burst, 2 dud), whether it met something in the
+// air (a jet it struck) rather than the ground or the sea, and the crater its
+// burst dug in the ground (#40), its radius and depth, m (0 for none).
+const bomb_record = 11
 
 // bomb_copies is the most bombs in their fall the client flies before
 // bomb_copy refuses another: as many as a bomb_fall the page sizes for
@@ -152,6 +153,14 @@ func bomb_fall(this js.Value, arguments []js.Value) any {
 			b := &falling[k]
 			fate := battle.Fall(b, dt, model.Environment, &model.World)
 			record := [bomb_record]float64{float64(b.Number), b.Position.X, b.Position.Y, b.Position.Z, b.Velocity.X, b.Velocity.Y, b.Velocity.Z, float64(fate), flag(b.Aloft)}
+			if fate == battle.Burst && b.Fuze.Live {
+				// single player's own bomb, on the ground: its crater in the
+				// world the jet rolls on (a match's copy is safe, the server's)
+				radius, depth := battle.Excavated(b)
+				if _, dug := model.World.Dig(b.Impact, b.Released+b.Struck, model.Environment.Placement(), radius, depth); dug {
+					record[9], record[10] = radius, depth
+				}
+			}
 			switch {
 			case fate != battle.Falling:
 				owed = bomb_tell(record[:], room, owed)

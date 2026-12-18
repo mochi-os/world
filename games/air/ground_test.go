@@ -599,3 +599,40 @@ func TestBombFragsItsBomber(t *testing.T) {
 		t.Errorf("strikes on the bomber from its own bomb in twenty level releases at 250 m/s: from 160 m %d, from 400 m %d", low, high)
 	}
 }
+
+// TestBombDigsCrater: a bomb bursting on a runway digs its crater (#40) into
+// the match's world and every jet's copy of it, names it in its burst, and
+// keeps it for a joiner's welcome; one bursting over the sea digs none.
+func TestBombDigsCrater(t *testing.T) {
+	i := build(t, "furball", map[string]any{"ground": true}, 2)
+	field := i.chart.world.Fields[0]
+	strip := field.Strips[0]
+	charted := flight.Vec3{X: (strip.A.X + strip.B.X) / 2, Y: field.Height + 1, Z: (strip.A.Z + strip.B.Z) / 2}
+	back := flight.Between(i.environment.Charted(), i.environment.Theatre())
+	drop := func(at flight.Vec3) []map[string]any {
+		down := i.environment.Theatre().Up(at).Scale(-40)
+		i.bombs = append(i.bombs, battle.Bomb{Position: at, Velocity: down, Store: "blu111", Mass: 230, Area: 0.06, Number: uint64(len(i.craters) + 9), Up: down.Scale(-1.0 / 40), Fuze: battle.Fuze{Live: true}})
+		var bursts []map[string]any
+		for tick := 0; tick < 60*5 && len(bursts) == 0; tick++ {
+			i.plunge(1.0 / 60)
+			bursts = kinds(i, "burst")
+		}
+		return bursts
+	}
+	bursts := drop(back.Point(charted))
+	if len(bursts) != 1 || bursts[0]["crater"] == nil {
+		t.Fatalf("a burst on the runway: %v", bursts)
+	}
+	if len(i.chart.world.Craters) != 1 || len(i.craters) != 1 {
+		t.Fatalf("the match holds %d craters, the welcome %d, want 1", len(i.chart.world.Craters), len(i.craters))
+	}
+	for slot, a := range i.aircraft {
+		if len(a.model.World.Craters) != 1 {
+			t.Errorf("slot %d's world holds %d craters, want 1", slot, len(a.model.World.Craters))
+		}
+	}
+	sea, _, _ := below(i)
+	if bursts := drop(sea.Add(i.environment.Theatre().Up(sea).Scale(1))); len(bursts) != 1 || bursts[0]["crater"] != nil || len(i.craters) != 1 {
+		t.Fatalf("a burst at sea: %v, craters %d", bursts, len(i.craters))
+	}
+}

@@ -739,6 +739,7 @@ type instance struct {
 	flying   []*missile
 	rounds   []battle.Round // gun rounds in flight: spawned by guns(), flown and resolved by fly() (#real-TOF)
 	bombs    []battle.Bomb  // bombs in their fall: released by release(), flown and burst by plunge() (#36)
+	craters  [][5]float64   // the bombs' craters (#40), for the welcome: each where it burst in the match's frame, its radius and depth
 	clouds   []battle.Cloud // bombs' bursts spreading out: left by plunge(), resolved against every jet by spread() (#33)
 	wrecks   []*wreck
 	downed   uint8 // the last wreck's number (down): 1-255, wrapping back to 1
@@ -1178,7 +1179,8 @@ func (i *instance) Join(player game.Player) (map[string]any, error) {
 	}
 	waiting := i.mode == "joust" && !i.started
 	welcome := map[string]any{"state": state_payload(a.model), "model": flight.Version, "aircraft": kind, "waiting": waiting, "mode": i.mode, "roster": roster,
-		"map": map[string]any{"name": i.chart.name, "hash": i.chart.hash}, "ship": i.voyage(), "wind": []float64{i.environment.Wind.X, i.environment.Wind.Y, i.environment.Wind.Z}}
+		"map": map[string]any{"name": i.chart.name, "hash": i.chart.hash}, "ship": i.voyage(), "wind": []float64{i.environment.Wind.X, i.environment.Wind.Y, i.environment.Wind.Z},
+		"craters": i.craters}
 	if i.mode == "teams" {
 		welcome["team"] = team
 		welcome["score"] = map[string]any{"red": i.score["red"], "blue": i.score["blue"]}
@@ -2189,13 +2191,35 @@ func (i *instance) plunge(dt float64) {
 			kept = append(kept, *b)
 			continue
 		}
+		event := map[string]any{"kind": "burst", "slot": b.Shooter, "number": b.Number, "store": b.Store,
+			"position": []float64{b.Position.X, b.Position.Y, b.Position.Z}, "dud": fate == battle.Dud, "aloft": b.Aloft}
 		if fate == battle.Burst {
 			i.clouds = append(i.clouds, battle.Explode(b, i.environment))
+			if crater := i.dig(b); crater != nil {
+				event["crater"] = crater
+			}
 		}
-		i.events = append(i.events, map[string]any{"kind": "burst", "slot": b.Shooter, "number": b.Number, "store": b.Store,
-			"position": []float64{b.Position.X, b.Position.Y, b.Position.Z}, "dud": fate == battle.Dud, "aloft": b.Aloft})
+		i.events = append(i.events, event)
 	}
 	i.bombs = kept
+}
+
+// dig leaves the crater a bomb's burst on the ground digs (#40), in the
+// match's world and every jet's copy of it, kept for the whole match and
+// named in each joiner's welcome: its radius and depth, m, or nil where it
+// left none (in the air, at sea, on the deck or a roof).
+func (i *instance) dig(b *battle.Bomb) []float64 {
+	radius, depth := battle.Excavated(b)
+	if _, dug := i.chart.world.Dig(b.Impact, b.Released+b.Struck, i.environment.Placement(), radius, depth); !dug {
+		return nil
+	}
+	for _, a := range i.aircraft {
+		if a != nil && a.model != nil {
+			a.model.World.Craters = i.chart.world.Craters
+		}
+	}
+	i.craters = append(i.craters, [5]float64{b.Impact.X, b.Impact.Y, b.Impact.Z, radius, depth})
+	return []float64{radius, depth}
 }
 
 // smash tests the step a falling bomb has just flown against every living jet

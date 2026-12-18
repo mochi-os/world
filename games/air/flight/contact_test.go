@@ -668,3 +668,35 @@ func TestSurfaceIgnoresTheSky(t *testing.T) {
 		}
 	}
 }
+
+// TestCraterDug: Dig leaves a crater only for a burst on the ground, not in
+// the air or at sea, and the ground under a point follows it: its middle
+// Depth below the runway, its lip raised past the edge, level beyond it.
+func TestCraterDug(t *testing.T) {
+	w := World{Sea: -10, Fields: []Field{{Strips: []Strip{{A: Vec3{X: -2000}, B: Vec3{X: 4000}, Width: 60}}, Coast: []Vec3{{X: -3000, Z: -500}, {X: 5000, Z: -500}, {X: 5000, Z: 500}, {X: -3000, Z: 500}}}}}
+	if _, dug := w.Dig(Vec3{X: 100, Y: 30}, 0, Identity, 2, 1.3); dug {
+		t.Fatal("a burst 30 m up dug a crater")
+	}
+	if _, dug := w.Dig(Vec3{X: 100, Z: 5000}, 0, Identity, 2, 1.3); dug {
+		t.Fatal("a burst at sea dug a crater")
+	}
+	if _, dug := w.Dig(Vec3{X: 100}, 0, Identity, 2, 1.3); !dug || len(w.Craters) != 1 {
+		t.Fatalf("a burst on the runway dug no crater: %v", w.Craters)
+	}
+	if _, dug := w.Dig(Vec3{X: 300, Z: 200}, 0, Identity, 2, 1.3); !dug {
+		t.Fatal("a burst on soft ground dug no crater")
+	}
+	ground := func(x float64) float64 {
+		height, _, _, _ := w.under(Vec3{X: x}, 0, Identity)
+		return height
+	}
+	if middle := ground(100); math.Abs(middle+1.3) > 1e-9 {
+		t.Fatalf("the crater's middle stands at %.3f m, want -1.3", middle)
+	}
+	if lip := ground(102.5); lip <= 0 {
+		t.Fatalf("its lip, past the edge, stands at %.3f m: thrown up, it must rise", lip)
+	}
+	if beyond := ground(104); beyond != 0 {
+		t.Fatalf("the runway past the lip stands at %.3f m, want 0", beyond)
+	}
+}

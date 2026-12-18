@@ -319,6 +319,35 @@ func TestHardLandingWounds(t *testing.T) {
 	}
 }
 
+// TestCraterBreaksGear: a BLU-111's contact crater (4 m across, 1.3 m deep) on
+// the runway ahead closes it (#40): a jet rolling into it at speed on its take-off roll
+// strikes its far wall hard enough to fold a leg, one crawling through at
+// taxi speed comes out whole, and an unbroken runway does the jet no harm.
+func TestCraterBreaksGear(t *testing.T) {
+	roll := func(speed float64, crater bool) float64 {
+		m := runway(0, speed)
+		if crater {
+			m.World.Craters = []flight.Crater{{Position: flight.Vec3{X: 150}, Radius: 2, Depth: 1.3}}
+		}
+		for i := 0; i < 240*4; i++ {
+			m.Step(flight.Inputs{Gear: true})
+			if crater && speed > 50 && i%6 == 0 && m.State.Position.X > 130 && m.State.Position.X < 170 {
+				t.Logf("x %.2f y %.3f vy %.2f wow %v gear %v", m.State.Position.X, m.State.Position.Y, m.State.Velocity.Y, m.State.Gear.Wow, m.State.Damage.Gear)
+			}
+		}
+		return worst(m)
+	}
+	if d := roll(60, false); d != 0 {
+		t.Fatalf("a clear runway at 60 m/s wounded the gear: damage %.2f", d)
+	}
+	if d := roll(60, true); d <= flight.GearCollapse {
+		t.Fatalf("a crater met at 60 m/s must fold a leg: damage %.2f", d)
+	}
+	if d := roll(3, true); d > flight.GearTyre {
+		t.Fatalf("a crater crawled through at 3 m/s blew a tyre: damage %.2f", d)
+	}
+}
+
 // TestBlownTyreVeers: a blown main drags its side — the rollout pulls
 // toward the wounded leg, mirror-symmetric.
 func TestBlownTyreVeers(t *testing.T) {

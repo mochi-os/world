@@ -476,3 +476,25 @@ func TestBombEscape(t *testing.T) {
 		t.Errorf("a bomb that meets nothing: clear by %v, low %v", never, low)
 	}
 }
+
+// TestExcavated: a BLU-111 bursting on the ground digs 4 m across and 1.3 m
+// deep on contact, a delay fuze's twice as wide and deeper, and a bomb that
+// burst in the air or fell dead digs nothing (#40).
+func TestExcavated(t *testing.T) {
+	dig := func(fuze Fuze, aloft bool) (float64, float64) {
+		return Excavated(&Bomb{Store: "blu111", Fuze: fuze, Aloft: aloft})
+	}
+	contact, deep := Fuze{Live: true}, Fuze{Live: true, Delay: 0.025}
+	if r, d := dig(contact, false); math.Abs(2*r-4) > 0.1 || math.Abs(d-1.3) > 0.05 {
+		t.Fatalf("a contact burst dug %.2f m across and %.2f m deep, want 4 and 1.3", 2*r, d)
+	}
+	if r, d := dig(deep, false); math.Abs(2*r-8) > 0.1 || math.Abs(d-3) > 0.05 {
+		t.Fatalf("a delayed burst dug %.2f m across and %.2f m deep, want 8 and 3", 2*r, d)
+	}
+	if r, _ := dig(contact, true); r != 0 {
+		t.Fatalf("a burst in the air dug %.2f m", r)
+	}
+	if r, _ := dig(Fuze{}, false); r != 0 {
+		t.Fatalf("a dud dug %.2f m", r)
+	}
+}

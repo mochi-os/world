@@ -137,6 +137,24 @@ func Fuzing(mechanical, electronic string) Fuze {
 	return Fuze{Live: true, Arm: Arming, Delay: delay}
 }
 
+// Excavated is the crater a bomb bursting on the ground leaves, m: its radius
+// at the ground's level and its depth. A contact burst (an instant fuze, or
+// the tail fuze on impact) scoops a shallow bowl; a delay lets the bomb bury
+// itself first and throw out far more. Both grow with the cube root of the
+// charge, as a blast's reach does. No public source found gives a Mk 82's
+// crater: ours, a BLU-111's 4 m across and 1.3 m deep on contact, 8 m and
+// 3 m with a delay.
+func Excavated(b *Bomb) (radius, depth float64) {
+	if !b.Fuze.Live || b.Aloft {
+		return 0, 0
+	}
+	scale := math.Cbrt(Bombs[b.Store].Charge)
+	if b.Fuze.Delay > 0 {
+		return 0.9 * scale, 0.67 * scale
+	}
+	return 0.45 * scale, 0.3 * scale
+}
+
 // Ejection is the push the rack's ejector gives a released store away from
 // the airframe, m/s. No public source gives the BRU-32's; this is the push a
 // jettisoned store leaves with (apps/air separate_debris).

@@ -106,6 +106,11 @@ func (m *Model) touch(s *State) {
 		wow = true
 		kind = k
 		velocity := s.Velocity.Add(s.Attitude.Rotate(s.Omega.Cross(body))).Subtract(carried)
+		// A crater's far wall rising under the point as it rolls across it
+		// closes on the leg as a sink would.
+		if k != Deck {
+			velocity.Y -= m.World.rise(point, Vec3{X: velocity.X, Z: velocity.Z}.Scale(m.Stride()), m.place) / m.Stride()
+		}
 		if -velocity.Y > sink {
 			sink = -velocity.Y
 		}
