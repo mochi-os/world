@@ -214,10 +214,17 @@ type Forecast struct {
 // and battery it has left, supported at every step and seeing the target where
 // the track has him, the arrival judged as the ladder judges it. It reads
 // nothing of the round's own seeker: a round on a chaff cloud or flying loose
-// is forecast as though it still flew the datalink.
+// is forecast as though it still flew the datalink. A time that is not a
+// number forecasts nothing, and one outside the battery's life is taken as
+// its nearer end; the flight is counted, so no input flies it past the
+// round's own life (the page's core serves every export from one goroutine).
 func Predict(position flight.Vec3, velocity flight.Vec3, time float64, track Target, environment flight.Environment, clock float64) Forecast {
 	const dt = 0.2
 	forecast := Forecast{Active: -1, Impact: -1}
+	if math.IsNaN(time) || math.IsInf(time, 0) {
+		return forecast
+	}
+	time = math.Min(math.Max(time, 0), Battery)
 	if track.Position.Subtract(position).Length() <= Activation {
 		forecast.Active = 0
 	}
@@ -227,7 +234,7 @@ func Predict(position flight.Vec3, velocity flight.Vec3, time float64, track Tar
 	m.Fuel = math.Max(0, Propellant-Propellant/Burn*time)
 	virtual := track
 	closest, when := math.MaxFloat64, 0.0
-	for flown := 0.0; ; {
+	for flown, steps := 0.0, int(math.Ceil(Battery/dt))+1; steps > 0; steps-- {
 		support := virtual
 		if !m.Step(dt, &support, &virtual) {
 			break

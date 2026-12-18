@@ -602,7 +602,10 @@ func state_refusal(path string, key string, reparse bool, owner string, name str
 // aside where it is and made again from an elevated command prompt, whose
 // directories Administrators own: what the server keeps there, a state
 // directory with its own permissions, is moved back, which keeps them, and
-// only files the operator recognises are copied back, never a directory,
+// only files the operator recognises are written anew, never copied from the
+// directory renamed aside: it stays its owner's, who can still change a file
+// in it after the operator has checked it, and the server moves nothing
+// here, so it has made no copy to name. Nor is a directory copied from it,
 // which a copy would give the permissions of what it is copied into, and
 // which another account could fill with links meanwhile. ren never replaces
 // what is at its new name nor follows a link there; the new name is random,
@@ -621,7 +624,7 @@ func state_renewal(path string, reason string, place int) error {
 		return state_refuse(path, reason, "a drive's root cannot be replaced: use one on another drive, then start Mochi World")
 	}
 	aside := name + "-replaced-" + state_unique()
-	return state_refuse(path, reason, fmt.Sprintf("rename it aside and make it again from an elevated command prompt with: ren \"%s\" \"%s\", then: mkdir \"%s\"; then move back into it, as it is, any state directory of Mochi World's it held, which keeps its permissions, and copy back only files you recognise, never a directory; then start Mochi World", path, aside, path))
+	return state_refuse(path, reason, fmt.Sprintf("rename it aside and make it again from an elevated command prompt with: ren \"%s\" \"%s\", then: mkdir \"%s\"; then move back into it, as it is, any state directory of Mochi World's it held, which keeps its permissions, and write into it anew only the files you recognise, with what they should hold, never copying a file or a directory from the one renamed aside, which the account that owns it can still change; then start Mochi World", path, aside, path))
 }
 
 // state_refused is the refusal of path: reason, what is wrong with it, and
@@ -646,6 +649,7 @@ type state_refused struct {
 	served     bool   // path is a [tls] file, never copied back to its own path
 	operator   bool   // path is world.conf or its default, the server's accounts' own, moved for its permissions or other names
 	frozen     string // the copy of what an operator's file moved held, made beside it in its place (ini_frozen); "" when none was
+	held       bool   // no copy was made because another process held what was moved open for writing (ini_frozen)
 	link       bool   // path is a link or a junction at a configured file's name, which a copy of would read what it leads to (state_step)
 	earlier    bool   // an earlier start moved it into place and ended before naming it (state_recall); path is then only the name it had
 }
@@ -1604,6 +1608,11 @@ type state_files interface {
 	// everything, and never by name: a directory opened only to read its
 	// list, as the walks open each one, is opened again to list it.
 	reopen(node uintptr, path string, access uint32) (uintptr, error)
+	// freeze opens what node, path, a file, has open again, with access, as
+	// reopen does, but sharing only reading: while the new handle is open no
+	// other may write to it, delete it or rename it, and the open fails, as
+	// held says, while another handle that may is open.
+	freeze(node uintptr, path string, access uint32) (uintptr, error)
 	// hold opens name relative to parent with access as open does, but lets
 	// no other open of it ask to delete or rename it while the handle is
 	// open, and fails, as held says, while another handle that may is open:
@@ -2630,6 +2639,8 @@ func state_movable(files state_files, way state_way, directory string, bounds st
 // back to a path any account could read it at, or put a link at before it is
 // copied; with no such directory, the operator is told to choose one only
 // the server's accounts can read, and with no copy, to write the file anew.
+// A refusal of more than one move names each on a line of its own, with
+// where it went and the command that deletes it.
 // No command names anything another account named. The delete is cmd's rmdir /s, run through cmd /c so it reads the
 // same in PowerShell, which removes a link it meets as itself; PowerShell's
 // Remove-Item has followed a junction into what it leads to.
@@ -2641,14 +2652,22 @@ func state_announced(moves []*state_refused) error {
 		deletes = append(deletes, state_deleting(move.place))
 		directories = directories || move.directory
 	}
-	reason := "refused: " + strings.Join(reasons, ", and ")
 	if len(moves) > 1 {
-		back := "delete each with: " + strings.Join(deletes, ", then ") + "; or if you put one there yourself, write it anew from an elevated command prompt, which makes Administrators its owner, with what it should hold, " + state_unchanged
+		// Each move on a line of its own, with where it went and the
+		// command that deletes it, so a refusal cut into parts for the
+		// event log (log_parts) is cut between moves, never inside a path
+		// or a command.
+		back := "delete each with the command on its line below, or if you put one there yourself, write it anew from an elevated command prompt, which makes Administrators its owner, with what it should hold, " + state_unchanged
 		if directories {
 			back += ", or for a directory that is yours, make it again from an elevated command prompt and write into it anew only the files you recognise"
 		}
-		return state_refuse(moves[0].path, reason, "Mochi World moved them, in that order, into "+strings.Join(places, ", ")+", which only SYSTEM, Administrators and the server's accounts can change: "+back+"; then start Mochi World")
+		lines := []string{}
+		for i := range moves {
+			lines = append(lines, reasons[i]+"; moved into "+places[i]+"; delete it with: "+deletes[i])
+		}
+		return state_refuse(moves[0].path, "refused: Mochi World moved out what is not the server's, in this order, each into a directory of its own, which only SYSTEM, Administrators and the server's accounts can change", back+"; then start Mochi World:\n"+strings.Join(lines, "\n"))
 	}
+	reason := "refused: " + reasons[0]
 	move := moves[0]
 	if move.operator {
 		// The operator's own: what it held, copied by the server beside
@@ -2658,6 +2677,9 @@ func state_announced(moves []*state_refused) error {
 		// original keeps its own list and every handle open to it, so it
 		// is never what the operator copies; and with no copy, as when what
 		// was moved was not a regular file, no copy is named.
+		if move.frozen == "" && move.held {
+			return state_refuse(move.path, reason, fmt.Sprintf("Mochi World moved what was there into %s, which only SYSTEM, Administrators and the server's accounts can change, but %swrite %s anew from an elevated cmd prompt with what it should hold; then start Mochi World", places[0], state_uncopied(move), move.path))
+		}
 		if move.frozen == "" {
 			return state_refuse(move.path, reason, fmt.Sprintf("Mochi World moved what was there into %s, which only SYSTEM, Administrators and the server's accounts can change, but it was not a regular file, or could not be copied, so no copy is named: write %s anew from an elevated cmd prompt with what it should hold; then start Mochi World", places[0], move.path))
 		}
@@ -2687,11 +2709,11 @@ func state_announced(moves []*state_refused) error {
 	case move.served && move.frozen != "":
 		restore = fmt.Sprintf("check \"%s\", the copy Mochi World made of what it held, then copy that from an elevated command prompt into a directory only SYSTEM, Administrators and the server's accounts can read, and point the [tls] setting that named it at that copy", move.frozen)
 	case move.served:
-		restore = "copy the file it should be from an elevated command prompt into a directory only SYSTEM, Administrators and the server's accounts can read, such as the [world] data directory, and point the [tls] setting that named it at that copy, " + state_unchanged
+		restore = state_uncopied(move) + "copy the file it should be from an elevated command prompt into a directory only SYSTEM, Administrators and the server's accounts can read, such as the [world] data directory, and point the [tls] setting that named it at that copy, " + state_unchanged
 	case move.configured && move.frozen != "":
 		restore = fmt.Sprintf("check \"%s\", the copy Mochi World made of what it held, then copy that back from an elevated command prompt, which makes Administrators its owner, with: copy \"%s\" \"%s\"", move.frozen, move.frozen, move.path)
 	case move.configured:
-		restore = fmt.Sprintf("write %s anew from an elevated command prompt, which makes Administrators its owner, with what it should hold, %s", move.path, state_unchanged)
+		restore = fmt.Sprintf("%swrite %s anew from an elevated command prompt, which makes Administrators its owner, with what it should hold, %s", state_uncopied(move), move.path, state_unchanged)
 	}
 	yours := "if you put it there yourself"
 	if move.directory {
@@ -2703,6 +2725,16 @@ func state_announced(moves []*state_refused) error {
 // state_unchanged is why a remedy never copies what the server moved out:
 // moved, it keeps its owner, its own list and every handle open to it.
 const state_unchanged = "never copying what was moved, which the account that made it can still change"
+
+// state_uncopied says why move has no copy the server made of it in its
+// place, where it says: another process held it open for writing, so it
+// could not be read whole (ini_frozen); else nothing.
+func state_uncopied(move *state_refused) string {
+	if move.held {
+		return "another process held it open for writing, so no copy of it could be made: "
+	}
+	return ""
+}
 
 // state_deleting is the command that deletes place, a directory the server
 // made for what it moved, and all it holds: cmd's rmdir, which removes a

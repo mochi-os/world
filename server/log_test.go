@@ -237,6 +237,15 @@ func TestLogParts(t *testing.T) {
 		{"one\ntwo\nthree\n", 8, []string{"one\ntwo\n", "three\n"}},
 		{"a line far too long\nshort\n", 8, []string{"a line f", "ar too l", "ong\n", "short\n"}},
 		{"no ending", 4, []string{"no e", "ndin", "g"}},
+		// A line too long for a part is cut after its last clause within it.
+		{"one, two; three", 9, []string{"one, ", "two; ", "three"}},
+		// Never inside a character: é is two bytes, the second past the part.
+		{"abcé", 4, []string{"abc", "é"}},
+		// A refusal of about a hundred moves, held before the log file opens:
+		// a character straddling the event log's bound, and a clause ending
+		// before it.
+		{strings.Repeat("x", log_event_most-1) + "é" + strings.Repeat("z", 10000), log_event_most, []string{strings.Repeat("x", log_event_most-1), "é" + strings.Repeat("z", 10000)}},
+		{strings.Repeat("x", 20000) + ", " + strings.Repeat("y", 9997) + "é" + strings.Repeat("z", 10000), log_event_most, []string{strings.Repeat("x", 20000) + ", ", strings.Repeat("y", 9997) + "é" + strings.Repeat("z", 10000)}},
 	} {
 		got := log_parts(c.text, c.most)
 		if !slices.Equal(got, c.want) || strings.Join(got, "") != c.text {

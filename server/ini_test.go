@@ -80,6 +80,36 @@ func TestBrokenConfigurationIsAnError(t *testing.T) {
 	}
 }
 
+// TestConfigurationValuesKeepCommentMarks: a '#' or ';' within a value is part
+// of it, as in core's mochi.conf. Read as the start of an inline comment it
+// cut a path short with no warning, and the server then locked and moved out
+// what was in a directory the operator never named. A line that starts with
+// one is still a comment.
+func TestConfigurationValuesKeepCommentMarks(t *testing.T) {
+	previous := ini_file
+	t.Cleanup(func() { ini_file = previous })
+	path := filepath.Join(t.TempDir(), "world.conf")
+	content := "# a comment\n; another\n[world]\ndata = C:\\Mochi #2\\world\nname = Bob's #1 server\n[acme]\ncache = D:\\certs;old\\acme\n"
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ini_load(path, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ section, key, want string }{
+		{"world", "data", `C:\Mochi #2\world`},
+		{"world", "name", "Bob's #1 server"},
+		{"acme", "cache", `D:\certs;old\acme`},
+	} {
+		if got := ini_file.Section(c.section).Key(c.key).String(); got != c.want {
+			t.Errorf("[%s] %s = %q, want %q", c.section, c.key, got, c.want)
+		}
+	}
+	if keys := ini_file.Section("").KeyStrings(); len(keys) != 0 {
+		t.Errorf("a full-line comment was read as a key: %v", keys)
+	}
+}
+
 // ini_trusting is ini_check for a file it accepts: a missing file is
 // fs.ErrNotExist, and any other is not refused.
 func ini_trusting(path string) error {
@@ -171,40 +201,12 @@ func TestConfigurationCheckedBeforeItIsRead(t *testing.T) {
 	}
 }
 
-// TestIniRefusal: once state_examine has refused anything but a file or
-// directory on disk, a link or a junction, and an owner state_trusted does
-// not accept, a directory is refused as well, and so is a file with more than
-// one name: a hard link has the owner of the file it names, which a trusted
-// account may own and the account that made the link may write to. Any other
-// file is read.
-func TestIniRefusal(t *testing.T) {
+// TestIniOwnerRefusal: the configuration's owner is judged as for an entry
+// in a state directory. A directory, a link and a file with other names at
+// the configuration's path are TestIniExamine's.
+func TestIniOwnerRefusal(t *testing.T) {
 	state_known(t)
 	path := `C:\ProgramData\Mochi\world.conf`
-	for _, c := range []struct {
-		name       string
-		attributes uint32
-		links      uint32
-		want       string // what the refusal says; "" when accepted
-	}{
-		{"a file", 0x00000020, 1, ""},
-		{"a normal file", 0x00000080, 1, ""},
-		{"a read-only, hidden file", 0x00000001 | 0x00000002 | 0x00000020 | 0x00002000, 1, ""},
-		{"a directory", ini_directory, 1, "refused: " + path + " is a directory"},
-		{"a link", 0x00000020 | ini_reparse, 1, "refused: " + path + " is a link or a junction"},
-		{"a junction", ini_directory | ini_reparse, 1, "refused: " + path + " is a link or a junction"},
-		{"a hard link", 0x00000020, 2, "refused: " + path + " has other names (hard links); remove it and create it again"},
-		{"one of many names", 0x00000080, 7, "refused: " + path + " has other names (hard links); remove it and create it again"},
-	} {
-		err := ini_refusal(path, c.attributes, c.links)
-		if c.want == "" {
-			if err != nil {
-				t.Errorf("%s: refused: %v", c.name, err)
-			}
-		} else if err == nil || err.Error() != c.want {
-			t.Errorf("%s: %v, want %q", c.name, err, c.want)
-		}
-	}
-	// The owner and the link are judged as for an entry in a state directory.
 	other := "S-1-5-21-1004336348-1177238915-682003330-1002"
 	trusted := state_judging(nil, nil).trusted
 	// Another account's is replaced by a copy made from an elevated command

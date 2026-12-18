@@ -13,6 +13,7 @@ package round
 import (
 	"math"
 	"testing"
+	"time"
 
 	"world/games/air/flight"
 )
@@ -431,6 +432,38 @@ func TestPredict(t *testing.T) {
 	spent := Predict(flight.Vec3{Y: 8000}, flight.Vec3{X: 700}, Battery-5, Target{Position: flight.Vec3{X: 30000, Y: 8000}, Velocity: flight.Vec3{X: -250}}, environment, 0)
 	if spent.Active != -1 || spent.Impact != -1 {
 		t.Errorf("a round 5 s from the end of its battery 30 km out is forecast %+v, want neither", spent)
+	}
+}
+
+// TestPredictBounded: the page hands Predict a time since launch it does not
+// check, and the core serves every export from one goroutine. A time that is
+// not a number made the round's life, fuel and position NaN, so no step ended
+// the flight and no miss compared, and the call never returned: it now
+// forecasts nothing. A time before launch is taken as launch, not as a motor
+// fuller than it holds.
+func TestPredictBounded(t *testing.T) {
+	environment := flight.Environment{Frame: scene, Chart: scene}
+	target := Target{Position: flight.Vec3{X: 40000, Y: 8000}, Velocity: flight.Vec3{X: -250}}
+	predict := func(since float64) Forecast {
+		done := make(chan Forecast, 1)
+		go func() { done <- Predict(flight.Vec3{Y: 8000}, flight.Vec3{X: 270}, since, target, environment, 0) }()
+		select {
+		case forecast := <-done:
+			return forecast
+		case <-time.After(10 * time.Second):
+			t.Fatalf("THE POINT: Predict with time %v has not returned after 10 s", since)
+			return Forecast{}
+		}
+	}
+	if forecast := predict(math.NaN()); forecast.Active != -1 || forecast.Impact != -1 {
+		t.Errorf("a time that is not a number is forecast %+v, want neither", forecast)
+	}
+	launch := predict(0)
+	if launch.Active <= 0 || launch.Impact <= 0 {
+		t.Fatalf("CONTROL: the launch forecast is %+v, want both", launch)
+	}
+	if early := predict(-50); early != launch {
+		t.Errorf("a time 50 s before launch is forecast %+v, want the launch's %+v", early, launch)
 	}
 }
 

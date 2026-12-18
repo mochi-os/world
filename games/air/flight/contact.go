@@ -314,7 +314,9 @@ func (w *World) top() float64 {
 // own velocity (a parked jet rides the ship), in the caller's frame: place
 // carries it to the chart, where the map and the ship are. The height is the
 // point's own height less its clearance above the surface, so a caller
-// working level under itself reads the surface beneath it.
+// working level under itself reads the surface beneath it. A point whose y
+// is above the top of the world is answered with none at once: only a
+// caller working level under itself may ask, whose y is a height.
 func (w *World) surface(p Vec3, t float64, place Rigid) (float64, int, Vec3, bool) {
 	if p.Y > w.top()+Reach {
 		// Far above anything in this world. Once every server model flew the
@@ -323,6 +325,13 @@ func (w *World) surface(p Vec3, t float64, place Rigid) (float64, int, Vec3, boo
 		// every island's coastline: two thirds of a 16-expert furball's tick.
 		return 0, 0, Vec3{}, false
 	}
+	return w.under(p, t, place)
+}
+
+// under is surface at any height: what it answers is worked relative to the
+// point, so it holds in any frame, the Earth-centred one included, where a
+// point's y is no height.
+func (w *World) under(p Vec3, t float64, place Rigid) (float64, int, Vec3, bool) {
 	if w.Carrier != nil {
 		local := w.Carrier.local(p, t, place)
 		if local.Y > -12 && local.Y < 25 && math.Abs(local.X) < 180 && math.Abs(local.Z) < 60 {
@@ -363,12 +372,18 @@ func (w *World) surface(p Vec3, t float64, place Rigid) (float64, int, Vec3, boo
 // the ship's island, the ground or the deck under it, or the sea itself, at
 // the altitude frame measures from. Sea is a jet's floor above it, where its
 // flight ends, not the water a store falls into. place carries the point to
-// the chart.
+// the chart. The caller's frame may be the Earth-centred one, as the server's
+// is, where a point's y is no height: whether it is above the top of the world
+// is judged in the chart, where the top is, and the surface under it found
+// at any y (under).
 func (w *World) Meets(p Vec3, t float64, frame Frame, place Rigid) bool {
 	if frame.Altitude(p) <= 0 || w.struck(p, t, place) {
 		return true
 	}
-	height, _, _, found := w.surface(p, t, place)
+	if place.Point(p).Y > w.top()+Reach {
+		return false
+	}
+	height, _, _, found := w.under(p, t, place)
 	return found && p.Y <= height
 }
 

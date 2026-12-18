@@ -39,7 +39,10 @@ func ini_load(path string, installer string, check func(string) error) error {
 			return err
 		}
 	}
-	file, err := goini.Load(path)
+	// No inline comments, as core reads mochi.conf: a ';' or '#' within a
+	// value, a path such as D:\Mochi #2\world, is part of it, not the start of
+	// a comment that would silently cut it short.
+	file, err := goini.LoadSources(goini.LoadOptions{IgnoreInlineComment: true}, path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			info("configuration %s not found, using defaults", path)
@@ -225,8 +228,8 @@ func ini_spelled(path string, installer string, final func(string) (string, erro
 // send the opens elsewhere, and the file is then opened relative to that
 // directory's handle, as itself, and judged through its own handle as the walk
 // judges what is on the way, as a file no other account may write to or
-// replace (state_step), and by ini_refusal; when use.secret is true, a [tls]
-// key, also as one no other account may read (state_secret). A missing file,
+// replace (state_step), and refused if it is a directory; when use.secret is
+// true, a [tls] key, also as one no other account may read (state_secret). A missing file,
 // or directory, is fs.ErrNotExist rather than nothing to refuse, so nothing
 // is read from a path another account may fill between this check and the
 // read. One another account owns is moved by the server, as itself, through
@@ -301,7 +304,7 @@ func ini_examine(files state_files, path string, use ini_examination, judge stat
 		if err := state_evicted(judge, err, handle, name, path); err != nil {
 			return err
 		}
-		refused.frozen = ini_frozen(files, judge.moves, refused.place, name)
+		refused.frozen, refused.held = ini_frozen(files, judge.moves, refused.place, name)
 		return state_proclaimed(judge.moves)
 	}
 	// Other names are judged once the owner is: a hard link has the owner
@@ -310,8 +313,10 @@ func ini_examine(files state_files, path string, use ini_examination, judge stat
 	if object.links > 1 && object.attributes&(ini_directory|ini_reparse) == 0 {
 		return ini_kept(files, state_way{handle: handle, path: directory}, path, fmt.Sprintf("refused: %s has other names (hard links)", path), use, judge)
 	}
-	if err := ini_refusal(path, object.attributes, object.links); err != nil {
-		return err
+	// state_step has refused a link or other reparse point, and a file with
+	// other names has returned above; what is left to refuse is a directory.
+	if object.attributes&ini_directory != 0 {
+		return fmt.Errorf("refused: %s is a directory", path)
 	}
 	if use.secret {
 		var refused *state_refused
@@ -388,7 +393,7 @@ func ini_kept(files state_files, way state_way, path string, reason string, use 
 	if err := state_evicted(judge, refused, way.handle, name, path); err != nil {
 		return err
 	}
-	refused.frozen = ini_frozen(files, judge.moves, refused.place, name)
+	refused.frozen, refused.held = ini_frozen(files, judge.moves, refused.place, name)
 	return state_proclaimed(judge.moves)
 }
 
@@ -400,35 +405,44 @@ func ini_kept(files state_files, way state_way, path string, reason string, use 
 // handle open to it, through which the account the refusal names could
 // change it after the operator checked it. "" when what was moved is not a
 // regular file, as a junction put at its name before the move, whose copy
-// would read what it leads to, or when the copy cannot be made.
-func ini_frozen(files state_files, moves *state_movements, place string, name string) string {
+// would read what it leads to, or when the copy cannot be made. What was
+// moved is read through a handle sharing only reading (freeze), so no
+// process writes to it while it is copied, and one still holding it open
+// for writing refuses that open: no copy is made then, and held says so,
+// for the refusal to tell the operator (state_uncopied).
+func ini_frozen(files state_files, moves *state_movements, place string, name string) (frozen string, held bool) {
 	_, called, err := state_parent(place)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	within, err := files.open(moves.shelter, called, state_control|state_reading)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	defer files.close(within)
 	source, err := files.open(within, name, state_control|state_reading)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	defer files.close(source)
 	if object, err := files.read(source, state_join(place, name), false); err != nil || object.attributes&(ini_directory|ini_reparse) != 0 {
-		return ""
+		return "", false
 	}
-	frozen := name + "-checked"
-	made, err := files.create(within, frozen)
+	still, err := files.freeze(source, state_join(place, name), state_reading)
 	if err != nil {
-		return ""
+		return "", files.held(err)
+	}
+	defer files.close(still)
+	copied := name + "-checked"
+	made, err := files.create(within, copied)
+	if err != nil {
+		return "", false
 	}
 	defer files.close(made)
-	if err := files.copy(source, made); err != nil {
-		return ""
+	if err := files.copy(still, made); err != nil {
+		return "", false
 	}
-	return state_join(place, frozen)
+	return state_join(place, copied), false
 }
 
 // ini_replacing is the remedy for path, a [tls] file the server's accounts
@@ -547,32 +561,11 @@ func ini_absolute(path string) string {
 	return filepath.Clean(path)
 }
 
-// The Windows file attributes ini_refusal reads.
+// The Windows file attributes the server reads.
 const (
 	ini_directory = 0x00000010 // FILE_ATTRIBUTE_DIRECTORY
 	ini_reparse   = 0x00000400 // FILE_ATTRIBUTE_REPARSE_POINT
 )
-
-// ini_refusal is why the server refuses path, world.conf at the installer's
-// path or the default beside it, given attributes, its Windows file
-// attributes, and links, its number of names, once state_step has accepted
-// it as a file or directory on disk that is not a link, has an owner the
-// rules trust and that no other account may change; nil when it may be read.
-// A hard link has the owner of the file it names, which may be one a trusted
-// account owns and the account that made the link may write to, so a file
-// with more than one name is refused.
-func ini_refusal(path string, attributes uint32, links uint32) error {
-	if attributes&ini_reparse != 0 {
-		return state_refusal(path, "", true, "", "", nil, state_below)
-	}
-	if attributes&ini_directory != 0 {
-		return fmt.Errorf("refused: %s is a directory", path)
-	}
-	if links > 1 {
-		return fmt.Errorf("refused: %s has other names (hard links); remove it and create it again", path)
-	}
-	return nil
-}
 
 // ini_value returns the raw value for section/key, honouring the
 // MOCHI_<SECTION>_<KEY> environment override, or "" when unset.

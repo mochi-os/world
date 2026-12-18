@@ -85,10 +85,12 @@ listing id and the optional ACME certificate cache - in
     holding a file another account owns lets
     another account make files in it, so that account could have planted
     it, the server moves the file itself, as itself, into a holding
-    directory beside it (see **[world]** *data*), where its maker can no
-    longer change it, and refuses that start, at once, before any default
-    is used; to keep it, check what it holds, then copy it from an
-    elevated command prompt with the `copy` the refusal names:
+    directory beside it (see **[world]** *data*), copies what it holds
+    there into a new file no other account can change, and refuses that
+    start, at once, before any default is used; to keep it, check that
+    copy, never the file moved, which its maker can still change, then
+    copy it from an elevated command prompt with the `copy` the refusal
+    names:
     *world.conf* back to its path, and a **[tls]** file into the
     **[world]** *data* directory, under a name free there, pointing the
     setting that named it at the copy. Where no other account can make
@@ -113,8 +115,11 @@ listing id and the optional ACME certificate cache - in
     aside and made again from an elevated command prompt,
     `ren "path" "name-replaced-..."`, then `mkdir "path"`; move back into
     it, as it is, any state directory of the server's it held, which keeps
-    its permissions, and copy back only files you recognise, never a
-    directory. `ren` never replaces what is at its new name. The default
+    its permissions, and write into it anew only the files you recognise,
+    with what they should hold, never copying a file or a directory from
+    the one renamed aside, which the account that owns it can still
+    change, after you have checked a file in it too. `ren` never replaces
+    what is at its new name. The default
     path is
     recognised however **-f** spells it, an 8.3 name, a link on the way or a
     **subst** drive included, whether *world.conf* is there yet or not; a
@@ -317,22 +322,33 @@ variable as **MOCHI\_<SECTION>\_<KEY>** (for example
     `cmd /c rmdir /s /q "place"`, which deletes the directory made for it
     and removes a link in it as itself, and reads the same at a command
     prompt and in PowerShell, whose `Remove-Item` has followed junctions;
-    or, if you put it there yourself, copy it back from an elevated command
-    prompt, which makes Administrators its owner. No command names what was
-    moved, whose name another account may have chosen. For *world.conf*
-    the refusal names the `copy` back to its path, and for a **[tls]**
-    file the `copy` into the **[world]** *data* directory as this start
+    or, if you put it there yourself, write it anew from an elevated command
+    prompt, which makes Administrators its owner, with what it should hold.
+    What was moved is never copied back: it keeps its owner, its
+    permissions and every handle open to it, so the account that made it
+    can still change it after you have checked it. No command names what was
+    moved, whose name another account may have chosen. Of *world.conf* or a
+    **[tls]** file the server makes a copy beside what it moved, the
+    file's name with *-checked* added, which no other account can change,
+    and the refusal names that copy, to check, and the `copy` of it:
+    *world.conf* back to its path, and a **[tls]** file into the
+    **[world]** *data* directory as this start
     restricted it, under a name nothing there has, never back to a path
-    other accounts may read or put a link at, and asks you to check what
-    it holds first; when that directory was not restricted, as on a volume
-    that keeps no access lists, it says to copy the file into a directory
-    only SYSTEM, Administrators and the server's accounts can read, and
-    point the setting at it. A directory is never copied back
-    itself, since the copy would carry whatever its maker put in it: copy
-    back only the files you recognise, for the state directory itself into
-    the new one the next start makes (start the server, stop it, copy them,
-    such as *world.id*, and start it again), for one below it into one you
-    make again from an elevated command prompt. The next start goes ahead
+    other accounts may read or put a link at; when that directory was not
+    restricted, as on a volume
+    that keeps no access lists, it says to copy the server's copy into a
+    directory only SYSTEM, Administrators and the server's accounts can
+    read, and point the setting at it. Where the server made no copy, as
+    of what was not a regular file, or of a file another process held open
+    for writing, none is named: the file is written anew, with what it
+    should hold, never copied from what was moved.
+    A directory is never copied back, nor a file out of it, which would
+    bring back whatever its maker put in it: write anew only the files you
+    recognise, with what they should hold, for the state directory itself
+    into the new one the next start makes (start the server, stop it, write
+    them, such as *world.id*, and start it again), for one below it into
+    one you make again from an elevated command prompt. The next start goes
+    ahead
     without it. Delete the holding directory once done with what was moved
     into it. A move that fails because the account the server runs as may
     not delete there is refused: start the server as its service, or

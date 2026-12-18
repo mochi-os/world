@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 type log_writer struct{}
@@ -135,16 +136,28 @@ func log_runs(text string) []log_run {
 const log_event_most = 30000
 
 // log_parts is text cut into parts of at most most bytes, each ending at the
-// end of a line where one ends within it.
+// end of a line where one ends within it, and otherwise after the last "; "
+// or ", " within it, so a line too long for one part is cut between the
+// clauses of a refusal rather than inside a path or a command. No part ends
+// inside a character: a cut that falls within one moves back to its start.
 func log_parts(text string, most int) []string {
 	parts := []string{}
 	for text != "" {
 		part := text
 		if len(part) > most {
-			part = part[:most]
-			if end := strings.LastIndexByte(part, '\n'); end >= 0 {
-				part = part[:end+1]
+			cut := most
+			if end := strings.LastIndexByte(text[:most], '\n'); end >= 0 {
+				cut = end + 1
+			} else if end := max(strings.LastIndex(text[:most], "; "), strings.LastIndex(text[:most], ", ")); end >= 0 {
+				cut = end + 2
 			}
+			for cut > 0 && !utf8.RuneStart(text[cut]) {
+				cut--
+			}
+			if cut == 0 {
+				cut = most // not UTF-8: cut where the bytes run out
+			}
+			part = text[:cut]
 		}
 		parts = append(parts, part)
 		text = text[len(part):]

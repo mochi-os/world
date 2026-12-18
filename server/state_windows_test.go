@@ -535,6 +535,35 @@ func TestStateSystemReopened(t *testing.T) {
 	}
 }
 
+// TestIniFrozenRefusesAFileHeldOpenForWriting: what a configured file moved
+// held is copied through a handle sharing only reading (freeze), so a file
+// another process holds open for writing, which it could change during the
+// copy, is not copied, and is told as held, for the refusal to say so; let
+// go, it is copied.
+func TestIniFrozenRefusesAFileHeldOpenForWriting(t *testing.T) {
+	files := state_system{}
+	dir := t.TempDir()
+	place := filepath.Join(dir, "0")
+	state_test_lay(t, place, map[string]string{"world.conf": "[world]\n"})
+	moves := &state_movements{files: files, shelter: state_test_open(t, dir)}
+	writer, err := os.OpenFile(filepath.Join(place, "world.conf"), os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	if frozen, held := ini_frozen(files, moves, place, "world.conf"); frozen != "" || !held {
+		t.Errorf("THE POINT: a file held open for writing was copied to %q (held %v), want no copy, told as held", frozen, held)
+	}
+	if _, err := os.Lstat(filepath.Join(place, "world.conf-checked")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a copy of a file held open for writing was made: %v", err)
+	}
+	writer.Close()
+	if frozen, held := ini_frozen(files, moves, place, "world.conf"); frozen != filepath.Join(place, "world.conf-checked") || held {
+		t.Errorf("CONTROL: once let go, the file was copied to %q (held %v)", frozen, held)
+	}
+	state_test_holds(t, filepath.Join(place, "world.conf-checked"), "[world]\n")
+}
+
 // TestStateSystemWritable: where Windows cannot ignore the read-only
 // attribute as it deletes, the attribute is cleared first, through a handle
 // reopened from the one the delete holds, never by name; the times are kept.

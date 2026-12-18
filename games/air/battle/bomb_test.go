@@ -287,7 +287,7 @@ func TestBombFuze(t *testing.T) {
 func TestBombCarry(t *testing.T) {
 	m := bomber(t, 2500, 240, flight.World{Sea: 0})
 	here := dropped(t, m, Fuzing("off", "instant"))
-	other := flight.Tangent(28.5, -177.0)
+	other := flight.Tangent(28.5*math.Pi/180, -177.0*math.Pi/180) // half a degree from the scene at Midway
 	motion := flight.Between(scene, other)
 	there := here
 	there.Carry(motion)

@@ -157,7 +157,7 @@ func ini_final(path string) (string, error) {
 // renaming it, and fails with fs.ErrExist when anything is at path already:
 // without MOVEFILE_REPLACE_EXISTING the rename never replaces. A crash leaves
 // one name or the other, never a configuration half written, nor two names
-// for one file, which ini_refusal would refuse.
+// for one file, which ini_examine would refuse.
 func ini_place(temporary string, path string) error {
 	from, err := windows.UTF16PtrFromString(temporary)
 	if err != nil {
@@ -828,6 +828,23 @@ func (state_system) reopen(node uintptr, path string, access uint32) (uintptr, e
 		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT)
 	if windows.Handle(handle) == windows.InvalidHandle {
 		return 0, fmt.Errorf("open %s again: %w", path, err)
+	}
+	return handle, nil
+}
+
+// freeze opens through ReOpenFile, as itself, sharing only reading: Windows
+// refuses, as a sharing violation, any open that would write to it, delete
+// it or rename it while the handle is open, and this open while one that may
+// is open.
+func (state_system) freeze(node uintptr, path string, access uint32) (uintptr, error) {
+	if err := state_reopen.Find(); err != nil {
+		return 0, err
+	}
+	handle, _, err := state_reopen.Call(node, uintptr(access|windows.SYNCHRONIZE|windows.FILE_READ_ATTRIBUTES),
+		windows.FILE_SHARE_READ,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT)
+	if windows.Handle(handle) == windows.InvalidHandle {
+		return 0, fmt.Errorf("open %s again sharing only reading: %w", path, err)
 	}
 	return handle, nil
 }

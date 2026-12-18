@@ -83,3 +83,45 @@ func TestMeets(t *testing.T) {
 		}
 	}
 }
+
+// TestMeetsEarthCentred: the server asks Meets in the Earth-centred frame
+// (battle.Fall with the environment's own), where a point's y is no height.
+// Read as one, a chart whose Earth y is above the top of the world, as it is
+// everywhere east of Greenwich short of the antimeridian, had every lookup
+// skipped, and a store fell through the ground and the deck to the sea where
+// the browser, flying the chart's own frame, met them.
+func TestMeetsEarthCentred(t *testing.T) {
+	east := Tangent(scene.Latitude, -scene.Longitude) // the scene mirrored east of Greenwich
+	if east.Centred(Vec3{}).Y < 1000 {
+		t.Fatalf("CONTROL: the mirrored chart's Earth y is %.0f m, want it far above the world", east.Centred(Vec3{}).Y)
+	}
+	for _, chart := range []Frame{scene, east} {
+		w := built()
+		w.Sea = 3
+		w.Carrier.Chart = chart
+		own := Environment{Frame: chart, Chart: chart}.Placement()
+		earth := Environment{Frame: Earth, Chart: chart}.Placement()
+		for _, c := range []struct {
+			name  string
+			point Vec3
+			met   bool
+		}{
+			{"inside the hangar", Vec3{X: 1000, Y: 20, Z: 1000}, true},
+			{"over the hangar's roof", Vec3{X: 1000, Y: 35, Z: 1000}, false},
+			{"under the island's ground", Vec3{X: 0, Y: 3, Z: 7500}, true},
+			{"over the island's ground", Vec3{X: 0, Y: 4, Z: 7500}, false},
+			{"in the runway's slab", Vec3{X: 0, Y: 2.5, Z: 8000}, true},
+			{"over the runway", Vec3{X: 0, Y: 5, Z: 8000}, false},
+			{"under the deck", Vec3{X: 0, Y: 18.5, Z: 0}, true},
+			{"over the deck", Vec3{X: 0, Y: 19.5, Z: 0}, false},
+			{"high over the runway", Vec3{X: 0, Y: 5000, Z: 8000}, false},
+		} {
+			if met := w.Meets(c.point, 0, chart, own); met != c.met {
+				t.Errorf("CONTROL: chart at Earth y %.0f km, %s: met %v in the chart's frame, want %v", chart.Centred(Vec3{}).Y/1000, c.name, met, c.met)
+			}
+			if met := w.Meets(chart.Centred(c.point), 0, Earth, earth); met != c.met {
+				t.Errorf("chart at Earth y %.0f km, %s: met %v in the Earth-centred frame, want %v", chart.Centred(Vec3{}).Y/1000, c.name, met, c.met)
+			}
+		}
+	}
+}
