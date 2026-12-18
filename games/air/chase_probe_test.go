@@ -33,14 +33,44 @@ func flee(me *flight.State, altitude float64) map[string]any {
 // MIL-parked a matched-speed chase. From 5 km dead astern of a straight
 // runner, the far field must never fly a parking law, and the chase must
 // actually arrive.
+//
+// That chase no longer reaches choose()'s gate on the two laws: the arbiter
+// flies it on `high` with the gate or without it. Beyond visual range it does
+// (#340): against a runner 30 km ahead in burner, with the gate lifted, lag won
+// seed 3's arbitration for 32 s as the range opened from 28 to 30 km, and seed
+// 8's for 8 s; with it, no tick. Lifted over the doctrine battery, the gate's
+// two laws won 154 of the 3,333 decisions it bars.
 func TestChaseArbitration(t *testing.T) {
 	heavy(t)
-	far, park, arrived := 0, 0, 0
-	closest := make([]float64, 0, 12)
-	for seed := uint64(1); seed <= 12; seed++ {
+	far, park, arrived, closest := stern(t, false, 5000, 0.85, 12)
+	t.Logf("far-field ticks %d, parked %d | arrived (inside 2,500 m) %d of 12 | closest per seed %.0f", far, park, arrived, closest)
+	if far > 0 && float64(park)/float64(far) > 0.05 { // phases are the defect (32% of the far field pre-fix); brief referendum-commitment tails while the geometry crosses the gate's own thresholds are not (~1%)
+		t.Errorf("the far field flew a parking law for %d of %d ticks: the chase is being handed back to saddle/lag", park, far)
+	}
+	if arrived < 9 {
+		t.Errorf("the chase arrived in only %d of 12 seeds from 5 km astern: the pursuit is still bleeding", arrived)
+	}
+	far, park, _, closest = stern(t, true, 30000, 1, 8)
+	t.Logf("beyond visual range: far-field ticks %d, parked %d | closest per seed %.0f", far, park, closest)
+	if far > 0 && float64(park)/float64(far) > 0.01 {
+		t.Errorf("beyond visual range the far field flew a parking law for %d of %d ticks: the gate on saddle and lag no longer holds a stern chase", park, far)
+	}
+}
+
+// stern flies seeds 1 to seeds of the expert from distance dead astern of the
+// runner for 150 s, guns only or (bvr) with the BVR start's missiles, the
+// runner's throttle at throttle: the far-field ticks, those flown on a parking
+// law, the seeds that arrived inside 2,500 m (a kill counts), and each seed's
+// closest approach.
+func stern(t *testing.T, bvr bool, distance, throttle float64, seeds uint64) (far, park, arrived int, closest []float64) {
+	t.Helper()
+	for seed := uint64(1); seed <= seeds; seed++ {
+		parameters := map[string]any{"missiles": false, "bots": map[string]any{"expert": 1.0}}
+		if bvr {
+			parameters = map[string]any{"missiles": true, "start": "bvr", "bots": map[string]any{"expert": 1.0}}
+		}
 		g := New()
-		made, err := g.Create(game.Session{Identifier: "chase", Game: "air", Mode: "furball", Capacity: 8, Seed: seed,
-			Parameters: map[string]any{"missiles": false, "bots": map[string]any{"expert": 1.0}}})
+		made, err := g.Create(game.Session{Identifier: "chase", Game: "air", Mode: "furball", Capacity: 8, Seed: seed, Parameters: parameters})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -57,23 +87,24 @@ func TestChaseArbitration(t *testing.T) {
 		if bot < 0 {
 			t.Fatal("no bot in the session")
 		}
-		place(i, bot, 0, 5000) // the runner dead ahead of the hunter, co-speed
+		place(i, bot, 0, distance) // the runner dead ahead of the hunter, co-speed
 		me, foe := &i.aircraft[0].model.State, &i.aircraft[bot].model.State
 		altitude := me.Position.Y
-		least := 5000.0
+		least := distance
 		for tick := uint64(0); tick < 150*60; tick++ {
 			data := flee(me, altitude)
+			data["throttle"] = throttle
 			i.Step(tick, map[int][]game.Input{0: {{Data: data}}})
 			if !i.aircraft[0].alive || !i.aircraft[bot].alive ||
 				i.aircraft[0].model == nil || i.aircraft[bot].model == nil {
 				least = 0 // the chase ended in a kill: it arrived
 				break
 			}
-			distance := foe.Position.Subtract(me.Position).Length()
-			if distance < least {
-				least = distance
+			d := foe.Position.Subtract(me.Position).Length()
+			if d < least {
+				least = d
 			}
-			if distance > 2100 { // past the gate, with margin for the commitment tail
+			if d > 2100 { // past the gate, with margin for the commitment tail
 				far++
 				if mode := i.aircraft[bot].brain.mode; mode == "saddle" || mode == "lag" {
 					park++
@@ -86,11 +117,5 @@ func TestChaseArbitration(t *testing.T) {
 		closest = append(closest, least)
 		i.Close()
 	}
-	t.Logf("far-field ticks %d, parked %d | arrived (inside 2,500 m) %d of 12 | closest per seed %.0f", far, park, arrived, closest)
-	if far > 0 && float64(park)/float64(far) > 0.05 { // phases are the defect (32% of the far field pre-fix); brief referendum-commitment tails while the geometry crosses the gate's own thresholds are not (~1%)
-		t.Errorf("the far field flew a parking law for %d of %d ticks: the chase is being handed back to saddle/lag", park, far)
-	}
-	if arrived < 9 {
-		t.Errorf("the chase arrived in only %d of 12 seeds from 5 km astern: the pursuit is still bleeding", arrived)
-	}
+	return far, park, arrived, closest
 }
