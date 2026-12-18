@@ -479,7 +479,7 @@ func TestBombEscape(t *testing.T) {
 
 // TestExcavated: a BLU-111 bursting on the ground digs 4 m across and 1.3 m
 // deep on contact, a delay fuze's twice as wide and deeper, and a bomb that
-// burst in the air or fell dead digs nothing (#40).
+// burst in the air or fell dead digs nothing.
 func TestExcavated(t *testing.T) {
 	dig := func(fuze Fuze, aloft bool) (float64, float64) {
 		return Excavated(&Bomb{Store: "blu111", Fuze: fuze, Aloft: aloft})

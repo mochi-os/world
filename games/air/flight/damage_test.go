@@ -320,7 +320,7 @@ func TestHardLandingWounds(t *testing.T) {
 }
 
 // TestCraterBreaksGear: a BLU-111's contact crater (4 m across, 1.3 m deep) on
-// the runway ahead closes it (#40): a jet rolling into it at speed on its take-off roll
+// the runway ahead closes it: a jet rolling into it at speed on its take-off roll
 // strikes its far wall hard enough to fold a leg, one crawling through at
 // taxi speed comes out whole, and an unbroken runway does the jet no harm.
 func TestCraterBreaksGear(t *testing.T) {

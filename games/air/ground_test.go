@@ -600,7 +600,7 @@ func TestBombFragsItsBomber(t *testing.T) {
 	}
 }
 
-// TestBombDigsCrater: a bomb bursting on a runway digs its crater (#40) into
+// TestBombDigsCrater: a bomb bursting on a runway digs its crater into
 // the match's world and every jet's copy of it, names it in its burst, and
 // keeps it for a joiner's welcome; one bursting over the sea digs none.
 func TestBombDigsCrater(t *testing.T) {

@@ -33,7 +33,7 @@ var (
 // bomb_record is the words bomb_fall gives each bomb: its number, position,
 // velocity, fate (0 falling, 1 burst, 2 dud), whether it met something in the
 // air (a jet it struck) rather than the ground or the sea, and the crater its
-// burst dug in the ground (#40), its radius and depth, m (0 for none).
+// burst dug in the ground, its radius and depth, m (0 for none).
 const bomb_record = 11
 
 // bomb_copies is the most bombs in their fall the client flies before

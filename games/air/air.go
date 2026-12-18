@@ -739,7 +739,7 @@ type instance struct {
 	flying   []*missile
 	rounds   []battle.Round // gun rounds in flight: spawned by guns(), flown and resolved by fly() (#real-TOF)
 	bombs    []battle.Bomb  // bombs in their fall: released by release(), flown and burst by plunge() (#36)
-	craters  [][5]float64   // the bombs' craters (#40), for the welcome: each where it burst in the match's frame, its radius and depth
+	craters  [][5]float64   // the bombs' craters, for the welcome: each where it burst in the match's frame, its radius and depth
 	clouds   []battle.Cloud // bombs' bursts spreading out: left by plunge(), resolved against every jet by spread() (#33)
 	wrecks   []*wreck
 	downed   uint8 // the last wreck's number (down): 1-255, wrapping back to 1
@@ -2204,7 +2204,7 @@ func (i *instance) plunge(dt float64) {
 	i.bombs = kept
 }
 
-// dig leaves the crater a bomb's burst on the ground digs (#40), in the
+// dig leaves the crater a bomb's burst on the ground digs, in the
 // match's world and every jet's copy of it, kept for the whole match and
 // named in each joiner's welcome: its radius and depth, m, or nil where it
 // left none (in the air, at sea, on the deck or a roof).
