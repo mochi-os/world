@@ -130,27 +130,33 @@ func TestPointsFile(t *testing.T) {
 	}
 }
 
-// The BLU-111's length in the catalogue is its drawn model's, the DSU-33's tip
+// Each bomb's length in the catalogue is its drawn model's, the DSU-33's tip
 // to the fin's end (apps/air/tools/bombs build.py). The model's points file is
 // a build product kept beside the game's assets until the model ships.
 func TestBombPointsFile(t *testing.T) {
-	raw, err := os.ReadFile("../../../../../apps/air/web/src/assets/blu111-new.json")
-	if err != nil {
-		t.Skip("no built BLU-111 beside world: the check needs the monorepo and the bomb's build")
-	}
-	var file struct {
-		Points struct{ Length float64 }
-	}
-	if err := json.Unmarshal(raw, &file); err != nil {
-		t.Fatal(err)
-	}
-	for k := range Airframe.Stores {
-		if store := &Airframe.Stores[k]; store.Name == "blu111" {
-			if file.Points.Length <= 0 || math.Abs(store.Length-file.Points.Length) > 0.01 {
-				t.Errorf("the catalogue's BLU-111 is %g m long, its model %g m", store.Length, file.Points.Length)
+	for _, bomb := range []string{"blu111", "blu110"} {
+		raw, err := os.ReadFile("../../../../../apps/air/web/src/assets/" + bomb + "-new.json")
+		if err != nil {
+			t.Logf("no built %s beside world: its check needs the monorepo and the bomb's build", bomb)
+			continue
+		}
+		var file struct {
+			Points struct{ Length float64 }
+		}
+		if err := json.Unmarshal(raw, &file); err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for k := range Airframe.Stores {
+			if store := &Airframe.Stores[k]; store.Name == bomb {
+				found = true
+				if file.Points.Length <= 0 || math.Abs(store.Length-file.Points.Length) > 0.01 {
+					t.Errorf("the catalogue's %s is %g m long, its model %g m", bomb, store.Length, file.Points.Length)
+				}
 			}
-			return
+		}
+		if !found {
+			t.Errorf("no %s in the catalogue", bomb)
 		}
 	}
-	t.Error("no blu111 in the catalogue")
 }

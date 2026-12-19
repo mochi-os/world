@@ -98,6 +98,9 @@ func TestCarriage(t *testing.T) {
 		{"blu1112", 2, Vec3{X: 0.0, Y: -1.12, Z: -3.35}, 241, 0.03, 0, 0, true},
 		{"blu1118", 8, Vec3{X: 0.0, Y: -1.12, Z: 3.35}, 241, 0.03, 0, 0, true},
 		{"blu1113", 3, Vec3{X: 0.0, Y: -1.17, Z: -2.24}, 241, 0.03, 0, 0, true},
+		// The BLU-110A/B: the larger round's axis 0.114 m under a round's.
+		{"blu1102", 2, Vec3{X: 0.0, Y: -1.164, Z: -3.35}, 447, 0.05, 0, 0, true},
+		{"blu1103", 3, Vec3{X: 0.0, Y: -1.214, Z: -2.24}, 447, 0.05, 0, 0, true},
 	} {
 		point, store, ok := Fighter.Resolve(c.name)
 		if !ok {

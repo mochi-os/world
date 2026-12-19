@@ -156,6 +156,15 @@ func build() *flight.Airframe {
 		// until a carried bomb has its own damage (#42): its 89 kg of PBXN-109
 		// is the burst's.
 		{Name: "blu111", Offset: flight.Vec3{Y: -0.07}, Mass: 241, Area: 0.03, Length: 2.27, Radius: 0.137, Limit: struct{ Roll bool }{Roll: true}},
+		// The BLU-110A/B: the Navy's thermally coated Mk 83, 1,000 lb
+		// class. 447 kg assembled with its conical fin (the Mk 83's 985 lb,
+		// TM 9-1325-200 table 2-17) and 0.356 m across (14.0 in, the same
+		// table), 3.02 m long from its DSU-33's tip to its fin's end (its drawn
+		// model's points file), hung on the BRU-32 with its axis 0.114 m below
+		// a round's, the difference in their radii. Drag about its 0.099 m²
+		// face, scaled from the BLU-111's, an estimate. R-LIM and the burst's
+		// charge as the BLU-111's.
+		{Name: "blu110", Offset: flight.Vec3{Y: -0.114}, Mass: 447, Area: 0.05, Length: 3.02, Radius: 0.178, Limit: struct{ Roll bool }{Roll: true}},
 		// The fixtures. The wing stations' single launcher and the LAU-115
 		// with a LAU-127 each side for two rounds; the inboard pylon alone;
 		// the centreline pylon; the cheeks' LAU-116 ejector.

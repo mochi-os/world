@@ -46,6 +46,17 @@ var Bombs = map[string]Ballistics{
 	// about 250 m at sea level, sits where simulator testers put the Mk 82's
 	// minimum level release, near 700 to 850 ft.
 	"blu111": {Drag: mk82, Lugs: 1.25, Charge: 89, Case: 135, Mott: 0.008},
+	// The BLU-110 is the Mk 83's case, with 202 kg of PBXN-109 (the
+	// catalogue's entry). No public table gives the Mk 83's drag: it flies on
+	// the Mk 82's coefficient over its own cross-section, an estimate, the
+	// two the same family of shape (their cases 5.6 and 5.1 diameters long),
+	// with the same D-lugs.
+	//
+	// Its case is the catalogue's 447 kg less the charge, the conical fin and
+	// the fuze, about 27 kg (an estimate, the BLU-111's 17 kg scaled by its
+	// fin); Mott's mass is the BLU-111's scaled as Mott's formula scales it
+	// with a case of the same proportions 1.3 times the size, 11 g.
+	"blu110": {Drag: mk82, Lugs: 1.25, Charge: 202, Case: 218, Mott: 0.011},
 }
 
 // coefficient is the bomb's drag coefficient at a Mach number, its lugs'
