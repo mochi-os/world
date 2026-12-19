@@ -2415,6 +2415,25 @@ func TestSearchStokes(t *testing.T) {
 	}
 }
 
+// TestSearchForgetsTheLastLife: a respawned bot searches from its new spawn
+// (#341). The contact it was investigating belonged to the life it lost, and
+// its new jet flew to it for up to three minutes, the antenna pointed at it.
+func TestSearchForgetsTheLastLife(t *testing.T) {
+	i, _, machine, self := radar_pair(t)
+	b := machine.brain
+	b.target = -1
+	b.contact, b.contacted = flight.Vec3{X: -20000, Y: 3000 + 4572}, 600
+	b.reborn()
+	pace(machine, flight.Vec3{Y: 3000}, flight.Vec3{X: 1}, 1.05)
+	i.hunt(self, machine, 700)
+	if b.g != 1.4 || b.lane == (flight.Vec3{}) || b.aim.X < 0.9 {
+		t.Errorf("a new life searched at %.1f g, aim %+v: want the lane it flies at 1.4 g, not the last life's contact behind it", b.g, b.aim)
+	}
+	if e := i.antenna(machine, 700); e != 0 {
+		t.Errorf("a new life pointed its antenna %.1f degrees up at the last life's contact: want level", e*180/math.Pi)
+	}
+}
+
 // pace puts a jet level at a place, flying the given way at the fraction of
 // corner speed, both equivalent airspeeds.
 func pace(c *craft, position, direction flight.Vec3, fraction float64) {

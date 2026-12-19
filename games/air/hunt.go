@@ -714,7 +714,6 @@ func (i *instance) counterfire(slot int, a *craft, tick uint64) {
 			a.model.Stores(a.attach())
 		}
 		a.release = 0
-		b.supported = tick
 		b.launches++
 	}
 }
@@ -1018,7 +1017,6 @@ func (i *instance) hunt(slot int, a *craft, tick uint64) {
 				a.model.Stores(a.attach())
 			}
 			a.release = 0
-			b.supported = tick
 			b.volley++
 			b.launches++
 		}

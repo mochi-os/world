@@ -703,7 +703,6 @@ type brain struct {
 	heated    uint64      // tick the heat zone was computed
 	warmed    int         // target slot it was computed against: a new target invalidates it at once
 	glowed    float64     // that target's burner at the time: the zone is plume-dependent (#60/#61), so a light-up invalidates it too
-	supported uint64      // tick of this bot's last AMRAAM launch: the crank window opens here
 	cranked   uint64      // tick the BVR overlay last overrode the aim (observability: the seam test asserts it never fires inside the merge)
 	alerted   uint64      // tick an inbound radar round first crossed the Active call; 0 = clear sky
 	guarding  uint64      // number of the round being defended: a new round re-rolls the engagement character
@@ -790,6 +789,7 @@ func (b *brain) reborn() {
 	b.routine = routine{}
 	b.sightings, b.stoked = nil, false // a launch seen in the last life was seen from a jet that is gone
 	b.heard, b.woken, b.reckoned, b.launches = nil, nil, nil, 0
+	b.contact, b.contacted = flight.Vec3{}, 0 // where the last life last held someone: a fresh spawn searching there flew to a fight it is no longer in, for up to three minutes
 }
 
 // pressing reports whether the advantage has been held long enough to finish
