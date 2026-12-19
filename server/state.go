@@ -1230,13 +1230,20 @@ const state_exposed = state_write | state_append | state_delete | state_permissi
 // inherited or not, lets such an account write to it or take it away
 // (state_exposed): a file moved in from elsewhere keeps the entries it
 // inherited there until its list is made again, which a lock whose passing
-// down did not reach it has not done. A copy made in the directory, or
-// icacls's /reset, gives it what the lock passes down instead. A file with
+// down did not reach it has not done. A copy made in the directory gives it
+// what the lock passes down instead, once the copy is checked, since such an
+// account may have written to the original; icacls's /reset would keep the
+// same file, and any handle that account opened on it. A file with
 // other names (state_linked) is refused before its list is judged: another
 // account may have named it, so its remedy names no command. Any other
 // remedy names path in a command only where it may stand in one
 // (state_quotable): an account that may rename a file a trusted account owns
 // chooses its name as well.
+// state_recopy is the remedy for a file of the server's that another account
+// may write to: a copy takes the directory's list, and is checked before it
+// takes the file's place, since what it copies may be that account's.
+const state_recopy = "copy it within its directory, which gives the copy the directory's permissions, check what the copy holds, since that account may have written to it, then delete the original and give the copy its name"
+
 func state_explicit(path string, object state_object, judge state_judge) error {
 	if err := state_planted(path, object, judge); err != nil {
 		return err
@@ -1264,11 +1271,7 @@ func state_explicit(path string, object state_object, judge state_judge) error {
 		if held == 0 || judge.trusted(entry.identity) {
 			continue
 		}
-		remedy := "replace it with a copy of itself made in the directory"
-		if state_quotable(path) {
-			remedy += fmt.Sprintf(", or reset its permissions with: icacls \"%s\" /reset /l", path)
-		}
-		return state_refuse(path, fmt.Sprintf("refused: %s lets %s %s", path, state_holder(entry.identity, judge), state_described(held)), remedy)
+		return state_refuse(path, fmt.Sprintf("refused: %s lets %s %s", path, state_holder(entry.identity, judge), state_described(held)), state_recopy)
 	}
 	return nil
 }
@@ -1642,7 +1645,8 @@ type state_files interface {
 	// node is closed.
 	remove(node uintptr) error
 	// copy writes from's contents to to, gives to from's times and
-	// attributes, and flushes it.
+	// attributes, and flushes it; it fails, as held says, when from changed
+	// while it was copied.
 	copy(from uintptr, to uintptr) error
 	// target is what the access list descriptor, in SDDL, reads as.
 	target(descriptor string) (state_object, error)

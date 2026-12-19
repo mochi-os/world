@@ -280,8 +280,11 @@ variable as **MOCHI\_<SECTION>\_<KEY>** (for example
     account permissions of its own,
     and a file whose permissions, inherited ones included, let any other
     account write to it, delete it, or change its permissions or owner, as
-    a file moved in from elsewhere keeps (copy it in again, or reset them
-    with `icacls "path" /reset /l`). An empty directory that became a link
+    a file moved in from elsewhere keeps (copy it within its directory,
+    check what the copy holds, since that account may have written to it,
+    then delete the original and give the copy its name; resetting its
+    permissions would keep the same file, and any handle that account
+    opened on it). An empty directory that became a link
     or a junction meanwhile is made again as a directory. A directory
     holding a name the server does not write is judged before anything
     changes, and a refusal then changes nothing; it is not the server's, so

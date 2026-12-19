@@ -9,6 +9,8 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -1023,11 +1025,16 @@ func state_writable(handle windows.Handle) error {
 	return windows.SetFileInformationByHandle(windows.Handle(writer), windows.FileBasicInfo, (*byte)(unsafe.Pointer(&cleared)), uint32(unsafe.Sizeof(cleared)))
 }
 
-// copy reads from and writes to through their handles, then sets from's times
-// and attributes on to (state_basic) and flushes it.
+// copy reads from and writes to through their handles, then reads from again
+// and fails as a sharing violation, which held reports, when what it read the
+// second time differs from what it copied: whatever the volume makes of the
+// handle sharing only reading that freeze opens, a process that still writes
+// to from, through a view it mapped before, leaves no torn copy. It then sets
+// from's times and attributes on to (state_basic) and flushes it.
 func (state_system) copy(from uintptr, to uintptr) error {
 	source, destination := windows.Handle(from), windows.Handle(to)
 	buffer := make([]byte, 64*1024)
+	copied := sha256.New()
 	for {
 		var count uint32
 		if err := windows.ReadFile(source, buffer, &count, nil); err != nil && !errors.Is(err, windows.ERROR_HANDLE_EOF) {
@@ -1036,6 +1043,7 @@ func (state_system) copy(from uintptr, to uintptr) error {
 		if count == 0 {
 			break
 		}
+		copied.Write(buffer[:count])
 		for written := uint32(0); written < count; {
 			var done uint32
 			if err := windows.WriteFile(destination, buffer[written:count], &done, nil); err != nil {
@@ -1046,6 +1054,23 @@ func (state_system) copy(from uintptr, to uintptr) error {
 			}
 			written += done
 		}
+	}
+	if _, err := windows.Seek(source, 0, 0); err != nil {
+		return err
+	}
+	again := sha256.New()
+	for {
+		var count uint32
+		if err := windows.ReadFile(source, buffer, &count, nil); err != nil && !errors.Is(err, windows.ERROR_HANDLE_EOF) {
+			return err
+		}
+		if count == 0 {
+			break
+		}
+		again.Write(buffer[:count])
+	}
+	if !bytes.Equal(copied.Sum(nil), again.Sum(nil)) {
+		return fmt.Errorf("it changed while it was copied: %w", windows.ERROR_SHARING_VIOLATION)
 	}
 	var basic state_basic
 	if err := windows.GetFileInformationByHandleEx(source, windows.FileBasicInfo, (*byte)(unsafe.Pointer(&basic)), uint32(unsafe.Sizeof(basic))); err != nil {

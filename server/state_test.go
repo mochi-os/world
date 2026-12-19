@@ -982,7 +982,7 @@ func TestStateExplicit(t *testing.T) {
 	directory := func(entries ...state_entry) state_object {
 		return state_object{attributes: ini_directory, persistent: true, owner: "S-1-5-18", entries: entries}
 	}
-	reset := "; replace it with a copy of itself made in the directory, or reset its permissions with: icacls \"" + path + "\" /reset /l"
+	reset := "; copy it within its directory, which gives the copy the directory's permissions, check what the copy holds, since that account may have written to it, then delete the original and give the copy its name"
 	own := func(holders string, identities ...string) string {
 		commands := []string{}
 		for _, identity := range identities {
@@ -1098,7 +1098,7 @@ func TestStateRemediesQuoted(t *testing.T) {
 	}{
 		{"an entry of its own, a name another account chose", hostile, file(1, own), "refused: " + hostile + ` gives BUILTIN\Users (S-1-5-32-545) rights of its own, which the lock leaves in place` + words + ", then start Mochi World"},
 		{"an entry of its own and one whose SID does not read, a name another account chose", hostile, file(1, own, state_entry{mask: 0x001F01FF}), "refused: " + hostile + ` gives BUILTIN\Users (S-1-5-32-545) and an account the server cannot read rights of its own, which the lock leaves in place` + words + ", and remove each entry whose SID cannot be read in its Security properties, then start Mochi World"},
-		{"another account may change it, a name another account chose", hostile, file(1, modify), "refused: " + hostile + " lets S-1-5-11 delete it, write to it and append to it; replace it with a copy of itself made in the directory"},
+		{"another account may change it, a name another account chose", hostile, file(1, modify), "refused: " + hostile + " lets S-1-5-11 delete it, write to it and append to it; copy it within its directory, which gives the copy the directory's permissions, check what the copy holds, since that account may have written to it, then delete the original and give the copy its name"},
 		{"other names and an entry of its own", path, file(2, own), state_linked_test(path)},
 		{"other names another account may change, a name another account chose", hostile, file(2, modify), state_linked_test(hostile)},
 		{"a directory whose reparse point names nothing, a name another account chose", hostile, state_object{attributes: ini_directory | ini_reparse, tag: 0x9000001A, persistent: true, owner: "S-1-5-18"}, "refused: " + hostile + " is a reparse point the server does not follow; remove the reparse point " + shell + "fsutil reparsepoint delete, then restart the computer and start Mochi World"},
@@ -1878,7 +1878,12 @@ func TestStateOpensThroughHandles(t *testing.T) {
 	body = source_function(t, "state_windows.go", "func (state_system) copy(")
 	source_order(t, "copy", body,
 		"windows.ReadFile(source, buffer, &count, nil)",
+		"copied.Write(buffer[:count])",
 		"windows.WriteFile(destination, buffer[written:count], &done, nil)",
+		"windows.Seek(source, 0, 0)",
+		"again.Write(buffer[:count])",
+		"if !bytes.Equal(copied.Sum(nil), again.Sum(nil)) {",
+		"windows.ERROR_SHARING_VIOLATION",
 		"windows.GetFileInformationByHandleEx(source, windows.FileBasicInfo,",
 		"basic.attributes &= state_settable",
 		"windows.SetFileInformationByHandle(destination, windows.FileBasicInfo,",
@@ -4950,7 +4955,7 @@ func TestStateTreeRefuses(t *testing.T) {
 		// Moved in before the start from a tree granting Authenticated Users
 		// Modify, owned by Administrators.
 		{"a file another account may change, its entry inherited", moved,
-			"refused: " + world + `\acme\newhost.example lets S-1-5-11 delete it, write to it and append to it; replace it with a copy of itself made in the directory, or reset its permissions with: icacls "` + world + `\acme\newhost.example" /reset /l`},
+			"refused: " + world + `\acme\newhost.example lets S-1-5-11 delete it, write to it and append to it; copy it within its directory, which gives the copy the directory's permissions, check what the copy holds, since that account may have written to it, then delete the original and give the copy its name`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := state_faked(t)
@@ -5928,8 +5933,9 @@ func TestIniExamine(t *testing.T) {
 // TestIniFrozenHeldOpenForWriting: what a configured file moved held is
 // copied beside it through a handle sharing only reading (freeze), so no
 // process writes to it during the copy. One another process still holds open
-// for writing refuses that open: no copy is made, and the refusal says why
-// and has the file written anew, never copied.
+// for writing refuses that open, and a copy that saw it change all the same,
+// through a view mapped before, fails as held: no copy is left either way,
+// and the refusal says why and has the file written anew, never copied.
 func TestIniFrozenHeldOpenForWriting(t *testing.T) {
 	judge := state_judging(nil, state_names_of)
 	path := `C:\ProgramData\Mochi\world.conf`
@@ -5949,25 +5955,27 @@ func TestIniFrozenHeldOpenForWriting(t *testing.T) {
 			node.object.entries = append(node.object.entries, state_entry{identity: "S-1-1-0", mask: 0x001F01FF, flags: state_inherited})
 		}, "refused: " + path + " lets S-1-1-0 delete it, change its permissions, take ownership of it, write to it and append to it; Mochi World moved what was there into " + place + ", which only SYSTEM, Administrators and the server's accounts can change, but " + uncopied + "write " + path + " anew from an elevated cmd prompt with what it should hold; then start Mochi World"},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			f := state_faked(t)
-			c.lay(f)
-			f.hook = func(call string, at string) error {
-				if call == "freeze" && at == moved {
-					return state_violation
+		for _, held := range []string{"freeze", "copy"} {
+			t.Run(c.name+" "+held, func(t *testing.T) {
+				f := state_faked(t)
+				c.lay(f)
+				f.hook = func(call string, at string) error {
+					if call == held && at == moved {
+						return state_violation
+					}
+					return nil
 				}
-				return nil
-			}
-			if err := ini_examine(f, path, ini_examination{}, judge); err == nil || err.Error() != c.want {
-				t.Errorf("THE POINT: %v, want %q", err, c.want)
-			}
-			if f.at(moved) == nil {
-				t.Error("the server did not move it out")
-			}
-			if f.at(moved+"-checked") != nil {
-				t.Error("a copy of a file held open for writing was made")
-			}
-		})
+				if err := ini_examine(f, path, ini_examination{}, judge); err == nil || err.Error() != c.want {
+					t.Errorf("THE POINT: %v, want %q", err, c.want)
+				}
+				if f.at(moved) == nil {
+					t.Error("the server did not move it out")
+				}
+				if f.at(moved+"-checked") != nil {
+					t.Error("THE POINT: a copy of a file held open for writing was left")
+				}
+			})
+		}
 	}
 	// CONTROL: let go, it is copied, through the handle sharing only reading.
 	f := state_faked(t)

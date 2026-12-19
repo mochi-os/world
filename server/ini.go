@@ -408,8 +408,9 @@ func ini_kept(files state_files, way state_way, path string, reason string, use 
 // would read what it leads to, or when the copy cannot be made. What was
 // moved is read through a handle sharing only reading (freeze), so no
 // process writes to it while it is copied, and one still holding it open
-// for writing refuses that open: no copy is made then, and held says so,
-// for the refusal to tell the operator (state_uncopied).
+// for writing refuses that open; a copy that saw it change all the same
+// (copy) is deleted. No copy is made then, and held says so, for the
+// refusal to tell the operator (state_uncopied).
 func ini_frozen(files state_files, moves *state_movements, place string, name string) (frozen string, held bool) {
 	_, called, err := state_parent(place)
 	if err != nil {
@@ -438,9 +439,15 @@ func ini_frozen(files state_files, moves *state_movements, place string, name st
 	if err != nil {
 		return "", false
 	}
-	defer files.close(made)
-	if err := files.copy(still, made); err != nil {
-		return "", false
+	err = files.copy(still, made)
+	files.close(made)
+	if err != nil {
+		// Part of a copy is not what was moved, and nothing may name it.
+		if partial, err := files.open(within, copied, state_control|state_delete); err == nil {
+			_ = files.remove(partial)
+			files.close(partial)
+		}
+		return "", files.held(err)
 	}
 	return state_join(place, copied), false
 }
