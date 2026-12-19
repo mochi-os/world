@@ -1309,7 +1309,7 @@ func TestAloftForecast(t *testing.T) {
 	toward := &round.Target{Position: c.model.State.Position, Velocity: c.model.State.Velocity}
 	ours := round.New(flight.Vec3{X: 1000, Y: 3000}, flight.Vec3{X: 900}, toward, env, 0)
 	ours.Time = 2
-	i.flying = append(i.flying, &missile{radar: ours, shooter: self, target: slot, position: ours.Position, velocity: ours.Velocity, life: 60, number: 1})
+	i.flying = append(i.flying, &missile{radar: ours, shooter: self, launcher: a, target: slot, position: ours.Position, velocity: ours.Velocity, life: 60, number: 1})
 	look := func(tick uint64, position, velocity flight.Vec3) {
 		b.known[slot] = &track{when: tick, position: position, velocity: velocity, painted: tick + 1}
 	}
@@ -1320,8 +1320,9 @@ func TestAloftForecast(t *testing.T) {
 	}
 	far := flight.Vec3{X: 90000, Y: 3000}
 	look(130, far, fled)
+	i.flying[0] = &missile{radar: ours, shooter: self, launcher: a, target: slot, position: ours.Position, velocity: ours.Velocity, life: 60, number: 1} // the browser's bandit is handed its rounds anew each frame (Menace)
 	if !i.aloft(a, self, slot, 130) {
-		t.Error("half a second after the last forecast the fire control forecast again: it forecasts once a second")
+		t.Error("half a second after the last forecast the fire control forecast again: it forecasts once a second, whatever holds the round")
 	}
 	look(160, far, fled)
 	if i.aloft(a, self, slot, 160) {
@@ -1330,6 +1331,10 @@ func TestAloftForecast(t *testing.T) {
 	delete(b.known, slot)
 	if !i.aloft(a, self, slot, 220) {
 		t.Error("with no track of him, the round reads as not reaching him: the cockpit has nothing to forecast against")
+	}
+	a.deaths++
+	if i.aloft(a, self, slot, 290) {
+		t.Error("a round fired in a life it has lost reads as reaching him")
 	}
 }
 
@@ -1574,6 +1579,8 @@ func TestFollowedBot(t *testing.T) {
 func TestDefendGuidesItsRound(t *testing.T) {
 	const now = 1000
 	woke := uint64(now) // the tick the round at it woke: 11.25 s from terminal range at the speed it closes
+	mirrored := false   // its own round as the browser's bandit holds it (Menace): no estimate of him
+	lost := false       // its own round fired in a life it has since lost
 	across, at := flight.Vec3{Z: 250}, flight.Vec3{X: 250}
 	defends := func(gap float64, support bool, library int, course flight.Vec3, begun bool) bool {
 		i, a, self, c, slot := machine_pair(t)
@@ -1584,10 +1591,13 @@ func TestDefendGuidesItsRound(t *testing.T) {
 		}
 		env := flight.Environment{Frame: scene, Chart: scene}
 		ours := round.New(flight.Vec3{X: 60000 - round.Activation - gap, Y: 3000}, flight.Vec3{X: 1000}, &round.Target{Position: c.model.State.Position, Velocity: c.model.State.Velocity}, env, 0)
+		if mirrored {
+			ours.Estimate, ours.Drift = flight.Vec3{}, flight.Vec3{}
+		}
 		threat := round.New(flight.Vec3{X: 17000, Y: 3000}, flight.Vec3{X: -800}, nil, env, 0) // woken on it, 17 km out
 		threat.Time = 20                                                                       // twenty seconds off the rail: never seen fired, so not pictured
 		i.flying = append(i.flying,
-			&missile{radar: ours, shooter: self, target: slot, number: 1, position: ours.Position, velocity: ours.Velocity},
+			&missile{radar: ours, shooter: self, launcher: a, target: slot, number: 1, position: ours.Position, velocity: ours.Velocity},
 			&missile{radar: threat, shooter: slot, target: self, number: 2, position: threat.Position, velocity: threat.Velocity})
 		a.brain.alerted = 1
 		if a.brain.skill.library = library; library <= 2 && support {
@@ -1595,6 +1605,9 @@ func TestDefendGuidesItsRound(t *testing.T) {
 		}
 		i.assail(self, a, now)
 		a.brain.woken[2] = woke
+		if lost {
+			a.deaths++
+		}
 		if begun {
 			a.brain.guarding = 2
 		}
@@ -1606,6 +1619,18 @@ func TestDefendGuidesItsRound(t *testing.T) {
 	if !defends(4000, true, 4, at, false) {
 		t.Error("the machine flying at the round held its defence for a round of its own 3 s from waking: it needs 9 s to turn onto the beam, and has 11 s before the round's seeker can take it off it")
 	}
+	mirrored = true
+	if defends(4000, true, 4, across, false) {
+		t.Error("the browser's machine on the beam beamed with its own round 3 s from waking: its round carries no estimate, and its track of him is the picture")
+	}
+	if !defends(20000, true, 4, across, false) {
+		t.Error("the browser's machine held its defence for a round of its own 16 s from waking: its round carries no estimate, and its track of him is the picture")
+	}
+	mirrored, lost = false, true
+	if !defends(4000, true, 4, across, false) {
+		t.Error("the machine on the beam held its defence for a round it fired in a life it has lost")
+	}
+	lost = false
 	if !defends(20000, true, 4, across, false) {
 		t.Error("the machine held its defence for a round of its own 16 s from waking, past the round at it's terminal range")
 	}
@@ -2481,7 +2506,7 @@ func TestCrankSeam(t *testing.T) {
 		if own.Phase >= round.Active {
 			t.Fatalf("a fresh round is already %v: no midcourse to crank for", own.Phase)
 		}
-		i.flying = append(i.flying, &missile{radar: own, shooter: self, target: slot, position: own.Position, velocity: own.Velocity, life: 60})
+		i.flying = append(i.flying, &missile{radar: own, shooter: self, launcher: a, target: slot, position: own.Position, velocity: own.Velocity, life: 60})
 		i.hunt(self, a, 120)
 		if a.lock == slot {
 			t.Fatalf("the radar locked the target in the notch: the picture is not the last look")
@@ -2531,7 +2556,7 @@ func TestCrankPressed(t *testing.T) {
 		}
 		if own {
 			r := round.New(flight.Vec3{X: 500, Y: height}, flight.Vec3{X: 900}, &round.Target{Position: flight.Vec3{X: 30000, Y: above}}, flight.Environment{Frame: scene, Chart: scene}, 0)
-			i.flying = append(i.flying, &missile{radar: r, shooter: self, target: slot, position: r.Position, velocity: r.Velocity, life: 60})
+			i.flying = append(i.flying, &missile{radar: r, shooter: self, launcher: a, target: slot, position: r.Position, velocity: r.Velocity, life: 60})
 		}
 		b.throttle, b.reheat = 1, 0
 		i.hunt(self, a, 120)

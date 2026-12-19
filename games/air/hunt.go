@@ -693,9 +693,12 @@ func (i *instance) counterfire(slot int, a *craft, tick uint64) {
 		track = round.Target{Position: prey.model.State.Position, Velocity: prey.model.State.Velocity} // the STT's own measure of him
 	}
 	line, span := i.bearing(a.model.State.Position, track.Position)
-	zone := round.Ladder(fired(a), track, a.model.Environment, a.model.State.Time) // the air the jet flies, which the round will
 	off := line.Dot(a.model.State.Attitude.Rotate(flight.Vec3{X: 1}))
-	if off <= 0 || span > zone.Max*(0.5+0.5*off) || span < zone.Minimum {
+	if off <= 0 {
+		return // behind its wing line: no zone to fly first
+	}
+	zone := round.Ladder(fired(a), track, a.model.Environment, a.model.State.Time) // the air the jet flies, which the round will
+	if span > zone.Max*(0.5+0.5*off) || span < zone.Minimum {
 		return
 	}
 	launched := false
@@ -735,19 +738,33 @@ func (b *brain) owed() bool {
 // Pressed, the bot keeps one such round coming at him (hunt): a round fired
 // at the zone's edge flies guided for a minute after he turns away, and one
 // that counted for as long as it was guided held its fire for that minute.
+// A round of a life it has lost is none of this one's.
 func (i *instance) aloft(a *craft, slot, target int, tick uint64) bool {
+	b := a.brain
 	for _, m := range i.flying {
-		if m.radar == nil || m.shooter != slot || m.target != target || m.radar.Phase == round.Loose {
+		if m.radar == nil || m.shooter != slot || m.launcher != a || m.deaths != a.deaths || m.target != target || m.radar.Phase == round.Loose {
 			continue
 		}
-		if m.reckoned == 0 || tick-m.reckoned >= 60 {
-			m.reckoned, m.reaching = tick, i.reach(a, m, target, tick)
+		last, found := b.reckoned[m.number]
+		if !found || tick < last.tick || tick-last.tick >= 60 {
+			if b.reckoned == nil {
+				b.reckoned = map[uint64]reckoning{}
+			}
+			last = reckoning{tick: tick, reaching: i.reach(a, m, target, tick)}
+			b.reckoned[m.number] = last
 		}
-		if m.reaching {
+		if last.reaching {
 			return true
 		}
 	}
 	return false
+}
+
+// reckoning is a bot's fire-control forecast of a round of its own: the tick
+// it was made, and whether the round reaches him (aloft).
+type reckoning struct {
+	tick     uint64
+	reaching bool
 }
 
 // reach is a bot's fire-control forecast for a round of its own (#313): the
@@ -935,7 +952,7 @@ func (i *instance) hunt(slot int, a *craft, tick uint64) {
 	if due && a.release > 1 {
 		spaced = true
 	}
-	if pressed && !i.aloft(a, slot, target, tick) && a.release > suppression && (b.launched == 0 || tick-b.launched > 60) {
+	if pressed && a.release > suppression && (b.launched == 0 || tick-b.launched > 60) && !i.aloft(a, slot, target, tick) {
 		// Pressed, it keeps a round coming at him over the rack's lessons,
 		// one reaching him at a time: a pilot with a round at him defends and does
 		// not shoot, and one left alone fires every twenty seconds.
@@ -1361,23 +1378,34 @@ func (i *instance) defend(slot int, a *craft, tick uint64) bool {
 // the 11 fights the user's style won or traded against it, each round woken
 // at 18 km and pitbull at 9 km with the jet 60-90 degrees off the beam
 // (2026-12-16).
+//
+// The round's wake is judged against the bot's own track of the target, the
+// picture its datalink sends, never the round's estimate, which the browser's
+// rounds reach the bandit without (Menace).
 func (i *instance) guiding(slot int, a *craft, threat *missile, tick uint64) bool {
 	target := a.brain.target
 	if target < 0 || a.brain.guarding == threat.number || !((a.emitter == 2 && a.lock == target && a.fed()) || i.followed(a, target, tick)) {
 		return false
 	}
+	t, found := a.brain.known[target]
+	if !found || t.when > tick || tick-t.when > radar_track {
+		return false
+	}
+	him := t.position.Add(t.velocity.Scale(float64(tick-t.when) / 60))
+	air := a.model.Environment.Theatre()
 	soonest := math.Inf(1)
 	for _, m := range i.flying {
-		if m.radar == nil || m.shooter != slot || m.target != target || m.radar.Phase != round.Midcourse {
-			continue
+		if m.radar == nil || m.shooter != slot || m.launcher != a || m.deaths != a.deaths || m.target != target || m.radar.Phase != round.Midcourse {
+			continue // a round of a life it has lost is supported by none of this one's
 		}
-		line := m.radar.Estimate.Subtract(m.radar.Position)
+		carry := flight.Between(m.radar.Environment.Theatre(), air)
+		line := him.Subtract(carry.Point(m.radar.Position))
 		gap := line.Length() - round.Activation
 		if gap <= 0 {
 			soonest = 0
 			break
 		}
-		if closure := m.radar.Velocity.Subtract(m.radar.Drift).Dot(line.Normalize()); closure > 1 {
+		if closure := carry.Vector(m.radar.Velocity).Subtract(t.velocity).Dot(line.Normalize()); closure > 1 {
 			soonest = math.Min(soonest, gap/closure)
 		}
 	}

@@ -150,6 +150,16 @@ func (b *Bandit) Mirror(words []float64, firing bool, alive bool, locked bool) {
 	}
 }
 
+// Search says whether the player's radar is radiating with no lock on the
+// bandit, a search the expert and the superhuman take for a track-while-scan
+// shot already on its way, as a server bot takes a human's (#338). Called after
+// Mirror, whose lock it leaves standing.
+func (b *Bandit) Search(on bool) {
+	if reflection := b.arena.aircraft[0]; on && reflection.emitter == 0 {
+		reflection.emitter = 1
+	}
+}
+
 // Radiate says whether the player's jammer is radiating this frame, armed and
 // painted as the client judges it: the server's loud truth, so the bandit's
 // radar starves on it outside burnthrough as a server bot's does.
@@ -175,7 +185,9 @@ func (b *Bandit) Menace(words []float64) {
 			shooter = 1
 		}
 		age := max(0, words[at+9])
+		launcher := b.arena.aircraft[shooter] // the life each side flies now: the client's rounds are this match's, which has one
 		m := &missile{shooter: shooter, target: 1 - shooter, life: missile_life, number: uint64(max(0, words[at+8])),
+			launcher: launcher, deaths: launcher.deaths,
 			position: flight.Vec3{X: words[at], Y: words[at+1], Z: words[at+2]},
 			velocity: flight.Vec3{X: words[at+3], Y: words[at+4], Z: words[at+5]}}
 		if phase := int(words[at+7]); phase >= 0 {
@@ -192,7 +204,7 @@ func (b *Bandit) Menace(words []float64) {
 			// 3, 12 or 30 km, so this is honesty, not tuning). Its battery
 			// is what its flight has left of it, and its time the flight's.
 			m.radar = &round.Model{Phase: phase, Position: m.position, Velocity: m.velocity, Time: age,
-				Life: max(0, round.Battery-age), Fuel: 0, Environment: b.craft.model.Environment, Clock: b.craft.model.State.Time} // the player's air, which Air gave the bandit's jet
+				Life: max(0, round.Battery-age), Fuel: 0, Environment: b.craft.model.Environment, Clock: b.craft.model.State.Time - age} // the player's air, which Air gave the bandit's jet; its clock the session's at launch, so its wind is the wind it flies now
 		} else if phase <= -2 {
 			m.loose = true // seduced onto a flare, or gimballed off and gone ballistic
 		}

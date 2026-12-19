@@ -1165,7 +1165,7 @@ func TestMaddogHoldsItsLine(t *testing.T) {
 // flies. It takes a jet that comes into that circle, and no jet outside it,
 // however long he sits in its wider cone; once it has taken him it tracks him
 // across its whole gimbal. Neither its seeker nor its fuse acts on a jet it
-// has not seen.
+// has not seen, nor chaff beside one, nor a datalink.
 func TestBoresight(t *testing.T) {
 	_, sound := atmosphere(5000)
 	hunter := func(boresight bool) *Model {
@@ -1214,11 +1214,32 @@ func TestBoresight(t *testing.T) {
 	}
 	clouded := hunter(true)
 	clouded.Advance(1.0/60, nil, nil)
-	if beam := (Target{Position: flight.Vec3{X: 12000, Y: 5000, Z: 4000}, Velocity: flight.Vec3{X: -79, Z: 237}}); !clouded.Distract(beam.Position, beam) {
-		t.Fatal("a hunting round refused a bloom beside a beaming jet")
+	if beam := (Target{Position: flight.Vec3{X: 12000, Y: 5000, Z: 1000}, Velocity: flight.Vec3{X: -1000, Z: 12000}.Normalize().Scale(250)}); !clouded.Distract(beam.Position, beam) {
+		t.Fatal("a hunting round refused a bloom beside a beaming jet in its circle")
 	}
 	if clouded.Sees(held(clouded, 0, 12000)) {
 		t.Error("a round flying on a chaff cloud sees a jet dead ahead")
+	}
+	// A bloom beside a jet beaming 18° off its nose, outside the circle: the
+	// seeker never looks there, so it hunts on, and the jet is never handed it
+	// when the cloud's hold would have ended.
+	aside := hunter(true)
+	aside.Advance(1.0/60, nil, nil)
+	if beam := (Target{Position: flight.Vec3{X: 12000, Y: 5000, Z: 4000}, Velocity: flight.Vec3{X: -79, Z: 237}}); aside.Distract(beam.Position, beam) || !aside.Searching() {
+		t.Error("a round hunting its boresight took a bloom beside a jet 18° off its nose, outside its circle")
+	}
+	// A datalink while it hunts: it was fired after no track, so nothing
+	// speaks to it, and a jet 40° off its nose is not handed it that way.
+	linked := hunter(true)
+	for linked.Time < 1 {
+		feed := held(linked, 40, 12000)
+		linked.Advance(1.0/60, &feed, nil)
+	}
+	if !linked.Searching() {
+		t.Error("a datalink ended the hunt of a round hunting its boresight")
+	}
+	if heading := linked.Velocity.Normalize(); heading.X < 0.999 {
+		t.Errorf("a round hunting its boresight turned toward a jet a datalink named: heading %+v", heading)
 	}
 	if !hunter(false).Sees(held(m, 20, 12000)) {
 		t.Error("a VISUAL round after a jet in the circle does not see one 20° off its nose, inside its 60° cone")

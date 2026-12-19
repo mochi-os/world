@@ -676,8 +676,6 @@ type missile struct {
 	rejected int          // flares this round has already seen through: a seeker holding a target it has resolved four times is not a fresh coin flip
 	called   bool         // a teammate has called this launch to its victim (#146): one call per round, ever
 	radar    *round.Model // AIM-120 (#27 phase 2c): the shared core flies it; nil for the 9M, which keeps the model above
-	reckoned uint64       // the tick its shooter's fire control last forecast it (#313, aloft): 0 never
-	reaching bool         // that forecast: it reaches the target its shooter tracks
 }
 
 // burning reports whether a round's motor still burns: the AIM-120's

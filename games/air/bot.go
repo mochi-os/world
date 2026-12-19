@@ -716,6 +716,7 @@ type brain struct {
 	sightings map[uint64]*sighting // what the expert and the superhuman held of each radar round's launch at them, by its number (hunt.go): the reach they judge it by
 	heard     map[uint64]uint64    // the tick each radar round fired at it this life was first known, by its number (assail, hunt.go): fired upon once it holds one, and a round to answer for each
 	woken     map[uint64]uint64    // the tick each was first heard with its seeker awake: its time to go, reckoned from the seeker's activation range
+	reckoned  map[uint64]reckoning // its fire control's last forecast of each radar round of its own, by number (aloft, hunt.go): kept here, as the browser's bandit is handed its rounds anew each frame
 	launches  int                  // the radar rounds it has fired this life, its own shots and its answers: owed while fewer than those it heard (hunt.go)
 	stoked    bool                 // the BVR legs' energy floor (stoke, hunt.go): the burner is lit until the jet is back to corner
 
@@ -788,7 +789,7 @@ func (b *brain) reborn() {
 	b.known = map[int]*track{}
 	b.routine = routine{}
 	b.sightings, b.stoked = nil, false // a launch seen in the last life was seen from a jet that is gone
-	b.heard, b.woken, b.launches = nil, nil, 0
+	b.heard, b.woken, b.reckoned, b.launches = nil, nil, nil, 0
 }
 
 // pressing reports whether the advantage has been held long enough to finish

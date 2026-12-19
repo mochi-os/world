@@ -36,7 +36,8 @@ func flee(me *flight.State, altitude float64) map[string]any {
 //
 // That chase no longer reaches choose()'s gate on the two laws: the arbiter
 // flies it on `high` with the gate or without it. Beyond visual range it does
-// (#340): against a runner 30 km ahead in burner, with the gate lifted, lag won
+// (#340): against a runner 30 km ahead at full military power (the throttle at
+// its stop, no reheat), with the gate lifted, lag won
 // seed 3's arbitration for 32 s as the range opened from 28 to 30 km, and seed
 // 8's for 8 s; with it, no tick. Lifted over the doctrine battery, the gate's
 // two laws won 154 of the 3,333 decisions it bars.
@@ -59,7 +60,7 @@ func TestChaseArbitration(t *testing.T) {
 
 // stern flies seeds 1 to seeds of the expert from distance dead astern of the
 // runner for 150 s, guns only or (bvr) with the BVR start's missiles, the
-// runner's throttle at throttle: the far-field ticks, those flown on a parking
+// runner's throttle at throttle and its reheat off: the far-field ticks, those flown on a parking
 // law, the seeds that arrived inside 2,500 m (a kill counts), and each seed's
 // closest approach.
 func stern(t *testing.T, bvr bool, distance, throttle float64, seeds uint64) (far, park, arrived int, closest []float64) {

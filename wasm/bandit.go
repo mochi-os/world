@@ -86,7 +86,7 @@ func bandit_place(this js.Value, arguments []js.Value) any {
 
 // bandit_mirror updates the player's reflection: flight.Size encoded state
 // words plus one flags word (bit 1 firing, bit 2 alive, bit 3 the jammer
-// radiating, bit 4 his radar's STT on the bandit).
+// radiating, bit 4 his radar's STT on the bandit, bit 5 his radar radiating).
 func bandit_mirror(this js.Value, arguments []js.Value) any {
 	if bandit == nil {
 		return "uninitialised"
@@ -95,6 +95,7 @@ func bandit_mirror(this js.Value, arguments []js.Value) any {
 	flags := int(mirror[flight.Size])
 	bandit.Mirror(mirror[:flight.Size], flags&1 != 0, flags&2 != 0, flags&8 != 0)
 	bandit.Radiate(flags&4 != 0)
+	bandit.Search(flags&16 != 0)
 	return ""
 }
 

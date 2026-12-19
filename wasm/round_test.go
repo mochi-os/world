@@ -13,6 +13,7 @@ import (
 	"syscall/js"
 	"testing"
 
+	"world/games/air/aircraft"
 	"world/games/air/flight"
 	"world/games/air/round"
 )
@@ -44,8 +45,11 @@ func floats(view js.Value, count int) []float64 {
 // clock carried back to its launch.
 func TestRoundPredict(t *testing.T) {
 	rounds()
+	model = flight.New(aircraft.Get("fa18c"), flight.Environment{Frame: theatre, Seed: 7, Turbulence: 15, Wind: flight.Vec3{X: 25}}, flight.World{Sea: 3})
+	model.State.Time = 300
+	t.Cleanup(func() { model = nil })
 	r := make([]float64, 13)
-	r[1], r[3], r[6] = 8000, 900, 5
+	r[1], r[3], r[6] = 8000, 900, 3
 	r[7], r[8], r[10] = 30000, 8000, -250
 	out := js.Global().Get("Uint8Array").New(2 * 8)
 	if failed := round_predict(js.Undefined(), []js.Value{words(r), out}); failed != nil {
@@ -53,12 +57,48 @@ func TestRoundPredict(t *testing.T) {
 	}
 	got := floats(out, 2)
 	environment, clock := weather()
-	want := round.Predict(flight.Vec3{Y: 8000}, flight.Vec3{X: 900}, 5, round.Target{Position: flight.Vec3{X: 30000, Y: 8000}, Velocity: flight.Vec3{X: -250}}, environment, clock-5)
+	want := round.Predict(flight.Vec3{Y: 8000}, flight.Vec3{X: 900}, 3, round.Target{Position: flight.Vec3{X: 30000, Y: 8000}, Velocity: flight.Vec3{X: -250}}, environment, clock-3)
 	if want.Active <= 0 || want.Impact <= want.Active {
 		t.Fatalf("the core forecasts %+v for a round 30 km out, want a time to active and a later time to go", want)
 	}
+	if now := round.Predict(flight.Vec3{Y: 8000}, flight.Vec3{X: 900}, 3, round.Target{Position: flight.Vec3{X: 30000, Y: 8000}, Velocity: flight.Vec3{X: -250}}, environment, clock); now == want {
+		t.Fatalf("the forecast reads %+v dated at launch or now: the gusts do not tell the moments apart", want)
+	}
 	if got[0] != want.Active || got[1] != want.Impact {
 		t.Errorf("round_predict answers %v, the core %+v", got, want)
+	}
+}
+
+// TestRoundPredictClampedMoment: a time before launch is flown from the
+// launch, so its launch is dated from then too. Dated from the time asked, a
+// round in gusts is forecast in another moment's air. (A time past the
+// battery's life forecasts nothing, whenever it is dated.)
+func TestRoundPredictClampedMoment(t *testing.T) {
+	rounds()
+	model = flight.New(aircraft.Get("fa18c"), flight.Environment{Frame: theatre, Seed: 7, Turbulence: 15, Wind: flight.Vec3{X: 25}}, flight.World{Sea: 3})
+	model.State.Time = 300
+	t.Cleanup(func() { model = nil })
+	environment, clock := weather()
+	track := round.Target{Position: flight.Vec3{X: 30000, Y: 8000}, Velocity: flight.Vec3{X: -250}}
+	for _, c := range []struct {
+		asked, flown float64
+	}{{-40, 0}, {-90, 0}} {
+		r := make([]float64, 13)
+		r[1], r[3], r[6] = 8000, 900, c.asked
+		r[7], r[8], r[10] = 30000, 8000, -250
+		out := js.Global().Get("Uint8Array").New(2 * 8)
+		if failed := round_predict(js.Undefined(), []js.Value{words(r), out}); failed != nil {
+			t.Fatalf("round_predict: %v", failed)
+		}
+		got := floats(out, 2)
+		want := round.Predict(flight.Vec3{Y: 8000}, flight.Vec3{X: 900}, c.flown, track, environment, clock-c.flown)
+		stale := round.Predict(flight.Vec3{Y: 8000}, flight.Vec3{X: 900}, c.flown, track, environment, clock-c.asked)
+		if want == stale {
+			t.Fatalf("a time of %v forecasts %+v dated either way: the gusts do not tell the moments apart", c.asked, want)
+		}
+		if got[0] != want.Active || got[1] != want.Impact {
+			t.Errorf("round_predict for a time of %v answers %v, want %+v, flown from %v and dated from it (dated from the time asked: %+v)", c.asked, got, want, c.flown, stale)
+		}
 	}
 }
 

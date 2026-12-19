@@ -175,6 +175,9 @@ func (m *Model) Distract(bloom flight.Vec3, truth Target) bool {
 	if m.held > 0 {
 		return false // already on a cloud
 	}
+	if m.Boresight && m.searching && !m.Sees(truth) {
+		return false // a round hunting its boresight (#307) takes only what it sees: a bloom beside a jet outside its circle, or one in the notch, where the cloud's own slow return is clutter too, is never seen
+	}
 	sight := m.relative(m.Position, truth.Position)
 	reach := sight.Length()
 	if reach < Resolve || reach > Activation {
@@ -378,7 +381,12 @@ func (m *Model) step(dt float64, support *Target, truth *Target) bool {
 	}
 
 	// Datalink: a fresh estimate replaces the coasted one; otherwise the
-	// prediction flies on under its own remembered velocity.
+	// prediction flies on under its own remembered velocity. A round hunting
+	// its boresight (#307) was fired after no track, so no datalink speaks to
+	// it until its own seeker has taken a jet.
+	if m.Boresight && m.searching {
+		support = nil
+	}
 	if support != nil && m.Phase <= Active && m.held <= 0 {
 		m.Estimate = support.Position
 		m.Drift = support.Velocity

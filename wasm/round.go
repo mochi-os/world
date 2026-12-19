@@ -50,6 +50,7 @@
 package main
 
 import (
+	"math"
 	"syscall/js"
 
 	"world/games/air"
@@ -194,7 +195,14 @@ func round_ladder(this js.Value, arguments []js.Value) any {
 func round_predict(this js.Value, arguments []js.Value) any {
 	receive(arguments[0], quiver[:13])
 	environment, clock := weather()
+	// Predict flies a time outside the battery's life from its nearer end, so
+	// the launch is dated from the time it flies: dated from the time asked,
+	// the round would be forecast in another moment's gusts. A time that is
+	// not a number, or is infinite, Predict forecasts nothing for.
 	time := quiver[6]
+	if !math.IsNaN(time) && !math.IsInf(time, 0) {
+		time = math.Min(math.Max(time, 0), round.Battery)
+	}
 	forecast := round.Predict(vec(quiver, 0), vec(quiver, 3), time, round.Target{Position: vec(quiver, 7), Velocity: vec(quiver, 10)}, environment, clock-time)
 	out := quiver[:2]
 	out[0], out[1] = forecast.Active, forecast.Impact

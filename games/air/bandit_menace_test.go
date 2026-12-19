@@ -200,6 +200,12 @@ func TestMenaceNumbersEachRound(t *testing.T) {
 		if age := ages[m.number]; math.Abs(m.radar.Time-age) > 1e-9 || math.Abs(m.radar.Life-(round.Battery-age)) > 1e-9 {
 			t.Errorf("round %d reads %.3f s since launch and %.3f s of battery, want %.3f and %.3f", m.number, m.radar.Time, m.radar.Life, age, round.Battery-age)
 		}
+		if now := m.radar.Clock + m.radar.Time; math.Abs(now-b.craft.model.State.Time) > 1e-9 {
+			t.Errorf("round %d reads its wind at %.3f s, %.3f s from the session's %.3f: its clock is not the session's at launch", m.number, now, now-b.craft.model.State.Time, b.craft.model.State.Time)
+		}
+		if m.launcher != b.arena.aircraft[m.shooter] || m.deaths != m.launcher.deaths {
+			t.Errorf("round %d is not of its shooter's life: a bot would take it for a round of a life it has lost", m.number)
+		}
 	}
 	for number, pictured := range map[uint64]bool{41: true, 73: true, 105: false} {
 		s := b.craft.brain.sightings[number]

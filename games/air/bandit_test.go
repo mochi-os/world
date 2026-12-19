@@ -56,6 +56,35 @@ func TestBanditFliesThePlayersAir(t *testing.T) {
 	}
 }
 
+// TestBanditSearch: the player's radar radiating with no lock on the bandit
+// reaches its reflection as a search, which the expert and the superhuman take
+// for a track-while-scan shot on its way (#338); his STT on it stays a lock,
+// and a silent radar stays silent.
+func TestBanditSearch(t *testing.T) {
+	b := NewBandit("expert", 3, "", false, true, "open", 0, false)
+	b.Spawn(flight.Vec3{X: 25000, Y: 6096}, flight.Vec3{X: -272})
+	words := make([]float64, flight.Size)
+	player := flight.New(aircraft.Get("fa18c"), flight.Environment{Frame: scene, Chart: scene, Seed: 3}, flight.World{Sea: sea})
+	player.State = flight.Level(player, flight.Vec3{Y: 6096}, flight.Vec3{X: 1}, 272, fuel)
+	player.State.Encode(words)
+	reflection := b.arena.aircraft[0]
+	for _, c := range []struct {
+		locked, searching bool
+		emitter, lock     int
+	}{
+		{false, true, 1, -1},
+		{true, true, 2, 1},
+		{false, false, 0, -1},
+		{true, false, 2, 1},
+	} {
+		b.Mirror(words, false, true, c.locked)
+		b.Search(c.searching)
+		if reflection.emitter != c.emitter || reflection.lock != c.lock {
+			t.Errorf("locked %v, searching %v: the bandit sees the player's radar in mode %d on %d, want %d on %d", c.locked, c.searching, reflection.emitter, reflection.lock, c.emitter, c.lock)
+		}
+	}
+}
+
 // TestBanditShootsTheJammer: a player jamming from the start denies the
 // single-player bandit its lock, and it shoots from its search track (#266),
 // reporting what its round was handed for the client to launch it with: close
