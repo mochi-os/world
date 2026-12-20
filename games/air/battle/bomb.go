@@ -99,6 +99,12 @@ var Bombs = map[string]Ballistics{
 	// deg to the flow, at a plate's coefficient, about 9.5 on the body's
 	// face. Its case, charge and fragments are the BLU-111's.
 	"bsu86": {Drag: mk82, Lugs: 1.25, Retarded: opened(mk82, 1.25, 0.477, 0.137), Opening: 0.2, Charge: 89, Case: 135, Mott: 0.008},
+	// The GBU-38 (the catalogue's gbu38): the BLU-111 with the JDAM kit. With
+	// no guidance yet it falls on the BLU-111's table and lugs: no table of
+	// its own drag is public, and NAVAIR's wind tunnel found its and the Mk
+	// 82's trajectories alike (Cenko, ICAS 2006-279). Its case, charge and
+	// fragments are the BLU-111's.
+	"gbu38": {Drag: mk82, Lugs: 1.25, Charge: 89, Case: 135, Mott: 0.008},
 	// The BLU-110 is the Mk 83's case, with 202 kg of PBXN-109 (the
 	// catalogue's entry), flying on the Mk 83's own table, its lugs already in
 	// it; its DSU-33 is rounder than the plug the table's bombs flew with,

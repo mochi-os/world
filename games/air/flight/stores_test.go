@@ -104,6 +104,8 @@ func TestCarriage(t *testing.T) {
 		// The BLU-111A/B on its BSU-86A/B retarding fin: the BLU-111's place,
 		// heavier by the fin.
 		{"bsu862", 2, Vec3{X: 0.0, Y: -1.12, Z: -3.35}, 259, 0.035, 0, 0, true},
+		// The GBU-38/B: the BLU-111's place, heavier by the JDAM kit.
+		{"gbu383", 3, Vec3{X: 0.0, Y: -1.17, Z: -2.24}, 268, 0.035, 0, 0, true},
 		// The BLU-117A/B: its axis 0.169 m under a round's.
 		{"blu1172", 2, Vec3{X: 0.0, Y: -1.219, Z: -3.35}, 894, 0.09, 0, 0, true},
 		{"blu1177", 7, Vec3{X: 0.0, Y: -1.269, Z: 2.24}, 894, 0.09, 0, 0, true},

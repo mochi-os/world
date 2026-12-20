@@ -183,6 +183,13 @@ func build() *flight.Airframe {
 		// the BLU-111; its shut fin's X of wing pairs, 19.8 in across, adds a
 		// little to the drag about its face, an estimate.
 		{Name: "bsu86", Offset: flight.Vec3{Y: -0.07}, Mass: 259, Area: 0.035, Length: 2.29, Radius: 0.137, Limit: struct{ Roll bool }{Roll: true}},
+		// The GBU-38/B: the BLU-111A/B with the JDAM kit, a KMU-572 tail kit
+		// in place of the conical fin and a strake kit round its nose. 268 kg
+		// (the Navy's fact file: 590 lb); 2.36 m long from its DSU-33's tip to
+		// the tail kit's cap (its drawn model's points file). Hung, drawn and
+		// limited as the BLU-111; its 17 in fins and the strakes add a little
+		// to the drag about its face, an estimate.
+		{Name: "gbu38", Offset: flight.Vec3{Y: -0.07}, Mass: 268, Area: 0.035, Length: 2.36, Radius: 0.137, Limit: struct{ Roll bool }{Roll: true}},
 		// The fixtures. The wing stations' single launcher and the LAU-115
 		// with a LAU-127 each side for two rounds; the inboard pylon alone;
 		// the centreline pylon; the cheeks' LAU-116 ejector.
