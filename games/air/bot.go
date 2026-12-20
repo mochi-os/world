@@ -704,6 +704,7 @@ type brain struct {
 	warmed    int         // target slot it was computed against: a new target invalidates it at once
 	glowed    float64     // that target's burner at the time: the zone is plume-dependent (#60/#61), so a light-up invalidates it too
 	cranked   uint64      // tick the BVR overlay last overrode the aim (observability: the seam test asserts it never fires inside the merge)
+	approach  uint64      // tick the approach (#342) last flew the aim beyond the seam, as cranked is the crank's
 	alerted   uint64      // tick an inbound radar round first crossed the Active call; 0 = clear sky
 	guarding  uint64      // number of the round being defended: a new round re-rolls the engagement character
 	fled      uint64      // tick the novice's panic from the round being defended began: it drags only for flinch (hunt.go); 0 none

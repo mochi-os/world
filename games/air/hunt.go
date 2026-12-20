@@ -1022,21 +1022,24 @@ func (i *instance) hunt(slot int, a *craft, tick uint64) {
 		}
 	}
 
-	// The crank: while an own round is in midcourse beyond the merge seam, offset
-	// the nose toward the gimbal edge - closure drops, the lock survives, the
-	// datalink holds. It serves spike awareness too. Inside the seam the WVR
-	// arbiter owns the flight path and this yields; the trigger stays live. The
-	// bot cranks on its picture, but the seam is the range, as the defence judges
-	// it: a last look carried on past the target's turn read beyond the seam with
-	// the jet five kilometres off, and the crank took the merge from the arbiter.
-	if span > radar_seam && i.span(a.model, prey.model) > radar_seam && b.skill.library >= 2 {
-		// The novice does not crank: it keeps pressing straight after launch, which
-		// keeps its own geometry honest as well as its toolkit incomplete.
+	// Beyond the merge seam the BVR legs own the flight path; inside it the WVR
+	// arbiter does, and these yield while the trigger stays live. The bot flies
+	// them on its picture, but the seam is the range, as the defence judges it:
+	// a last look carried on past the target's turn read beyond the seam with the
+	// jet five kilometres off, and the crank took the merge from the arbiter.
+	if span > radar_seam && i.span(a.model, prey.model) > radar_seam {
+		// The crank: while an own round is in midcourse, offset the nose toward
+		// the gimbal edge - closure drops, the lock survives, the datalink holds.
+		// It serves spike awareness too. The novice does not crank: it keeps
+		// pressing straight after launch, which keeps its own geometry honest as
+		// well as its toolkit incomplete.
 		overlay := false
-		for _, m := range i.flying {
-			if m.radar != nil && m.shooter == slot && m.target == target && m.radar.Phase < round.Active {
-				overlay = true
-				break
+		if b.skill.library >= 2 {
+			for _, m := range i.flying {
+				if m.radar != nil && m.shooter == slot && m.target == target && m.radar.Phase < round.Active {
+					overlay = true
+					break
+				}
 			}
 		}
 		if !overlay && pressed {
@@ -1055,23 +1058,22 @@ func (i *instance) hunt(slot int, a *craft, tick uint64) {
 				}
 			}
 		}
+		block := bvraltitude
+		if b.skill.library >= 3 && position.Y > block {
+			// Level with him (#313): his rounds come down to a jet below him
+			// with the height to spend, and its own climb to him with none.
+			block = math.Min(position.Y, ceiling)
+		}
 		if overlay {
 			side := 1.0
 			if b.turning < 0 {
 				side = -1
 			}
-			block := bvraltitude
-			if b.skill.library >= 3 && position.Y > block {
-				// Level with him (#313): his rounds come down to a jet below him
-				// with the height to spend, and its own climb to him with none.
-				block = math.Min(position.Y, ceiling)
-			}
-			crank := soar(flight.Vec3{
+			b.aim = soar(flight.Vec3{
 				X: line.X*math.Cos(side*0.7) - line.Z*math.Sin(side*0.7),
 				Y: 0,
 				Z: line.X*math.Sin(side*0.7) + line.Z*math.Cos(side*0.7),
 			}, a.model.State.Position.Y, block)
-			b.aim = crank
 			b.g = 3
 			if pressed {
 				// In burner (#313): the speed it carries is the reach of the
@@ -1079,6 +1081,22 @@ func (i *instance) hunt(slot int, a *craft, tick uint64) {
 				b.throttle, b.reheat = 1, 1
 			}
 			b.cranked = tick
+		} else {
+			// The approach (#342): with nothing to crank for it holds a line on
+			// him at its block, as a pilot closing to his shot does. Left to the
+			// arbiter, its plays rehearsed 2.5 s against a jet 80 km off differ
+			// by noise: the novice flipped press, left and right at every
+			// re-plan at 4-6 g in burner and lost 135 kt at 38-46 nm with
+			// nothing near it. A modest pull holds the line; getting onto it,
+			// out of a drag's dive or back from the beam, takes a firm one, or
+			// the 2 g pull-out from a 55 degree dive at 700 kt gave up 14,000 ft.
+			b.aim = soar(line, a.model.State.Position.Y, block)
+			b.g = 2
+			if path := airflow(&a.model.State, a.model.Environment); path.Length() > 1 && path.Normalize().Dot(b.aim) < math.Cos(0.35) {
+				b.g = 4
+			}
+			stoke(a)
+			b.approach = tick
 		}
 	}
 }

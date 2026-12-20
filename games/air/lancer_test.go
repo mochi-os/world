@@ -891,14 +891,16 @@ var jamming = os.Getenv("AIR_LANCE_JAM") != ""
 var tiers = []string{"novice", "intermediate", "expert", "superhuman"}
 
 // TestLancerLadder is #104's target as a gate, as TestScriptLadder is WVR's:
-// beyond visual range the stand-in wins most fights against the novice, loses
-// most against the intermediate, and loses all or almost all against the
+// beyond visual range the stand-in wins most fights against the novice, about
+// as many as it loses against the intermediate, and few or none against the
 // expert and the superhuman. 24 seeds of each of its four variants a tier,
 // the user's own (#336) among them since #313.
 // Measured 2026-10-21: novice 68-3, intermediate 20-52, expert 7-65,
 // superhuman 9-63, from the stand-in's side; 2026-12-11, both jets on the
 // ten-AMRAAM fit and the bandit's stick read against the pitch law's own
-// range: 43-17, 35-31, 14-56, 12-57.
+// range: 43-17, 35-31, 14-56, 12-57 of 72; 2026-12-20, every tier holding a
+// line on him beyond the seam (#342), and the user's variant counted:
+// 88-1, 38-44, 19-71, 10-84 of 96.
 func TestLancerLadder(t *testing.T) {
 	heavy(t)
 	names := []string{}

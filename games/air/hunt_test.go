@@ -416,10 +416,11 @@ func TestHuntDefence(t *testing.T) {
 }
 
 // TestHuntSeam: a BVR fight collapsing to WVR hands the flight path to the
-// dogfight arbiter cleanly - the crank must never fire inside the seam, and the
-// majority of seeds must merge or resolve. Never-closing is a real 1-in-6
-// outcome of symmetric competent BVR, so one seed cannot gate it. Seed 24 is
-// the one that cranked five kilometres inside the seam on a stale picture.
+// dogfight arbiter cleanly - neither the crank nor the approach may fire
+// inside the seam, and the majority of seeds must merge or resolve.
+// Never-closing is a real 1-in-6 outcome of symmetric competent BVR, so one
+// seed cannot gate it. Seed 24 is the one that cranked five kilometres inside
+// the seam on a stale picture.
 func TestHuntSeam(t *testing.T) {
 	if testing.Short() {
 		t.Skip("minutes of simulated flight: the full suite (make test) runs it")
@@ -460,8 +461,8 @@ func TestHuntSeam(t *testing.T) {
 				closest = span
 			}
 			for _, a := range bots {
-				if before < radar_seam && a.brain.cranked == tick {
-					t.Fatalf("seed %d: the crank overlay fired %.0f m inside the merge seam at tick %d", seed, before, tick)
+				if before < radar_seam && (a.brain.cranked == tick || a.brain.approach == tick) {
+					t.Fatalf("seed %d: a BVR leg (the crank or the approach) fired %.0f m inside the merge seam at tick %d", seed, before, tick)
 				}
 			}
 		}
@@ -2540,6 +2541,83 @@ func TestCrankSeam(t *testing.T) {
 	}
 	if cranked(15000, 8000) {
 		t.Error("cranked on a picture inside the seam: the bot believes the merge has come")
+	}
+}
+
+// TestApproachSeam (#342): beyond the merge seam with nothing to crank for, a
+// bot of any tier holds a line on its target at its block, rather than handing
+// the flight path to the WVR arbiter, whose plays tie against a jet that far
+// off and flip at every re-plan. It holds the line at 2 g and gets onto it,
+// out of a dive or round from far off it, at 4. Inside the seam the arbiter
+// keeps it.
+func TestApproachSeam(t *testing.T) {
+	sentinel := flight.Vec3{Y: -1}
+	type flown struct {
+		approached, cranked bool
+		aim, line           flight.Vec3
+		g                   float64
+	}
+	fly := func(machine bool, height float64, velocity flight.Vec3, x, z float64) flown {
+		i, novice, superhuman, _ := radar_pair(t)
+		hunter, prey := novice, superhuman
+		if machine {
+			hunter, prey = superhuman, novice
+		}
+		self, slot := -1, -1
+		for _, s := range i.slots() {
+			switch i.aircraft[s] {
+			case hunter:
+				self = s
+			case prey:
+				slot = s
+			}
+		}
+		b := hunter.brain
+		hunter.model.State.Position, hunter.model.State.Velocity, hunter.model.State.Attitude = flight.Vec3{Y: height}, velocity, flight.Quat{W: 1}
+		hunter.emitter, hunter.lock, hunter.release = 1, -1, 0 // no shot this tick: a round in midcourse would be the crank's
+		prey.emitter, prey.lock = 0, -1                        // silent: neither pressed nor spiking it
+		park(prey, flight.Vec3{X: x, Y: height, Z: z}, flight.Vec3{X: -250})
+		b.target = slot
+		b.known[slot] = &track{when: 120, position: prey.model.State.Position, velocity: prey.model.State.Velocity}
+		b.aim, b.g = sentinel, 6
+		i.hunt(self, hunter, 120)
+		return flown{b.approach == 120, b.cranked == 120, b.aim, flight.Vec3{X: x, Z: z}.Normalize(), b.g}
+	}
+	level, dive := flight.Vec3{X: 250}, flight.Vec3{X: 250 * math.Cos(55*math.Pi/180), Y: -250 * math.Sin(55*math.Pi/180)}
+	for _, machine := range []bool{false, true} {
+		tier := "the novice"
+		if machine {
+			tier = "the superhuman"
+		}
+		for _, c := range []struct {
+			name     string
+			height   float64
+			velocity flight.Vec3
+			x, z, g  float64
+		}{
+			{"at its block, 10 degrees off the line", bvraltitude, level, 39400, 6900, 2},
+			{"at its block, 45 degrees off the line", bvraltitude, level, 28000, 28000, 4},
+			{"at its block in a 55 degree dive", bvraltitude, dive, 40000, 0, 4},
+			{"10,000 ft under its block, 45 degrees off the line", 3000, level, 28000, 28000, 4},
+		} {
+			f := fly(machine, c.height, c.velocity, c.x, c.z) // 40 km off
+			if !f.approached || f.cranked {
+				t.Errorf("%s %s: approached %v, cranked %v; want the approach, not the arbiter or the crank", tier, c.name, f.approached, f.cranked)
+				continue
+			}
+			if heading := (flight.Vec3{X: f.aim.X, Z: f.aim.Z}).Normalize(); heading.Dot(f.line) < math.Cos(1*math.Pi/180) {
+				t.Errorf("%s %s aims %+v: want the line to its target, %+v", tier, c.name, heading, f.line)
+			}
+			if below := c.height < bvraltitude; below != (f.aim.Y > 0.01) || !below && math.Abs(f.aim.Y) > 0.01 {
+				t.Errorf("%s %s aims %.2f up: want a climb to its block from below it and level at it", tier, c.name, f.aim.Y)
+			}
+			if f.g != c.g {
+				t.Errorf("%s %s pulls to %.1f g: want %.0f", tier, c.name, f.g, c.g)
+			}
+		}
+		if f := fly(machine, bvraltitude, level, 3500, 3500); f.approached || f.cranked || f.aim != sentinel { // 5 km off: the merge
+			t.Errorf("%s inside the seam flew the approach (aim %+v): the arbiter's flight path was overridden", tier, f.aim)
+		}
 	}
 }
 
