@@ -134,7 +134,7 @@ func TestPointsFile(t *testing.T) {
 // to the fin's end (apps/air/tools/bombs build.py). The model's points file is
 // a build product kept beside the game's assets until the model ships.
 func TestBombPointsFile(t *testing.T) {
-	for _, bomb := range []string{"blu111", "blu110"} {
+	for _, bomb := range []string{"blu111", "blu110", "blu117"} {
 		raw, err := os.ReadFile("../../../../../apps/air/web/src/assets/" + bomb + "-new.json")
 		if err != nil {
 			t.Logf("no built %s beside world: its check needs the monorepo and the bomb's build", bomb)

@@ -28,6 +28,20 @@ func TestBombDrag(t *testing.T) {
 	}
 }
 
+// The BLU-110 and BLU-117 fly on the Mk 83's table, its ballistic K_D turned
+// into coefficients by 8/π, held flat beyond its ends, their lugs already in it.
+func TestHeavyBombDrag(t *testing.T) {
+	for _, kind := range []string{"blu110", "blu117"} {
+		for _, c := range []struct{ mach, kd float64 }{
+			{0.5, 0.0428}, {0.80, 0.0428}, {0.89, (0.0479 + 0.0527) / 2}, {1.00, 0.0958}, {1.44, 0.1395}, {2.0, 0.1340},
+		} {
+			if got, want := Bombs[kind].coefficient(c.mach), c.kd*8/math.Pi; math.Abs(got-want) > 1e-12 {
+				t.Errorf("%s at Mach %.2f: coefficient %.5f, want %.5f", kind, c.mach, got, want)
+			}
+		}
+	}
+}
+
 // TestFuzing: the delivery program's fuzing sets the fuze. The electronic
 // fuze's delay is the burst's, the tail's mechanical arming alone bursts on
 // impact, EFUZ VT has the nose's sensor fire it 20 ft up whatever the

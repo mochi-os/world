@@ -12,12 +12,12 @@ import (
 	"world/games/air/flight"
 )
 
-// Ballistics is a bomb's free flight: its clean drag coefficient against Mach
+// Ballistics is a bomb's free flight: its drag coefficient against Mach
 // number, reckoned on its body's cross-section, what its carriage adds to it,
 // its charge, and the case its burst breaks into fragments (burst.go).
 type Ballistics struct {
 	Drag   [][2]float64 // (Mach, drag coefficient), Mach rising; held flat beyond either end
-	Lugs   float64      // the drag its suspension lugs multiply the clean bomb's by
+	Lugs   float64      // the drag its suspension lugs multiply its table's by: 1 where the table has them
 	Charge float64      // kg of explosive, for the burst
 	Case   float64      // kg of steel case the burst throws as fragments
 	Mott   float64      // kg, Mott's mass for the case's fragments: half their mean mass
@@ -30,6 +30,28 @@ type Ballistics struct {
 var mk82 = [][2]float64{
 	{0.40, 0.1499}, {0.50, 0.1508}, {0.60, 0.1504}, {0.70, 0.1509}, {0.80, 0.1498}, {0.85, 0.1506}, {0.90, 0.1529},
 	{0.95, 0.1607}, {1.00, 0.1918}, {1.05, 0.3173}, {1.10, 0.3550}, {1.15, 0.3514}, {1.20, 0.3638},
+}
+
+// mk83 is the Mk 83 low-drag bomb's drag coefficient on its body's
+// cross-section, with its fins and suspension lugs: NWL Report 1773 (DTIC
+// AD325708, 1961, table 2), Aberdeen's fit to drops of the Mk 83 Mod 2 with its
+// nose fuze plug at Edwards to Mach 1.5, and the Naval Ordnance Laboratory's
+// tunnels beyond. The report gives the ballistic K_D (drag over air density,
+// diameter squared and speed squared), 8/π of it the coefficient.
+var mk83 = ballistic([][2]float64{
+	{0.80, 0.0428}, {0.85, 0.0441}, {0.88, 0.0479}, {0.90, 0.0527}, {0.92, 0.0595}, {0.94, 0.0671}, {0.96, 0.0756},
+	{0.98, 0.0852}, {1.00, 0.0958}, {1.02, 0.1074}, {1.04, 0.1193}, {1.06, 0.1263}, {1.08, 0.1290}, {1.10, 0.1307},
+	{1.20, 0.1339}, {1.30, 0.1365}, {1.40, 0.1391}, {1.44, 0.1395}, {1.50, 0.1387}, {1.60, 0.1358}, {1.70, 0.1340},
+})
+
+// ballistic turns a table of ballistic K_D against Mach into drag coefficients
+// on the body's cross-section.
+func ballistic(table [][2]float64) [][2]float64 {
+	out := make([][2]float64, len(table))
+	for k, row := range table {
+		out[k] = [2]float64{row[0], row[1] * 8 / math.Pi}
+	}
+	return out
 }
 
 // Bombs is the free flight of each bomb a jet releases, by its catalogue kind;
@@ -47,16 +69,25 @@ var Bombs = map[string]Ballistics{
 	// minimum level release, near 700 to 850 ft.
 	"blu111": {Drag: mk82, Lugs: 1.25, Charge: 89, Case: 135, Mott: 0.008},
 	// The BLU-110 is the Mk 83's case, with 202 kg of PBXN-109 (the
-	// catalogue's entry). No public table gives the Mk 83's drag: it flies on
-	// the Mk 82's coefficient over its own cross-section, an estimate, the
-	// two the same family of shape (their cases 5.6 and 5.1 diameters long),
-	// with the same D-lugs.
+	// catalogue's entry), flying on the Mk 83's own table, its lugs already in
+	// it; its DSU-33 is rounder than the plug the table's bombs flew with,
+	// not reckoned.
 	//
 	// Its case is the catalogue's 447 kg less the charge, the conical fin and
 	// the fuze, about 27 kg (an estimate, the BLU-111's 17 kg scaled by its
 	// fin); Mott's mass is the BLU-111's scaled as Mott's formula scales it
 	// with a case of the same proportions 1.3 times the size, 11 g.
-	"blu110": {Drag: mk82, Lugs: 1.25, Charge: 202, Case: 218, Mott: 0.011},
+	"blu110": {Drag: mk83, Lugs: 1, Charge: 202, Case: 218, Mott: 0.011},
+	// The BLU-117 is the Mk 84's case, with 409 kg of PBXN-109 (the
+	// catalogue's entry). No public table gives the Mk 84's drag: it flies on
+	// the Mk 83's over its own cross-section, an estimate, the two the same
+	// shape at another size (8.42 and 8.49 diameters long with their plugs,
+	// fins 1.41 and 1.43 diameters across), its Mk 3 lugs taken as the
+	// table's. Its case is the catalogue's 894 kg less the charge, the conical
+	// fin and the fuze, about 45 kg (an estimate, scaled by the fin as the
+	// BLU-110's); Mott's mass is the BLU-111's scaled by Mott's formula for a
+	// case 1.67 times the size, 15 g.
+	"blu117": {Drag: mk83, Lugs: 1, Charge: 409, Case: 440, Mott: 0.015},
 }
 
 // coefficient is the bomb's drag coefficient at a Mach number, its lugs'

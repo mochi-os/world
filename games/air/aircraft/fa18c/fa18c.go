@@ -165,6 +165,15 @@ func build() *flight.Airframe {
 		// face, scaled from the BLU-111's, an estimate. R-LIM and the burst's
 		// charge as the BLU-111's.
 		{Name: "blu110", Offset: flight.Vec3{Y: -0.114}, Mass: 447, Area: 0.05, Length: 3.02, Radius: 0.178, Limit: struct{ Roll bool }{Roll: true}},
+		// The BLU-117A/B: the Navy's thermally coated Mk 84, 2,000 lb class.
+		// 894 kg assembled with its conical fin (the Mk 84's 1,970 lb, TM
+		// 9-1325-200 table 2-18) and 0.465 m across its coating (18.3 in, the
+		// 2004 identification guide), 3.87 m long from its DSU-33's tip to
+		// its fin's end (its drawn model's points file), hung on the BRU-32's
+		// 30 in hooks with its axis 0.169 m below a round's, the difference in
+		// their radii. Drag about its 0.170 m² face, scaled from the BLU-111's,
+		// an estimate. R-LIM and the burst's charge as the BLU-111's.
+		{Name: "blu117", Offset: flight.Vec3{Y: -0.169}, Mass: 894, Area: 0.09, Length: 3.87, Radius: 0.232, Limit: struct{ Roll bool }{Roll: true}},
 		// The fixtures. The wing stations' single launcher and the LAU-115
 		// with a LAU-127 each side for two rounds; the inboard pylon alone;
 		// the centreline pylon; the cheeks' LAU-116 ejector.

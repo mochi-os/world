@@ -1276,7 +1276,7 @@ func strike() map[string]any {
 	return map[string]any{"1": rail(), "2": bomb(), "3": bomb(), "7": bomb(), "8": bomb(), "9": rail()}
 }
 
-// TestGroundStores (#20): the BLU-111 and BLU-110 hang singly on a wing pylon's BRU-32,
+// TestGroundStores (#20): the BLU-111, BLU-110 and BLU-117 hang singly on a wing pylon's BRU-32,
 // stations 2, 3, 7 and 8, and nowhere else; the outboard stations' pylon
 // carries nothing but air-to-ground stores; each entry resolves to the store
 // on its station's point; and a station of them jettisons like any other.
@@ -1285,7 +1285,7 @@ func TestGroundStores(t *testing.T) {
 		t.Fatalf("the outboard stations offer no pylon: %v", stores_fixtures(2))
 	}
 	for _, station := range []int{2, 3, 7, 8} {
-		for _, bomb := range []string{"blu111", "blu110"} {
+		for _, bomb := range []string{"blu111", "blu110", "blu117"} {
 			if !stores_option(station, "pylon", bomb) {
 				t.Errorf("station %d's pylon refuses a %s", station, bomb)
 			}
@@ -1295,7 +1295,7 @@ func TestGroundStores(t *testing.T) {
 		station int
 		fixture string
 	}{{5, "pylon"}, {2, "rail"}, {2, "twin"}, {3, "twin"}, {4, "rail"}, {1, "rail"}} {
-		for _, bomb := range []string{"blu111", "blu110"} {
+		for _, bomb := range []string{"blu111", "blu110", "blu117"} {
 			if stores_option(c.station, c.fixture, bomb) {
 				t.Errorf("station %d's %s takes a %s", c.station, c.fixture, bomb)
 			}
