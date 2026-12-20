@@ -16,11 +16,13 @@ import (
 // number, reckoned on its body's cross-section, what its carriage adds to it,
 // its charge, and the case its burst breaks into fragments (burst.go).
 type Ballistics struct {
-	Drag   [][2]float64 // (Mach, drag coefficient), Mach rising; held flat beyond either end
-	Lugs   float64      // the drag its suspension lugs multiply its table's by: 1 where the table has them
-	Charge float64      // kg of explosive, for the burst
-	Case   float64      // kg of steel case the burst throws as fragments
-	Mott   float64      // kg, Mott's mass for the case's fragments: half their mean mass
+	Drag     [][2]float64 // (Mach, drag coefficient), Mach rising; held flat beyond either end
+	Lugs     float64      // the drag its suspension lugs multiply Drag's by: 1 where the table has them
+	Retarded [][2]float64 // as Drag, with its retarding tail open, lugs and all; none for a tail that cannot open
+	Opening  float64      // s from a retarded release until its tail stands open, its drag rising through it
+	Charge   float64      // kg of explosive, for the burst
+	Case     float64      // kg of steel case the burst throws as fragments
+	Mott     float64      // kg, Mott's mass for the case's fragments: half their mean mass
 }
 
 // mk82 is the Mk 82 low-drag bomb's zero-incidence drag coefficient on its
@@ -43,6 +45,23 @@ var mk83 = ballistic([][2]float64{
 	{0.98, 0.0852}, {1.00, 0.0958}, {1.02, 0.1074}, {1.04, 0.1193}, {1.06, 0.1263}, {1.08, 0.1290}, {1.10, 0.1307},
 	{1.20, 0.1339}, {1.30, 0.1365}, {1.40, 0.1391}, {1.44, 0.1395}, {1.50, 0.1387}, {1.60, 0.1358}, {1.70, 0.1340},
 })
+
+// plate is a flat plate's drag coefficient square to the flow, on its own
+// area: 1.17 for a square plate (Hoerner, Fluid-Dynamic Drag, 1965, p3-16), a
+// little more for longer ones, an estimate for a retarding tail's blades.
+const plate = 1.17
+
+// opened is a retarding tail's drag open, on its body's cross-section: the
+// shut table with its lugs, and its open blades' and struts' frontal area
+// outside the case, area m², as flat plates, on a body radius m round.
+func opened(table [][2]float64, lugs, area, radius float64) [][2]float64 {
+	out := make([][2]float64, len(table))
+	more := plate * area / (math.Pi * radius * radius)
+	for k, row := range table {
+		out[k] = [2]float64{row[0], row[1]*lugs + more}
+	}
+	return out
+}
 
 // ballistic turns a table of ballistic K_D against Mach into drag coefficients
 // on the body's cross-section.
@@ -68,6 +87,18 @@ var Bombs = map[string]Ballistics{
 	// about 250 m at sea level, sits where simulator testers put the Mk 82's
 	// minimum level release, near 700 to 850 ft.
 	"blu111": {Drag: mk82, Lugs: 1.25, Charge: 89, Case: 135, Mott: 0.008},
+	// The BLU-111 on its BSU-86A/B retarding fin (the catalogue's bsu86, 0.137
+	// m round). Released low drag its shut fin flies on the BLU-111's table
+	// and lugs: no table of the Snakeye family's unretarded drag is public,
+	// and what its shut X of wing pairs adds is guessed to be nothing.
+	// Released retarded its blades open in 0.2 s, guessed (the airstream
+	// drives them open "at a high rate of speed", NAVAIR 11-5A-17 p3-17, no
+	// time given), to stand 85 deg to the axis, adding their and their
+	// struts' frontal area outside the case, 0.477 m² (its drawn model's
+	// points file), as flat plates: the projected area of wings standing 45
+	// deg to the flow, at a plate's coefficient, about 9.5 on the body's
+	// face. Its case, charge and fragments are the BLU-111's.
+	"bsu86": {Drag: mk82, Lugs: 1.25, Retarded: opened(mk82, 1.25, 0.477, 0.137), Opening: 0.2, Charge: 89, Case: 135, Mott: 0.008},
 	// The BLU-110 is the Mk 83's case, with 202 kg of PBXN-109 (the
 	// catalogue's entry), flying on the Mk 83's own table, its lugs already in
 	// it; its DSU-33 is rounder than the plug the table's bombs flew with,
@@ -90,10 +121,46 @@ var Bombs = map[string]Ballistics{
 	"blu117": {Drag: mk83, Lugs: 1, Charge: 409, Case: 440, Mott: 0.015},
 }
 
-// coefficient is the bomb's drag coefficient at a Mach number, its lugs'
-// included: the table's, between its rows in a straight line.
+// coefficient is the bomb's drag coefficient at a Mach number with its tail
+// shut, its lugs' included.
 func (b Ballistics) coefficient(mach float64) float64 {
-	table := b.Drag
+	return lookup(b.Drag, mach) * b.Lugs
+}
+
+// drag is a falling bomb's drag coefficient at a Mach number: its tail's,
+// shut, open (Retarded), or between them in proportion as it opens.
+func (b *Bomb) drag(ballistics Ballistics, mach float64) float64 {
+	shut := ballistics.coefficient(mach)
+	open := b.Open()
+	if open == 0 {
+		return shut
+	}
+	return shut + open*(lookup(ballistics.Retarded, mach)-shut)
+}
+
+// Open is how far the bomb's retarding tail stands open, 0 to 1: from shut at
+// a retarded release to open Opening seconds after it, in proportion; 0 for
+// one released low-drag or a tail that cannot retard.
+func (b *Bomb) Open() float64 {
+	if !b.Retarded() {
+		return 0
+	}
+	ballistics := Bombs[b.Store]
+	if ballistics.Opening <= 0 || b.Age >= ballistics.Opening {
+		return 1
+	}
+	return b.Age / ballistics.Opening
+}
+
+// Retarded reports whether the bomb's tail opens: released retarded with a
+// tail that can.
+func (b *Bomb) Retarded() bool {
+	return b.Fuze.Retard && len(Bombs[b.Store].Retarded) > 0
+}
+
+// lookup is a table's value at a Mach number, between its rows in a straight
+// line and held flat beyond its ends; 0 for no table.
+func lookup(table [][2]float64, mach float64) float64 {
 	if len(table) == 0 {
 		return 0
 	}
@@ -112,18 +179,23 @@ func (b Ballistics) coefficient(mach float64) float64 {
 			break
 		}
 	}
-	return value * b.Lugs
+	return value
 }
 
-// Fuze is how a bomb's fuze functions: armed Arm seconds after the release,
-// and bursting Delay seconds after the bomb meets something, or in the air
-// Height over what lies under it when its proximity sensor fires it. One
-// released with no fuzing selected (Live false) never functions.
+// Fuze is how the rack arms a bomb as it lets it go: its fuze armed Arm
+// seconds after the release, and bursting Delay seconds after the bomb meets
+// something, or in the air Height over what lies under it when its proximity
+// sensor fires it. One released with no fuzing selected (Live false) never
+// functions. Retard holds a retarding tail's release wire on the rack's tail
+// arming solenoid, which pulls it from the tail's band so its blades open;
+// without it the tail falls shut, low-drag (NAVEDTRA 14313, the Snakeye's and
+// BSU-86/B's modes).
 type Fuze struct {
 	Live   bool
 	Arm    float64 // s
 	Delay  float64 // s
 	Height float64 // m over what lies under the bomb at which the proximity sensor fires the armed fuze; 0 without proximity fuzing
+	Retard bool
 }
 
 // Arming is the fuze's arming time, s. The FMU-139 arms 2.6, 5.5 or 10.0 s
@@ -204,7 +276,7 @@ const Ejection = 2.0
 
 // Step is the fixed step a bomb falls in, s: the server's tick. Every host
 // flies a bomb in these steps on its own clock, whatever its frame rate, so a
-// client flies another jet's bomb as the server does, and the aiming (#21)
+// client flies another jet's bomb as the server does, and the aiming
 // predicts the fall the release then flies.
 const Step = 1.0 / 60
 
@@ -414,7 +486,7 @@ func (b *Bomb) fly(environment flight.Environment, frame flight.Frame) {
 		pull := b.Up.Scale(-gravity)
 		through := velocity.Subtract(b.Wind)
 		if speed := through.Length(); speed > 0 && air.Sound > 0 && b.Mass > 0 {
-			pull = pull.Subtract(through.Scale(0.5 * air.Density * speed * ballistics.coefficient(speed/air.Sound) * b.Area / b.Mass))
+			pull = pull.Subtract(through.Scale(0.5 * air.Density * speed * b.drag(ballistics, speed/air.Sound) * b.Area / b.Mass))
 		}
 		return pull
 	}

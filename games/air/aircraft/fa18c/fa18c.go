@@ -144,7 +144,7 @@ func build() *flight.Airframe {
 		// round's radius and the rail's half height above the round it would
 		// carry; drag about its 4.2 by 5.4 in face, faired.
 		{Name: "shoulder", Offset: flight.Vec3{Y: 0.13}, Mass: 41, Area: 0.01},
-		// The BLU-111A/B (#20): the Navy's thermally coated Mk 82, 500 lb
+		// The BLU-111A/B: the Navy's thermally coated Mk 82, 500 lb
 		// class. 241 kg assembled (the Mk 82's 531 lb; the BLU-111/B body
 		// alone is 481 lb) and 0.273 m across (Wikipedia, Mark 82 bomb), 2.27 m
 		// long from its DSU-33's tip to its fin's end (its drawn model's points
@@ -153,7 +153,7 @@ func build() *flight.Airframe {
 		// face with the conical fin and the rack, an estimate: no public
 		// figure. Under the wing it engages R-LIM as a tank does (NATOPS
 		// 2.8.4.5.15: wing pylon mounted air-to-ground stores). Inert to a hit
-		// until a carried bomb has its own damage (#42): its 89 kg of PBXN-109
+		// until a carried bomb has its own damage: its 89 kg of PBXN-109
 		// is the burst's.
 		{Name: "blu111", Offset: flight.Vec3{Y: -0.07}, Mass: 241, Area: 0.03, Length: 2.27, Radius: 0.137, Limit: struct{ Roll bool }{Roll: true}},
 		// The BLU-110A/B: the Navy's thermally coated Mk 83, 1,000 lb
@@ -174,6 +174,15 @@ func build() *flight.Airframe {
 		// their radii. Drag about its 0.170 m² face, scaled from the BLU-111's,
 		// an estimate. R-LIM and the burst's charge as the BLU-111's.
 		{Name: "blu117", Offset: flight.Vec3{Y: -0.169}, Mass: 894, Area: 0.09, Length: 3.87, Radius: 0.232, Limit: struct{ Roll bool }{Roll: true}},
+		// The BLU-111A/B on its BSU-86A/B retarding fin, the BLU-111 with the
+		// fin in place of its conical one. 259 kg: the Mk 82 with its conical
+		// fin, 531 lb, less that fin's 26 lb (with the 60 lb Mk 15 it is 565
+		// lb, NAVAIR 11-5A-17 tables 3-1 and 3-3), plus the BSU-86A/B's 66 lb
+		// (its FLIS record); 2.29 m long from its DSU-33's tip to the hub's
+		// aft end (its drawn model's points file). Hung, drawn and limited as
+		// the BLU-111; its shut fin's X of wing pairs, 19.8 in across, adds a
+		// little to the drag about its face, an estimate.
+		{Name: "bsu86", Offset: flight.Vec3{Y: -0.07}, Mass: 259, Area: 0.035, Length: 2.29, Radius: 0.137, Limit: struct{ Roll bool }{Roll: true}},
 		// The fixtures. The wing stations' single launcher and the LAU-115
 		// with a LAU-127 each side for two rounds; the inboard pylon alone;
 		// the centreline pylon; the cheeks' LAU-116 ejector.

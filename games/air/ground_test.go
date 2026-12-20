@@ -391,7 +391,7 @@ func killed(i *instance, slot int) map[string]any {
 	return nil
 }
 
-// TestBombBurstReachesJets (#33): a bomb's burst on the sea kills a jet inside
+// TestBombBurstReachesJets: a bomb's burst on the sea kills a jet inside
 // its blast and wounds one in its side spray, each credited to the jet that let
 // it go, and leaves alone one far beyond its fragments and the jet itself, high
 // above.
@@ -570,34 +570,56 @@ func TestReframeCarriesBombs(t *testing.T) {
 	}
 }
 
-// TestBombFragsItsBomber (#33): a jet that releases a low-drag bomb level and
+// TestBombFragsItsBomber: a jet that releases a low-drag bomb level and
 // low flies on over its burst inside its fragments' reach and is now and then
 // struck by them; released high enough, it is clear of them.
 func TestBombFragsItsBomber(t *testing.T) {
-	strikes := func(height float64) int {
-		total := 0
-		for seed := uint64(1); seed <= 20; seed++ {
-			i, a := bomber(t, map[string]any{"ground": true, "weapons": "open"}, height, 250)
-			i.environment.Seed = seed
-			released(i, 1, map[string]any{"stations": []any{3.0}, "electronic": "instant"})
-			i.Events()
-			dt := 1.0 / 60
-			for tick := 0; tick < 60*40 && (len(i.bombs) > 0 || len(i.clouds) > 0); tick++ {
-				a.model.State.Position = a.model.State.Position.Add(a.model.State.Velocity.Scale(dt))
-				i.plunge(dt)
-				i.spread(dt)
-			}
-			for _, e := range kinds(i, "hit") {
-				if e["slot"] == 0 && e["by"] == 0 {
-					total += e["count"].(int)
-				}
-			}
-		}
-		return total
-	}
-	if low, high := strikes(160), strikes(400); low == 0 || high != 0 {
+	release := map[string]any{"stations": []any{3.0}, "electronic": "instant"}
+	if low, high := fragged(t, strike(), 160, release), fragged(t, strike(), 400, release); low == 0 || high != 0 {
 		t.Errorf("strikes on the bomber from its own bomb in twenty level releases at 250 m/s: from 160 m %d, from 400 m %d", low, high)
 	}
+}
+
+// TestRetardedBombSparesItsBomber: the BSU-86's retarding tail is for releases
+// low and level, where a low-drag bomb frags its bomber: released retarded
+// from 160 m it falls so far behind that the jet is clear of its fragments
+// when it bursts, where the same bomb released free strikes it.
+func TestRetardedBombSparesItsBomber(t *testing.T) {
+	retarding := func() map[string]any { return map[string]any{"fixture": "pylon", "stores": []any{"bsu86"}} }
+	stores := map[string]any{"3": retarding(), "7": retarding()}
+	free := fragged(t, stores, 160, map[string]any{"stations": []any{3.0}, "electronic": "instant", "drag": "free"})
+	retarded := fragged(t, stores, 160, map[string]any{"stations": []any{3.0}, "electronic": "instant", "drag": "retarded"})
+	if free == 0 || retarded != 0 {
+		t.Errorf("strikes on the bomber from its own BSU-86 in twenty level releases from 160 m at 250 m/s: released free %d, retarded %d", free, retarded)
+	}
+}
+
+// fragged is how many fragments strike the bomber, flying on level at 250 m/s
+// from a height, in twenty matches each releasing the bomb a request names.
+func fragged(t *testing.T, stores map[string]any, height float64, request map[string]any) int {
+	t.Helper()
+	total := 0
+	for seed := uint64(1); seed <= 20; seed++ {
+		i, a := carrying(t, map[string]any{"ground": true, "weapons": "open"}, height, 250, stores)
+		i.environment.Seed = seed
+		released(i, 1, request)
+		i.Events()
+		if len(i.bombs) != 1 {
+			t.Fatalf("%d bombs falling after the release %v, want 1", len(i.bombs), request)
+		}
+		dt := 1.0 / 60
+		for tick := 0; tick < 60*40 && (len(i.bombs) > 0 || len(i.clouds) > 0); tick++ {
+			a.model.State.Position = a.model.State.Position.Add(a.model.State.Velocity.Scale(dt))
+			i.plunge(dt)
+			i.spread(dt)
+		}
+		for _, e := range kinds(i, "hit") {
+			if e["slot"] == 0 && e["by"] == 0 {
+				total += e["count"].(int)
+			}
+		}
+	}
+	return total
 }
 
 // TestBombDigsCrater: a bomb bursting on a runway digs its crater into

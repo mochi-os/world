@@ -1276,7 +1276,8 @@ func strike() map[string]any {
 	return map[string]any{"1": rail(), "2": bomb(), "3": bomb(), "7": bomb(), "8": bomb(), "9": rail()}
 }
 
-// TestGroundStores (#20): the BLU-111, BLU-110 and BLU-117 hang singly on a wing pylon's BRU-32,
+// TestGroundStores: the BLU-111 (on its conical fin or its retarding fin),
+// BLU-110 and BLU-117 hang singly on a wing pylon's BRU-32,
 // stations 2, 3, 7 and 8, and nowhere else; the outboard stations' pylon
 // carries nothing but air-to-ground stores; each entry resolves to the store
 // on its station's point; and a station of them jettisons like any other.
@@ -1285,7 +1286,7 @@ func TestGroundStores(t *testing.T) {
 		t.Fatalf("the outboard stations offer no pylon: %v", stores_fixtures(2))
 	}
 	for _, station := range []int{2, 3, 7, 8} {
-		for _, bomb := range []string{"blu111", "blu110", "blu117"} {
+		for _, bomb := range []string{"blu111", "bsu86", "blu110", "blu117"} {
 			if !stores_option(station, "pylon", bomb) {
 				t.Errorf("station %d's pylon refuses a %s", station, bomb)
 			}
@@ -1295,7 +1296,7 @@ func TestGroundStores(t *testing.T) {
 		station int
 		fixture string
 	}{{5, "pylon"}, {2, "rail"}, {2, "twin"}, {3, "twin"}, {4, "rail"}, {1, "rail"}} {
-		for _, bomb := range []string{"blu111", "blu110", "blu117"} {
+		for _, bomb := range []string{"blu111", "bsu86", "blu110", "blu117"} {
 			if stores_option(c.station, c.fixture, bomb) {
 				t.Errorf("station %d's %s takes a %s", c.station, c.fixture, bomb)
 			}
@@ -1338,7 +1339,7 @@ func TestGroundStores(t *testing.T) {
 	}
 }
 
-// TestGroundGrant (#20): only a match open to air-to-ground grants its stores,
+// TestGroundGrant: only a match open to air-to-ground grants its stores,
 // at the join and again at every respawn; one that is not takes them, and the
 // outboard pylons that carried them, leaving the rest of the loadout; the
 // weapons class, which rules the missiles, leaves the bombs alone.
@@ -1873,8 +1874,14 @@ func levelled(i *instance, a *craft, height, speed float64) {
 // given, level at a height and a speed.
 func bomber(t *testing.T, rules map[string]any, height, speed float64) (*instance, *craft) {
 	t.Helper()
+	return carrying(t, rules, height, speed, strike())
+}
+
+// carrying is bomber with the loadout given.
+func carrying(t *testing.T, rules map[string]any, height, speed float64, stores map[string]any) (*instance, *craft) {
+	t.Helper()
 	i := build(t, "furball", rules, 0)
-	if _, err := i.Join(game.Player{Name: "human", Slot: 0, Stores: strike()}); err != nil {
+	if _, err := i.Join(game.Player{Name: "human", Slot: 0, Stores: stores}); err != nil {
 		t.Fatal(err)
 	}
 	a := i.aircraft[0]
@@ -1899,7 +1906,7 @@ func kinds(i *instance, kind string) []map[string]any {
 	return out
 }
 
-// TestBombRelease (#36): in a match open to air-to-ground a release names its
+// TestBombRelease: in a match open to air-to-ground a release names its
 // stations on its sample, and each station whose pylon holds a bomb lets it go:
 // it falls from where it hung, with the fuze the program set, everyone is told
 // where and how fast it left, and it comes off the loadout and the jet, which
@@ -1930,7 +1937,7 @@ func TestBombRelease(t *testing.T) {
 				t.Errorf("station %d's bomb %+v, want %+v a step on", station, b, want)
 			}
 			p, v := event["position"].([]float64), event["velocity"].([]float64)
-			if (flight.Vec3{X: p[0], Y: p[1], Z: p[2]}) != want.Position || (flight.Vec3{X: v[0], Y: v[1], Z: v[2]}) != want.Velocity || event["clock"] != want.Released || event["store"] != "blu111" || event["number"] != b.Number {
+			if (flight.Vec3{X: p[0], Y: p[1], Z: p[2]}) != want.Position || (flight.Vec3{X: v[0], Y: v[1], Z: v[2]}) != want.Velocity || event["clock"] != want.Released || event["store"] != "blu111" || event["number"] != b.Number || event["retarded"] != false {
 				t.Errorf("station %d's event %v, want it to leave from %v at %v", station, event, want.Position, want.Velocity)
 			}
 		case "roster":
@@ -1964,7 +1971,7 @@ func TestBombRelease(t *testing.T) {
 	}
 }
 
-// TestBombReleaseRefused (#36): a release takes each station holding a bomb
+// TestBombReleaseRefused: a release takes each station holding a bomb
 // once, and nothing at all from a request of more stations than a jet has, a
 // joust before its merge, a dead jet, or a match not open to air-to-ground,
 // even from a jet carrying bombs.
@@ -1997,7 +2004,7 @@ func TestBombReleaseRefused(t *testing.T) {
 	}
 }
 
-// TestBombBurst (#36): a released bomb falls on through the match's ticks and
+// TestBombBurst: a released bomb falls on through the match's ticks and
 // its fuze bursts it where it meets the sea, which everyone is told; one that
 // meets it before it arms is a dud.
 func TestBombBurst(t *testing.T) {
@@ -2020,6 +2027,22 @@ func TestBombBurst(t *testing.T) {
 		p := burst["position"].([]float64)
 		if altitude := i.environment.Theatre().Altitude(flight.Vec3{X: p[0], Y: p[1], Z: p[2]}); math.Abs(altitude) > 0.05 || burst["dud"] != c.dud || burst["number"] != uint64(1) || burst["slot"] != 0 || burst["aloft"] != false {
 			t.Errorf("from %.0f m: burst %v, %.2f m above the sea", c.height, burst, altitude)
+		}
+	}
+}
+
+// TestDroppingDrag: a release opens a retarding tail only when the delivery
+// program says "retarded" (DRAG RET); "free", nothing or anything else drops
+// it low-drag.
+func TestDroppingDrag(t *testing.T) {
+	for drag, retard := range map[any]bool{"retarded": true, "free": false, nil: false, "RET": false, 1.0: false} {
+		raw := map[string]any{"stations": []any{2.0}, "mechanical": "off", "electronic": "instant"}
+		if drag != nil {
+			raw["drag"] = drag
+		}
+		d, ok := dropping(map[string]any{"release": raw})
+		if !ok || d.fuze.Retard != retard || !d.fuze.Live {
+			t.Errorf("drag %v: released %v, retard %v (want %v), live %v", drag, ok, d.fuze.Retard, retard, d.fuze.Live)
 		}
 	}
 }

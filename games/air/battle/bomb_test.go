@@ -42,6 +42,55 @@ func TestHeavyBombDrag(t *testing.T) {
 	}
 }
 
+// A retarded release's tail opens over its Opening, its drag rising in
+// proportion from the shut table's to the open one's, and the bomb flies on
+// it; a low-drag release, or a kind whose tail cannot open, keeps the shut
+// table's whatever is asked.
+func TestRetardedDrag(t *testing.T) {
+	Bombs["opening"] = Ballistics{Drag: [][2]float64{{0.5, 0.2}}, Lugs: 1.5, Retarded: [][2]float64{{0.5, 1.1}}, Opening: 0.4}
+	defer delete(Bombs, "opening")
+	ballistics := Bombs["opening"]
+	for _, c := range []struct {
+		store       string
+		retard      bool
+		age, open   float64
+		coefficient float64
+	}{
+		{"opening", true, 0, 0, 0.3},
+		{"opening", true, 0.1, 0.25, 0.3 + 0.25*(1.1-0.3)},
+		{"opening", true, 0.4, 1, 1.1},
+		{"opening", true, 3, 1, 1.1},
+		{"opening", false, 3, 0, 0.3},
+		{"blu111", true, 3, 0, Bombs["blu111"].coefficient(0.5)},
+	} {
+		b := Bomb{Store: c.store, Age: c.age, Fuze: Fuze{Retard: c.retard}}
+		if got := b.Open(); math.Abs(got-c.open) > 1e-12 {
+			t.Errorf("%s retarded %v at %.1f s: open %.3f, want %.3f", c.store, c.retard, c.age, got, c.open)
+		}
+		if got := b.drag(Bombs[c.store], 0.5); math.Abs(got-c.coefficient) > 1e-12 {
+			t.Errorf("%s retarded %v at %.1f s: coefficient %.4f, want %.4f", c.store, c.retard, c.age, got, c.coefficient)
+		}
+	}
+	if b := (Bomb{Store: "opening", Fuze: Fuze{Retard: true}}); !b.Retarded() || math.Abs(ballistics.coefficient(0.5)-0.3) > 1e-12 {
+		t.Error("a retarded release of a tail that opens is not retarded, or the shut table lost its lugs")
+	}
+	m := bomber(t, 3000, 250, flight.World{Sea: 0})
+	free := dropped(t, m, Fuzing("off", "off"))
+	free.Store = "opening"
+	retarded := free
+	retarded.Fuze.Retard = true
+	for _, b := range []*Bomb{&free, &retarded} {
+		for b.Age < 2 {
+			if fate := Fall(b, Step, m.Environment, &m.World); fate != Falling {
+				t.Fatalf("fate %d two seconds into a fall from 3,000 m", fate)
+			}
+		}
+	}
+	if slower := free.Velocity.Length() - retarded.Velocity.Length(); slower < 3 {
+		t.Errorf("two seconds after release the retarded bomb flies %.1f m/s slower than the free one, want its open tail's drag to slow it", slower)
+	}
+}
+
 // TestFuzing: the delivery program's fuzing sets the fuze. The electronic
 // fuze's delay is the burst's, the tail's mechanical arming alone bursts on
 // impact, EFUZ VT has the nose's sensor fire it 20 ft up whatever the

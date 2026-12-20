@@ -25,16 +25,17 @@ import (
 var (
 	falling []battle.Bomb
 	clouds  []battle.Cloud // single player's bursts spreading out (bomb_harm)
-	copied  [9]float64     // bomb_copy's words
+	copied  [10]float64    // bomb_copy's words
 	owed    []float64      // the records of bombs done that no bomb_fall output had room for, oldest first: each is told once, by the next call with room
 	report  []float64      // bomb_fall's output, kept between calls
 )
 
 // bomb_record is the words bomb_fall gives each bomb: its number, position,
 // velocity, fate (0 falling, 1 burst, 2 dud), whether it met something in the
-// air (a jet it struck) rather than the ground or the sea, and the crater its
-// burst dug in the ground, its radius and depth, m (0 for none).
-const bomb_record = 11
+// air (a jet it struck) rather than the ground or the sea, the crater its
+// burst dug in the ground, its radius and depth, m (0 for none), and how far
+// its retarding tail stands open, 0 to 1 (battle.Bomb.Open).
+const bomb_record = 12
 
 // bomb_copies is the most bombs in their fall the client flies before
 // bomb_copy refuses another: as many as a bomb_fall the page sizes for
@@ -59,8 +60,8 @@ func bomb_reset() {
 }
 
 // bomb_drop releases the ownship's bomb from a station (store, station,
-// number, mechanical fuzing, electronic fuzing; apps/air delivery.ts names the
-// fuzings): true when the model's point there held that store and it left.
+// number, mechanical fuzing, electronic fuzing, drag; apps/air delivery.ts
+// names them): true when the model's point there held that store and it left.
 func bomb_drop(this js.Value, arguments []js.Value) any {
 	if model == nil {
 		return false
@@ -69,17 +70,26 @@ func bomb_drop(this js.Value, arguments []js.Value) any {
 	if !ok {
 		return false
 	}
-	b, ok := battle.Release(model, point, store, 0, uint64(arguments[2].Float()), battle.Fuzing(arguments[3].String(), arguments[4].String()))
+	b, ok := battle.Release(model, point, store, 0, uint64(arguments[2].Float()), fuzing(arguments, 3))
 	if ok {
 		falling = append(falling, b)
 	}
 	return ok
 }
 
+// fuzing is the fuze a release's arguments set from the one at first on: its
+// mechanical fuzing, electronic fuzing and drag (battle.Fuzing, Fuze.Retard).
+func fuzing(arguments []js.Value, first int) battle.Fuze {
+	fuze := battle.Fuzing(arguments[first].String(), arguments[first+1].String())
+	fuze.Retard = arguments[first+2].String() == "retarded"
+	return fuze
+}
+
 // bomb_copy copies a bomb another host released, in the client's frame
 // (words: 0 number, 1-3 position, 4-6 velocity, 7 the match's clock when it
-// left, 8 the shooter's slot; then the store's kind): true when the
-// catalogue knows the kind and fewer than bomb_copies bombs are falling.
+// left, 8 the shooter's slot, 9 1 when its retarding tail opens; then the
+// store's kind): true when the catalogue knows the kind and fewer than
+// bomb_copies bombs are falling.
 func bomb_copy(this js.Value, arguments []js.Value) any {
 	if model == nil || len(falling) >= bomb_copies {
 		return false
@@ -87,7 +97,7 @@ func bomb_copy(this js.Value, arguments []js.Value) any {
 	receive(arguments[0], copied[:])
 	b, ok := battle.Released(model.Airframe, model.Environment.Theatre(), arguments[1].String(),
 		flight.Vec3{X: copied[1], Y: copied[2], Z: copied[3]}, flight.Vec3{X: copied[4], Y: copied[5], Z: copied[6]},
-		copied[7], int(copied[8]), uint64(copied[0]), battle.Fuze{})
+		copied[7], int(copied[8]), uint64(copied[0]), battle.Fuze{Retard: copied[9] == 1})
 	if ok {
 		falling = append(falling, b)
 	}
@@ -96,7 +106,7 @@ func bomb_copy(this js.Value, arguments []js.Value) any {
 
 // bomb_predict is the fall a bomb released now from the ownship's station
 // would fly onto the level the aiming takes the ground for (store, station,
-// mechanical fuzing, electronic fuzing, the level's altitude, output), as the
+// mechanical fuzing, electronic fuzing, drag, the level's altitude, output), as the
 // release flies it (battle.Predict): [where it meets the level (3 words),
 // its time of fall, 1 if its fuze is armed there, how far the recovering jet
 // clears its fragments as it bursts (m), 1 if the recovery meets the level
@@ -107,15 +117,15 @@ func bomb_predict(this js.Value, arguments []js.Value) any {
 	done := false
 	if model != nil {
 		if point, store, ok := model.Airframe.Resolve(arguments[0].String() + strconv.Itoa(arguments[1].Int())); ok {
-			level := battle.Level(arguments[4].Float())
-			if b, ok := battle.Predict(model, point, store, battle.Fuzing(arguments[2].String(), arguments[3].String()), level); ok {
+			level := battle.Level(arguments[5].Float())
+			if b, ok := battle.Predict(model, point, store, fuzing(arguments, 2), level); ok {
 				clear, low := battle.Escape(model, b, level)
 				out = [7]float64{b.Impact.X, b.Impact.Y, b.Impact.Z, b.Struck, flag(b.Armed()), clear, flag(low)}
 				done = true
 			}
 		}
 	}
-	send(out[:], arguments[5])
+	send(out[:], arguments[6])
 	return done
 }
 
@@ -152,7 +162,7 @@ func bomb_fall(this js.Value, arguments []js.Value) any {
 		for k := range falling {
 			b := &falling[k]
 			fate := battle.Fall(b, dt, model.Environment, &model.World)
-			record := [bomb_record]float64{float64(b.Number), b.Position.X, b.Position.Y, b.Position.Z, b.Velocity.X, b.Velocity.Y, b.Velocity.Z, float64(fate), flag(b.Aloft)}
+			record := [bomb_record]float64{float64(b.Number), b.Position.X, b.Position.Y, b.Position.Z, b.Velocity.X, b.Velocity.Y, b.Velocity.Z, float64(fate), flag(b.Aloft), 0, 0, b.Open()}
 			if fate == battle.Burst && b.Fuze.Live {
 				// single player's own bomb, on the ground: its crater in the
 				// world the jet rolls on (a match's copy is safe, the server's)

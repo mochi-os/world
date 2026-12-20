@@ -12,6 +12,7 @@ import (
 	"os"
 	"testing"
 
+	"world/games/air/battle"
 	"world/games/air/flight"
 )
 
@@ -131,17 +132,22 @@ func TestPointsFile(t *testing.T) {
 }
 
 // Each bomb's length in the catalogue is its drawn model's, the DSU-33's tip
-// to the fin's end (apps/air/tools/bombs build.py). The model's points file is
-// a build product kept beside the game's assets until the model ships.
+// to the fin's end (apps/air/tools/bombs build.py), and a retarding tail's open
+// drag is its model's open blades' frontal area as flat plates on the
+// catalogue's body. The model's points file is a build product kept beside the
+// game's assets until the model ships.
 func TestBombPointsFile(t *testing.T) {
-	for _, bomb := range []string{"blu111", "blu110", "blu117"} {
+	for _, bomb := range []string{"blu111", "bsu86", "blu110", "blu117"} {
 		raw, err := os.ReadFile("../../../../../apps/air/web/src/assets/" + bomb + "-new.json")
 		if err != nil {
 			t.Logf("no built %s beside world: its check needs the monorepo and the bomb's build", bomb)
 			continue
 		}
 		var file struct {
-			Points struct{ Length float64 }
+			Points struct {
+				Length float64
+				Open   struct{ Area float64 }
+			}
 		}
 		if err := json.Unmarshal(raw, &file); err != nil {
 			t.Fatal(err)
@@ -152,6 +158,17 @@ func TestBombPointsFile(t *testing.T) {
 				found = true
 				if file.Points.Length <= 0 || math.Abs(store.Length-file.Points.Length) > 0.01 {
 					t.Errorf("the catalogue's %s is %g m long, its model %g m", bomb, store.Length, file.Points.Length)
+				}
+				ballistics := battle.Bombs[bomb]
+				if len(ballistics.Retarded) == 0 {
+					continue
+				}
+				face := math.Pi * store.Radius * store.Radius
+				for k, row := range ballistics.Retarded {
+					area := (row[1] - ballistics.Drag[k][1]*ballistics.Lugs) * face / 1.17
+					if file.Points.Open.Area <= 0 || math.Abs(area-file.Points.Open.Area) > 0.005 {
+						t.Errorf("%s's open drag at Mach %.2f holds %.3f m² of blades, its model %.3f m²", bomb, row[0], area, file.Points.Open.Area)
+					}
 				}
 			}
 		}

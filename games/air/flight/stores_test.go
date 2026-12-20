@@ -93,14 +93,17 @@ func TestCarriage(t *testing.T) {
 		{"120c4", 4, Vec3{X: 1.0, Y: -0.80, Z: -0.55}, 156, 0.04, 0, 22, false},
 		{"9m3a", 3, Vec3{X: 0.0, Y: -1.05, Z: -2.39}, 86, 0.05, 0, 9.4, false},
 		{"shoulder3b", 3, Vec3{X: 0.0, Y: -0.92, Z: -2.09}, 41, 0.01, 0, 0, false},
-		// The BLU-111A/B (#20): a wing pylon store that engages R-LIM, inert to
-		// a hit until a carried bomb has its own damage (#42).
+		// The BLU-111A/B: a wing pylon store that engages R-LIM, inert to a
+		// hit until a carried bomb has its own damage.
 		{"blu1112", 2, Vec3{X: 0.0, Y: -1.12, Z: -3.35}, 241, 0.03, 0, 0, true},
 		{"blu1118", 8, Vec3{X: 0.0, Y: -1.12, Z: 3.35}, 241, 0.03, 0, 0, true},
 		{"blu1113", 3, Vec3{X: 0.0, Y: -1.17, Z: -2.24}, 241, 0.03, 0, 0, true},
 		// The BLU-110A/B: the larger round's axis 0.114 m under a round's.
 		{"blu1102", 2, Vec3{X: 0.0, Y: -1.164, Z: -3.35}, 447, 0.05, 0, 0, true},
 		{"blu1103", 3, Vec3{X: 0.0, Y: -1.214, Z: -2.24}, 447, 0.05, 0, 0, true},
+		// The BLU-111A/B on its BSU-86A/B retarding fin: the BLU-111's place,
+		// heavier by the fin.
+		{"bsu862", 2, Vec3{X: 0.0, Y: -1.12, Z: -3.35}, 259, 0.035, 0, 0, true},
 		// The BLU-117A/B: its axis 0.169 m under a round's.
 		{"blu1172", 2, Vec3{X: 0.0, Y: -1.219, Z: -3.35}, 894, 0.09, 0, 0, true},
 		{"blu1177", 7, Vec3{X: 0.0, Y: -1.269, Z: 2.24}, 894, 0.09, 0, 0, true},

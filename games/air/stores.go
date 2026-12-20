@@ -95,7 +95,7 @@ func stores_option(station int, fixture, store string) bool {
 
 // stores_ground is the air-to-ground stores, by loadout id: only a match open
 // to air-to-ground grants them (stores_air).
-var stores_ground = map[string]bool{"blu111": true, "blu110": true, "blu117": true}
+var stores_ground = map[string]bool{"blu111": true, "bsu86": true, "blu110": true, "blu117": true}
 
 // stores_air removes the air-to-ground stores, and the outboard pylons that
 // carry nothing else, from a loadout: the clamp for a match not open to
@@ -673,16 +673,17 @@ func (i *instance) Jettison(slot int, departures []game.Departure) {
 	i.events = append(i.events, map[string]any{"kind": "roster", "slot": slot, "name": a.player.Name, "team": a.team, "stores": a.loadout})
 }
 
-// drop is a bomb release's request (#36): the stations whose bombs leave, and
+// drop is a bomb release's request: the stations whose bombs leave, and
 // the fuze the delivery program set.
 type drop struct {
 	stations []int
 	fuze     battle.Fuze
 }
 
-// dropping reads the bomb release a sample carries beside its packed controls
-// (#36): {"stations": [2, 8], "mechanical": "off", "electronic": "instant"},
-// the delivery program's fuzing by the names apps/air delivery.ts gives them.
+// dropping reads the bomb release a sample carries beside its packed controls:
+// {"stations": [2, 8], "mechanical": "off", "electronic": "instant",
+// "drag": "retarded"}, the delivery program's fuzing and drag by the names
+// apps/air delivery.ts gives them; a retarding tail opens only on "retarded".
 // A station that is not a whole number is left out, a request naming none or
 // more than a jet has is no release, and release judges what each holds: a
 // station that is not one, or named again, holds no bomb by then.
@@ -706,10 +707,12 @@ func dropping(data map[string]any) (drop, bool) {
 	}
 	mechanical, _ := raw["mechanical"].(string)
 	electronic, _ := raw["electronic"].(string)
-	return drop{stations: stations, fuze: battle.Fuzing(mechanical, electronic)}, true
+	fuze := battle.Fuzing(mechanical, electronic)
+	fuze.Retard = raw["drag"] == "retarded"
+	return drop{stations: stations, fuze: fuze}, true
 }
 
-// release lets the bombs a request names leave the jet (#36), from each
+// release lets the bombs a request names leave the jet, from each
 // station whose pylon holds one: it falls from where it hung, everyone is told
 // where and how fast it left, and it comes off the loadout, which goes on the
 // roster once. A station holding none releases nothing.
@@ -733,7 +736,7 @@ func (i *instance) release(slot int, a *craft, d drop) {
 		i.drops++
 		i.bombs = append(i.bombs, b)
 		i.events = append(i.events, map[string]any{"kind": "bomb", "slot": slot, "number": b.Number, "store": b.Store, "station": station,
-			"position": []float64{b.Position.X, b.Position.Y, b.Position.Z}, "velocity": []float64{b.Velocity.X, b.Velocity.Y, b.Velocity.Z}, "clock": b.Released})
+			"position": []float64{b.Position.X, b.Position.Y, b.Position.Z}, "velocity": []float64{b.Velocity.X, b.Velocity.Y, b.Velocity.Z}, "clock": b.Released, "retarded": b.Retarded()})
 		next = maps.Clone(next)
 		s.Stores = slices.Clone(s.Stores)
 		s.Stores[0] = ""

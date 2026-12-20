@@ -8,6 +8,7 @@
 package main
 
 import (
+	"math"
 	"syscall/js"
 	"testing"
 
@@ -107,13 +108,13 @@ func TestBombFallTellsEveryBomb(t *testing.T) {
 	}
 }
 
-// TestBombDrop (#36): single player releases its bomb from where the model
+// TestBombDrop: single player releases its bomb from where the model
 // carries it, as the server releases one, and its fuze bursts it where it
 // meets the sea; a station not carrying the store releases nothing.
 func TestBombDrop(t *testing.T) {
 	armed(t)
 	drop := func(station int) any {
-		return bomb_drop(js.Undefined(), []js.Value{js.ValueOf("blu111"), js.ValueOf(station), js.ValueOf(4), js.ValueOf("off"), js.ValueOf("instant")})
+		return bomb_drop(js.Undefined(), []js.Value{js.ValueOf("blu111"), js.ValueOf(station), js.ValueOf(4), js.ValueOf("off"), js.ValueOf("instant"), js.ValueOf("free")})
 	}
 	if drop(3) != false || len(falling) != 0 {
 		t.Fatalf("station 3, carrying nothing, released a bomb")
@@ -133,7 +134,7 @@ func TestBombDrop(t *testing.T) {
 				t.Errorf("fate %d at %v, aloft %v", fate, out[2:5], out[9])
 			}
 			if len(clouds) != 1 || clouds[0].Point != (flight.Vec3{X: out[2], Y: out[3], Z: out[4]}) || clouds[0].Shooter != 0 || clouds[0].Number != 4 {
-				t.Errorf("the burst left clouds %+v", clouds) // for bomb_harm (#33)
+				t.Errorf("the burst left clouds %+v", clouds) // for bomb_harm
 			}
 			if out := fall(t, battle.Step); out[0] != 0 || len(falling) != 0 {
 				t.Errorf("a burst bomb told again: %v", out[:9])
@@ -144,14 +145,14 @@ func TestBombDrop(t *testing.T) {
 	t.Fatal("the bomb never met the sea")
 }
 
-// TestBombCopy (#36): a match's client copies a bomb from the state the server
+// TestBombCopy: a match's client copies a bomb from the state the server
 // says it left at, and the copy falls to where the server's bomb meets the
 // sea; its fuze is safe, since the server's burst says where it went off.
 func TestBombCopy(t *testing.T) {
 	armed(t)
 	point, store, _ := model.Airframe.Resolve("blu1112")
 	real, _ := battle.Release(model, point, store, 5, 11, battle.Fuzing("off", "instant"))
-	words := words([]float64{11, real.Position.X, real.Position.Y, real.Position.Z, real.Velocity.X, real.Velocity.Y, real.Velocity.Z, real.Released, 5})
+	words := words([]float64{11, real.Position.X, real.Position.Y, real.Position.Z, real.Velocity.X, real.Velocity.Y, real.Velocity.Z, real.Released, 5, 0})
 	if bomb_copy(js.Undefined(), []js.Value{words, js.ValueOf("9m")}) != false || len(falling) != 0 {
 		t.Fatal("a heater copied as a bomb")
 	}
@@ -175,6 +176,33 @@ func TestBombCopy(t *testing.T) {
 	t.Fatal("the copy never met the sea")
 }
 
+// TestBombCopyRetarded: a copy the server says was released retarded opens
+// its tail as the server's bomb does, and each record says how far; one
+// released free keeps it shut.
+func TestBombCopyRetarded(t *testing.T) {
+	shut := battle.Bombs["blu111"]
+	tail := shut
+	tail.Retarded, tail.Opening = [][2]float64{{0.5, 1.1}}, 0.4
+	battle.Bombs["blu111"] = tail
+	defer func() { battle.Bombs["blu111"] = shut }()
+	for _, retarded := range []float64{0, 1} {
+		armed(t)
+		point, store, _ := model.Airframe.Resolve("blu1112")
+		real, _ := battle.Release(model, point, store, 5, 11, battle.Fuzing("off", "off"))
+		words := words([]float64{11, real.Position.X, real.Position.Y, real.Position.Z, real.Velocity.X, real.Velocity.Y, real.Velocity.Z, real.Released, 5, retarded})
+		if bomb_copy(js.Undefined(), []js.Value{words, js.ValueOf("blu111")}) != true {
+			t.Fatal("the BLU-111 was not copied")
+		}
+		var out []float64
+		for tick := 0; tick < 12; tick++ {
+			out = fall(t, battle.Step)
+		}
+		if open := out[1+11]; math.Abs(open-0.5*retarded) > 1e-9 || falling[0].Retarded() != (retarded == 1) {
+			t.Errorf("copied with word 9 %v, its tail stands %.3f open 0.2 s on, want %.1f", retarded, open, 0.5*retarded)
+		}
+	}
+}
+
 // TestBombCopyBounded: the client flies no more copies than a bomb_fall tells,
 // so a world server's flood of bomb events is refused past bomb_copies.
 func TestBombCopyBounded(t *testing.T) {
@@ -182,7 +210,7 @@ func TestBombCopyBounded(t *testing.T) {
 	point, store, _ := model.Airframe.Resolve("blu1112")
 	real, _ := battle.Release(model, point, store, 5, 11, battle.Fuzing("off", "instant"))
 	for number := range bomb_copies + 10 {
-		words := words([]float64{float64(number), real.Position.X, real.Position.Y, real.Position.Z, real.Velocity.X, real.Velocity.Y, real.Velocity.Z, real.Released, 5})
+		words := words([]float64{float64(number), real.Position.X, real.Position.Y, real.Position.Z, real.Velocity.X, real.Velocity.Y, real.Velocity.Z, real.Released, 5, 0})
 		copied := bomb_copy(js.Undefined(), []js.Value{words, js.ValueOf("blu111")}) == true
 		if copied != (number < bomb_copies) {
 			t.Fatalf("copy %d of a flood copied %v", number, copied)
@@ -193,11 +221,11 @@ func TestBombCopyBounded(t *testing.T) {
 	}
 }
 
-// TestBombReframe (#36): a bomb falling is carried into the frame the client
+// TestBombReframe: a bomb falling is carried into the frame the client
 // moves to, as the jet is.
 func TestBombReframe(t *testing.T) {
 	armed(t)
-	bomb_drop(js.Undefined(), []js.Value{js.ValueOf("blu111"), js.ValueOf(2), js.ValueOf(1), js.ValueOf("nose"), js.ValueOf("off")})
+	bomb_drop(js.Undefined(), []js.Value{js.ValueOf("blu111"), js.ValueOf(2), js.ValueOf(1), js.ValueOf("nose"), js.ValueOf("off"), js.ValueOf("free")})
 	clouds = append(clouds, battle.Cloud{Point: falling[0].Position, Axis: flight.Vec3{X: 1}, Up: flight.Vec3{Y: 1}, Store: "blu111"})
 	before, burst, was := falling[0], clouds[0], theatre
 	defer func() { theatre = was }()
@@ -214,11 +242,11 @@ func TestBombReframe(t *testing.T) {
 	}
 }
 
-// TestBombReset (#36): a new mission, or a mission's reset, clears the bombs
+// TestBombReset: a new mission, or a mission's reset, clears the bombs
 // still falling and the bursts still spreading.
 func TestBombReset(t *testing.T) {
 	armed(t)
-	bomb_drop(js.Undefined(), []js.Value{js.ValueOf("blu111"), js.ValueOf(2), js.ValueOf(1), js.ValueOf("nose"), js.ValueOf("off")})
+	bomb_drop(js.Undefined(), []js.Value{js.ValueOf("blu111"), js.ValueOf(2), js.ValueOf(1), js.ValueOf("nose"), js.ValueOf("off"), js.ValueOf("free")})
 	clouds = append(clouds, battle.Cloud{Store: "blu111"})
 	if len(falling) != 1 {
 		t.Fatal("nothing released")
@@ -261,8 +289,8 @@ func TestProgressBanditDamage(t *testing.T) {
 func TestBombPredict(t *testing.T) {
 	armed(t)
 	words := js.Global().Get("Uint8Array").New(7 * 8)
-	predict := func(station int) (any, [7]float64) {
-		done := bomb_predict(js.Undefined(), []js.Value{js.ValueOf("blu111"), js.ValueOf(station), js.ValueOf("nose"), js.ValueOf("instant"), js.ValueOf(40), words})
+	predict := func(station int, drag string) (any, [7]float64) {
+		done := bomb_predict(js.Undefined(), []js.Value{js.ValueOf("blu111"), js.ValueOf(station), js.ValueOf("nose"), js.ValueOf("instant"), js.ValueOf(drag), js.ValueOf(40), words})
 		var out [7]float64
 		receive(words, out[:])
 		return done, out
@@ -270,12 +298,24 @@ func TestBombPredict(t *testing.T) {
 	point, store, _ := model.Airframe.Resolve("blu1112")
 	want, _ := battle.Predict(model, point, store, battle.Fuzing("nose", "instant"), battle.Level(40))
 	clear, low := battle.Escape(model, want, battle.Level(40))
-	done, out := predict(2)
+	done, out := predict(2, "free")
 	if done != true || out != [7]float64{want.Impact.X, want.Impact.Y, want.Impact.Z, want.Struck, 1, clear, flag(low)} {
 		t.Errorf("station 2 predicted %v (%v), want %v after %v, clear by %v", out, done, want.Impact, want.Struck, clear)
 	}
-	if done, out := predict(3); done != false || out != [7]float64{} {
+	if done, out := predict(3, "free"); done != false || out != [7]float64{} {
 		t.Errorf("station 3, carrying nothing, predicted %v (%v)", out, done)
+	}
+	// A retarded release predicts the fall its opening tail flies.
+	shut := battle.Bombs["blu111"]
+	tail := shut
+	tail.Retarded, tail.Opening = [][2]float64{{0.5, 1.1}}, 0.4
+	battle.Bombs["blu111"] = tail
+	defer func() { battle.Bombs["blu111"] = shut }()
+	fuze := battle.Fuzing("nose", "instant")
+	fuze.Retard = true
+	slowed, _ := battle.Predict(model, point, store, fuze, battle.Level(40))
+	if done, out := predict(2, "retarded"); done != true || out[3] != slowed.Struck || out[3] <= want.Struck {
+		t.Errorf("a retarded release predicted a fall of %v s (%v), want its tail's %v s, longer than the free %v s", out[3], done, slowed.Struck, want.Struck)
 	}
 }
 
@@ -307,7 +347,7 @@ func posed(t *testing.T, at flight.Vec3) *flight.State {
 	return &flight.State{Position: at, Attitude: model.State.Attitude}
 }
 
-// TestBombHarm (#33): single player judges its bursts against the pilot's jet
+// TestBombHarm: single player judges its bursts against the pilot's jet
 // and the bandit as the server judges a match's: the blast kills the jet inside
 // it, credited to the bomb's shooter, and spares one far off or under the
 // invulnerability cheat; the cloud spreads until it is spent.
