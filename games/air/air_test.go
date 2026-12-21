@@ -4378,17 +4378,17 @@ func TestInputReversions(t *testing.T) {
 	}
 }
 
-// TestDispenserLoad: a match loads the dispenser's cartridges in the ratio its
-// default programme releases them, and arms every jet with that load - the bots
-// it creates, a human who joins, and the single-player bandit at creation and
-// at each spawn - so a BVR jet carries the radar round's chaff first and a
+// TestDispenserLoad: a match loads the dispenser's cartridges as the client's
+// default programme does, and arms every jet with that load - the bots it
+// creates, a human who joins, and the single-player bandit at creation and at
+// each spawn - so a BVR jet carries 45 chaff for the radar round and a
 // heaters-only jet nothing but flares.
 func TestDispenserLoad(t *testing.T) {
 	for _, c := range []struct {
 		weapons       string
 		beyond        bool
 		flares, chaff int
-	}{{"open", true, 24, 36}, {"open", false, 36, 24}, {"fox2", true, 60, 0}, {"fox2", false, 60, 0}, {"guns", false, 60, 0}} {
+	}{{"open", true, 15, 45}, {"open", false, 36, 24}, {"fox2", true, 60, 0}, {"fox2", false, 60, 0}, {"guns", false, 60, 0}} {
 		if flares, chaff := load(c.weapons, c.beyond); flares != c.flares || chaff != c.chaff {
 			t.Errorf("%s, beyond %v: loads %d flares and %d chaff, want %d and %d", c.weapons, c.beyond, flares, chaff, c.flares, c.chaff)
 		}
@@ -4399,7 +4399,7 @@ func TestDispenserLoad(t *testing.T) {
 		parameters    map[string]any
 		flares, chaff int
 	}{
-		{"a BVR joust", "joust", map[string]any{"weapons": "open", "start": "bvr", "bots": map[string]any{"expert": 1.0}}, 24, 36},
+		{"a BVR joust", "joust", map[string]any{"weapons": "open", "start": "bvr", "bots": map[string]any{"expert": 1.0}}, 15, 45},
 		{"a joust from the merge", "joust", map[string]any{"weapons": "open", "bots": map[string]any{"expert": 1.0}}, 36, 24},
 		{"an open furball", "furball", map[string]any{"weapons": "open", "bots": map[string]any{"expert": 1.0}}, 36, 24},
 		{"a heaters-only furball", "furball", map[string]any{"weapons": "fox2", "bots": map[string]any{"expert": 1.0}}, 60, 0},
@@ -4426,7 +4426,7 @@ func TestDispenserLoad(t *testing.T) {
 		weapons       string
 		hold          bool
 		flares, chaff int
-	}{{"open", false, 24, 36}, {"fox2", true, 60, 0}, {"guns", true, 60, 0}} {
+	}{{"open", false, 15, 45}, {"fox2", true, 60, 0}, {"guns", true, 60, 0}} {
 		b := NewBandit("expert", 1, "", false, c.weapons != "guns", c.weapons, 0, c.hold)
 		if b.craft.flares != c.flares || b.craft.chaff != c.chaff {
 			t.Errorf("the %s bandit, hold %v, is created with %d flares and %d chaff, want %d and %d", c.weapons, c.hold, b.craft.flares, b.craft.chaff, c.flares, c.chaff)
@@ -4455,17 +4455,17 @@ func TestDispenserFill(t *testing.T) {
 		raw           map[string]any
 		flares, chaff int
 	}{
-		{nil, 24, 36},
-		{map[string]any{"fuel": 9000.0}, 24, 36},
+		{nil, 15, 45},
+		{map[string]any{"fuel": 9000.0}, 15, 45},
 		{map[string]any{"chaff": 50.0}, 10, 50},
 		{map[string]any{"chaff": 0.0}, 60, 0}, // all flares is a choice, not an absence
 		{map[string]any{"chaff": 12.6}, 47, 13},
 		{map[string]any{"chaff": -4.0}, 60, 0},
 		{map[string]any{"chaff": 99.0}, 0, 60},
 		{map[string]any{"chaff": uint64(30)}, 30, 30},
-		{map[string]any{"chaff": math.NaN()}, 24, 36}, // not a number: the match's own, as the client's programme default (#221)
-		{map[string]any{"chaff": math.Inf(1)}, 24, 36},
-		{map[string]any{"chaff": "36"}, 24, 36},
+		{map[string]any{"chaff": math.NaN()}, 15, 45}, // not a number: the match's own, as the client's programme default (#221)
+		{map[string]any{"chaff": math.Inf(1)}, 15, 45},
+		{map[string]any{"chaff": "36"}, 15, 45},
 	} {
 		if flares, chaff := i.fill(c.raw); flares != c.flares || chaff != c.chaff {
 			t.Errorf("fill(%v) loads %d flares and %d chaff, want %d and %d", c.raw, flares, chaff, c.flares, c.chaff)
@@ -4480,7 +4480,7 @@ func TestDispenserFill(t *testing.T) {
 		t.Fatal("the joust did not start with the pair complete")
 	}
 	for slot, a := range i.aircraft {
-		want := [2]int{24, 36}
+		want := [2]int{15, 45}
 		if !a.bot {
 			want = [2]int{10, 50}
 		}

@@ -608,19 +608,20 @@ func (a *craft) arm(flares, chaff int) {
 	a.flares, a.chaff = flares, chaff
 }
 
-// load is the flares and chaff each of a match's jets carries: the dispenser's
-// cartridges split in the ratio the match's default dispense programme releases
-// them (the client's countermeasures.ts), so the two run dry on the same press.
-// Beyond visual range the radar programme's two flares to three chaff loads 24
-// and 36; open weapons inside it the mixed programme's three to two, 36 and 24;
-// and where nothing radar-guided can be fired, all 60 are flares, since chaff
-// decoys only a radar round.
+// load is the flares and chaff each of a match's jets carries, the split the
+// client's countermeasures.ts loads for the match's default dispense programme.
+// Open weapons inside visual range load the mixed programme's ratio of three
+// flares to two chaff, 36 and 24, so the two run dry on the same press. Beyond
+// visual range the jet loads 15 flares and 45 chaff, more chaff than the radar
+// programme's ratio of two to three would give: the radar round is the long
+// fight's threat. Where nothing radar-guided can be fired, all 60 are flares,
+// since chaff decoys only a radar round.
 func load(weapons string, beyond bool) (flares, chaff int) {
 	switch {
 	case weapons != "open":
 		return cartridges, 0
 	case beyond:
-		return cartridges * 2 / 5, cartridges * 3 / 5
+		return cartridges / 4, cartridges * 3 / 4
 	}
 	return cartridges * 3 / 5, cartridges * 2 / 5
 }
