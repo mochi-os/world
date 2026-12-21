@@ -91,6 +91,48 @@ func TestRetardedDrag(t *testing.T) {
 	}
 }
 
+// TestLaserKit: a GBU-12's folded wings open over the first 0.3 s after any
+// release, free or retarded, leaving its drag the shut table's; and with a
+// seeker in its nose well and no DSU-33, EFUZ VT has nothing to fire it over
+// the surface, so its tail fuze bursts it on impact.
+func TestLaserKit(t *testing.T) {
+	ballistics := Bombs["gbu12"]
+	if ballistics.Unfolding <= 0 || !ballistics.Seeker || len(ballistics.Retarded) > 0 {
+		t.Fatalf("the GBU-12 unfolds in %v s, seeker %v, retarded table %v", ballistics.Unfolding, ballistics.Seeker, ballistics.Retarded)
+	}
+	for _, c := range []struct {
+		retard    bool
+		age, open float64
+	}{{false, 0, 0}, {false, ballistics.Unfolding / 2, 0.5}, {true, ballistics.Unfolding / 2, 0.5}, {false, ballistics.Unfolding, 1}, {false, 20, 1}} {
+		b := Bomb{Store: "gbu12", Age: c.age, Fuze: Fuze{Retard: c.retard}}
+		if got := b.Open(); math.Abs(got-c.open) > 1e-12 {
+			t.Errorf("released retarded %v, at %.2f s: open %.3f, want %.3f", c.retard, c.age, got, c.open)
+		}
+		if got, shut := b.drag(ballistics, 0.8), ballistics.coefficient(0.8); math.Abs(got-shut) > 1e-12 {
+			t.Errorf("released retarded %v, at %.2f s: coefficient %.4f, want the shut table's %.4f", c.retard, c.age, got, shut)
+		}
+	}
+	m := flight.New(fa18c.Airframe, flight.Environment{Frame: scene, Chart: scene, Seed: 7}, flight.World{Sea: 0})
+	fitting, mask, refused := fa18c.Airframe.Loading("pylon3", "gbu123")
+	if refused != "" {
+		t.Fatalf("the loading refused %s", refused)
+	}
+	m.Fit(fitting)
+	m.Stores(mask)
+	m.State = flight.Level(m, flight.Vec3{Y: 3000}, flight.Vec3{X: 1}, 250, fa18c.Airframe.Mass.Fuel*0.7)
+	point, store, ok := m.Airframe.Resolve("gbu123")
+	if !ok {
+		t.Fatal("no gbu123 in the catalogue")
+	}
+	b, released := Release(m, point, store, 3, 9, Fuzing("off", "proximity"))
+	if !released || !b.Fuze.Live || b.Fuze.Height != 0 {
+		t.Fatalf("released %v, live %v, fuzed for %.3f m over the surface, want 0: no sensor", released, b.Fuze.Live, b.Fuze.Height)
+	}
+	if fate := fallen(&b, Step, m.Environment, &m.World); fate != Burst || b.Aloft || math.Abs(scene.Altitude(b.Impact)) > 0.02 {
+		t.Errorf("fate %d, aloft %v, burst %.3f m up; want a burst on the sea", fate, b.Aloft, scene.Altitude(b.Impact))
+	}
+}
+
 // TestFuzing: the delivery program's fuzing sets the fuze. The electronic
 // fuze's delay is the burst's, the tail's mechanical arming alone bursts on
 // impact, EFUZ VT has the nose's sensor fire it 20 ft up whatever the

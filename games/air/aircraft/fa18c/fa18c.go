@@ -190,6 +190,15 @@ func build() *flight.Airframe {
 		// limited as the BLU-111; its 17 in fins and the strakes add a little
 		// to the drag about its face, an estimate.
 		{Name: "gbu38", Offset: flight.Vec3{Y: -0.07}, Mass: 268, Area: 0.035, Length: 2.36, Radius: 0.137, Limit: struct{ Roll bool }{Roll: true}},
+		// The GBU-12: the BLU-111A/B with the Paveway II laser kit, its
+		// guidance group in the nose well and its MXU-650 wing group in place
+		// of the conical fin. 275 kg (the Air Force's weapons file: 606.67
+		// lb); 3.33 m long from its seeker's dome to its folded wings' tips
+		// (its drawn model's points file). Hung, drawn and limited as the
+		// BLU-111; its canards and the wing group's arms, 18 in across, add a
+		// little more to the drag about its face than the JDAM's fins, an
+		// estimate.
+		{Name: "gbu12", Offset: flight.Vec3{Y: -0.07}, Mass: 275, Area: 0.04, Length: 3.33, Radius: 0.137, Limit: struct{ Roll bool }{Roll: true}},
 		// The GBU-32(V)2/B: the BLU-110A/B with the JDAM kit, a KMU-559/B tail
 		// kit in place of the conical fin and strakes round its middle. 459 kg
 		// (the Navy's fact file: 1,013 lb); 3.04 m long from its DSU-33's tip

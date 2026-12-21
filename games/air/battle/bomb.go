@@ -16,13 +16,15 @@ import (
 // number, reckoned on its body's cross-section, what its carriage adds to it,
 // its charge, and the case its burst breaks into fragments (burst.go).
 type Ballistics struct {
-	Drag     [][2]float64 // (Mach, drag coefficient), Mach rising; held flat beyond either end
-	Lugs     float64      // the drag its suspension lugs multiply Drag's by: 1 where the table has them
-	Retarded [][2]float64 // as Drag, with its retarding tail open, lugs and all; none for a tail that cannot open
-	Opening  float64      // s from a retarded release until its tail stands open, its drag rising through it
-	Charge   float64      // kg of explosive, for the burst
-	Case     float64      // kg of steel case the burst throws as fragments
-	Mott     float64      // kg, Mott's mass for the case's fragments: half their mean mass
+	Drag      [][2]float64 // (Mach, drag coefficient), Mach rising; held flat beyond either end
+	Lugs      float64      // the drag its suspension lugs multiply Drag's by: 1 where the table has them
+	Retarded  [][2]float64 // as Drag, with its retarding tail open, lugs and all; none for a tail that cannot open
+	Opening   float64      // s from a retarded release until its tail stands open, its drag rising through it
+	Unfolding float64      // s from any release until its folded wings stand open; 0 for a store with none
+	Seeker    bool         // a laser seeker fills its nose well: no DSU-33, so proximity fuzing senses nothing
+	Charge    float64      // kg of explosive, for the burst
+	Case      float64      // kg of steel case the burst throws as fragments
+	Mott      float64      // kg, Mott's mass for the case's fragments: half their mean mass
 }
 
 // mk82 is the Mk 82 low-drag bomb's zero-incidence drag coefficient on its
@@ -105,6 +107,15 @@ var Bombs = map[string]Ballistics{
 	// 82's trajectories alike (Cenko, ICAS 2006-279). Its case, charge and
 	// fragments are the BLU-111's.
 	"gbu38": {Drag: mk82, Lugs: 1.25, Charge: 89, Case: 135, Mott: 0.008},
+	// The GBU-12 (the catalogue's gbu12): the BLU-111 with the Paveway II
+	// kit. With no guidance yet it falls on the BLU-111's table and lugs, no
+	// table of its own drag being public. The arming wire pulls the wing
+	// group's pop-out pin as it leaves (NAVEDTRA 14313 fig 13-17) and its
+	// wings spring open in 0.3 s, guessed, no source giving the time; they
+	// stand in line with the flow and their drag is not reckoned. Its
+	// guidance group fills the nose well, so it has no DSU-33. Its case,
+	// charge and fragments are the BLU-111's.
+	"gbu12": {Drag: mk82, Lugs: 1.25, Unfolding: 0.3, Seeker: true, Charge: 89, Case: 135, Mott: 0.008},
 	// The BLU-110 is the Mk 83's case, with 202 kg of PBXN-109 (the
 	// catalogue's entry), flying on the Mk 83's own table, its lugs already in
 	// it; its DSU-33 is rounder than the plug the table's bombs flew with,
@@ -141,28 +152,33 @@ func (b Ballistics) coefficient(mach float64) float64 {
 }
 
 // drag is a falling bomb's drag coefficient at a Mach number: its tail's,
-// shut, open (Retarded), or between them in proportion as it opens.
+// shut, open (Retarded), or between them in proportion as it opens. Wings
+// that unfold leave it as it is.
 func (b *Bomb) drag(ballistics Ballistics, mach float64) float64 {
 	shut := ballistics.coefficient(mach)
 	open := b.Open()
-	if open == 0 {
+	if open == 0 || !b.Retarded() {
 		return shut
 	}
 	return shut + open*(lookup(ballistics.Retarded, mach)-shut)
 }
 
-// Open is how far the bomb's retarding tail stands open, 0 to 1: from shut at
-// a retarded release to open Opening seconds after it, in proportion; 0 for
-// one released low-drag or a tail that cannot retard.
+// Open is how far the bomb's tail stands open, 0 to 1, in proportion through
+// its opening: a retarding tail from shut at a retarded release to open
+// Opening seconds after it, folded wings from any release to open Unfolding
+// seconds after it; 0 for one released low-drag or a tail that cannot open.
 func (b *Bomb) Open() float64 {
-	if !b.Retarded() {
+	ballistics := Bombs[b.Store]
+	time := ballistics.Unfolding
+	if b.Retarded() {
+		time = ballistics.Opening
+	} else if time <= 0 {
 		return 0
 	}
-	ballistics := Bombs[b.Store]
-	if ballistics.Opening <= 0 || b.Age >= ballistics.Opening {
+	if time <= 0 || b.Age >= time {
 		return 1
 	}
-	return b.Age / ballistics.Opening
+	return b.Age / time
 }
 
 // Retarded reports whether the bomb's tail opens: released retarded with a
@@ -338,7 +354,8 @@ type Bomb struct {
 // Release is a bomb leaving a jet's point, with the fuze given: from where
 // the store hangs, at the jet's velocity there, pushed down from the airframe
 // by the ejector. One fuzed for proximity takes its own sensor's height
-// (Sensed) for the fuze's nominal. False when the jet does not carry that
+// (Sensed) for the fuze's nominal, and one with a seeker in its nose, no
+// sensor, bursts on impact instead. False when the jet does not carry that
 // store there, fitted and attached, or it is not a bomb this package flies.
 func Release(m *flight.Model, point, store int, shooter int, number uint64, fuze Fuze) (Bomb, bool) {
 	a := m.Airframe
@@ -354,6 +371,9 @@ func Release(m *flight.Model, point, store int, shooter int, number uint64, fuze
 	velocity := s.Velocity.Add(s.Attitude.Rotate(s.Omega.Cross(arm).Add(flight.Vec3{Y: -Ejection})))
 	if fuze.Height > 0 {
 		fuze.Height = Sensed(m.Environment.Seed, number)
+		if Bombs[a.Stores[store].Name].Seeker {
+			fuze.Height = 0 // no sensor in its nose: the tail fuze bursts it on impact
+		}
 	}
 	return Released(a, m.Environment.Theatre(), a.Stores[store].Name, position, velocity, s.Time, shooter, number, fuze)
 }
