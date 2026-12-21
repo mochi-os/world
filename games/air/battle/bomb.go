@@ -125,6 +125,13 @@ var Bombs = map[string]Ballistics{
 	// BLU-110's); Mott's mass is the BLU-111's scaled by Mott's formula for a
 	// case 1.67 times the size, 15 g.
 	"blu117": {Drag: mk83, Lugs: 1, Charge: 409, Case: 440, Mott: 0.015},
+	// The GBU-32 and GBU-31 (the catalogue's gbu32 and gbu31): the BLU-110
+	// and BLU-117 with the JDAM kit, falling with no guidance yet on their
+	// cases' tables as the GBU-38 falls on the BLU-111's: no table of a
+	// JDAM's own drag is public. Their cases, charges and fragments are their
+	// bodies'.
+	"gbu32": {Drag: mk83, Lugs: 1, Charge: 202, Case: 218, Mott: 0.011},
+	"gbu31": {Drag: mk83, Lugs: 1, Charge: 409, Case: 440, Mott: 0.015},
 }
 
 // coefficient is the bomb's drag coefficient at a Mach number with its tail

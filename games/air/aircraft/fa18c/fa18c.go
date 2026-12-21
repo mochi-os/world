@@ -41,7 +41,7 @@ func build() *flight.Airframe {
 	a.Inertia = flight.Mat3{{22960, 2960, 0}, {2960, 169900, 0}, {0, 0, 151300}}
 	a.Center = flight.Vec3{}
 	a.Tank = flight.Vec3{X: -0.33}                  // fuel slightly aft, CG walks forward burning. Tunable.
-	a.Cockpit = flight.Vec3{X: 5.11694, Y: 0.56883} // the seat: between the pilot's hips as the cockpit seats him (fa18c.json seat)
+	a.Cockpit = flight.Vec3{X: 5.24088, Y: 0.61984} // the seat: between the pilot's hips as the cockpit seats him (fa18c.json seat)
 	a.Limit.Positive = 7.5
 	a.Limit.Negative = -3
 	a.Limit.Override = 10
@@ -190,6 +190,20 @@ func build() *flight.Airframe {
 		// limited as the BLU-111; its 17 in fins and the strakes add a little
 		// to the drag about its face, an estimate.
 		{Name: "gbu38", Offset: flight.Vec3{Y: -0.07}, Mass: 268, Area: 0.035, Length: 2.36, Radius: 0.137, Limit: struct{ Roll bool }{Roll: true}},
+		// The GBU-32(V)2/B: the BLU-110A/B with the JDAM kit, a KMU-559/B tail
+		// kit in place of the conical fin and strakes round its middle. 459 kg
+		// (the Navy's fact file: 1,013 lb); 3.04 m long from its DSU-33's tip
+		// to the tail kit's cap (its drawn model's points file). Hung, drawn
+		// and limited as the BLU-110; its 19.6 in fins and the strakes add a
+		// little to the drag about its face, an estimate.
+		{Name: "gbu32", Offset: flight.Vec3{Y: -0.114}, Mass: 459, Area: 0.055, Length: 3.04, Radius: 0.178, Limit: struct{ Roll bool }{Roll: true}},
+		// The GBU-31(V)2/B: the BLU-117A/B with the JDAM kit, a KMU-556/B tail
+		// kit and strakes round its middle. 924 kg (the Navy's fact file:
+		// 2,036 lb); 3.88 m long from its DSU-33's tip to the tail kit's cap
+		// (its drawn model's points file). Hung, drawn and limited as the
+		// BLU-117; its 25 in fins and the strakes add a little to the drag
+		// about its face, an estimate.
+		{Name: "gbu31", Offset: flight.Vec3{Y: -0.169}, Mass: 924, Area: 0.095, Length: 3.88, Radius: 0.232, Limit: struct{ Roll bool }{Roll: true}},
 		// The fixtures. The wing stations' single launcher and the LAU-115
 		// with a LAU-127 each side for two rounds; the inboard pylon alone;
 		// the centreline pylon; the cheeks' LAU-116 ejector.

@@ -95,7 +95,7 @@ func stores_option(station int, fixture, store string) bool {
 
 // stores_ground is the air-to-ground stores, by loadout id: only a match open
 // to air-to-ground grants them (stores_air).
-var stores_ground = map[string]bool{"blu111": true, "bsu86": true, "gbu38": true, "blu110": true, "blu117": true}
+var stores_ground = map[string]bool{"blu111": true, "bsu86": true, "gbu38": true, "blu110": true, "gbu32": true, "blu117": true, "gbu31": true}
 
 // stores_air removes the air-to-ground stores, and the outboard pylons that
 // carry nothing else, from a loadout: the clamp for a match not open to

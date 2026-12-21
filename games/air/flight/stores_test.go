@@ -106,8 +106,12 @@ func TestCarriage(t *testing.T) {
 		{"bsu862", 2, Vec3{X: 0.0, Y: -1.12, Z: -3.35}, 259, 0.035, 0, 0, true},
 		// The GBU-38/B: the BLU-111's place, heavier by the JDAM kit.
 		{"gbu383", 3, Vec3{X: 0.0, Y: -1.17, Z: -2.24}, 268, 0.035, 0, 0, true},
+		// The GBU-32(V)2/B: the BLU-110's place, heavier by the JDAM kit.
+		{"gbu322", 2, Vec3{X: 0.0, Y: -1.164, Z: -3.35}, 459, 0.055, 0, 0, true},
 		// The BLU-117A/B: its axis 0.169 m under a round's.
 		{"blu1172", 2, Vec3{X: 0.0, Y: -1.219, Z: -3.35}, 894, 0.09, 0, 0, true},
+		// The GBU-31(V)2/B: the BLU-117's place, heavier by the JDAM kit.
+		{"gbu317", 7, Vec3{X: 0.0, Y: -1.269, Z: 2.24}, 924, 0.095, 0, 0, true},
 		{"blu1177", 7, Vec3{X: 0.0, Y: -1.269, Z: 2.24}, 894, 0.09, 0, 0, true},
 	} {
 		point, store, ok := Fighter.Resolve(c.name)
