@@ -50,6 +50,11 @@ type forecast struct {
 	Error   float64 `json:"error"`
 }
 
+// reflexes are the modes in which decide() hands the controls to a reflex
+// rather than the arbiter. The journal records each as a bypass, and hunt()'s
+// BVR legs yield to them as they do to defend() (#344).
+var reflexes = map[string]bool{"rebuild": true, "regain": true, "evade": true, "limp": true}
+
 // bypass is the arbiter being pre-empted: the mode that took the controls, and
 // the two numbers that tripped it.
 type bypass struct {
@@ -144,11 +149,8 @@ func (j *journal) resolve(tick uint64, own flight.Vec3, his *flight.Vec3) {
 
 // notice journals a bypass on the tick its mode first appears.
 func (j *journal) notice(tick uint64, mode string, speed, gate float64) {
-	if mode != j.mode {
-		switch mode {
-		case "rebuild", "regain", "evade", "limp":
-			j.bypasses = trim(append(j.bypasses, bypass{Tick: tick, Name: mode, Speed: speed, Gate: gate}))
-		}
+	if mode != j.mode && reflexes[mode] {
+		j.bypasses = trim(append(j.bypasses, bypass{Tick: tick, Name: mode, Speed: speed, Gate: gate}))
 	}
 	j.mode = mode
 }

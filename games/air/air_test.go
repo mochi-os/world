@@ -3663,10 +3663,25 @@ func TestDartsCarryTheWeaponView(t *testing.T) {
 			t.Errorf("round %d, not his own AIM-120: target byte %d, flags %08b; want 0xff and none of the weapon view's bits", number, d[28], d[25])
 		}
 	}
-	own.target = -1 // a maddog that found nobody
+	// Its datalink lost past unsupported seconds, the target byte's high bit
+	// says so (#346): the HUD's LOST, which a match could not show.
+	own.radar.Stale = unsupported + 0.1
+	if d := sent()[4]; d[28] != 0x80|2 {
+		t.Errorf("his AIM-120 unsupported %.1f s sends target byte %#x, want slot 2 with the high bit", own.radar.Stale, d[28])
+	}
+	own.radar.Stale = unsupported
+	if d := sent()[4]; d[28] != 2 {
+		t.Errorf("his AIM-120 unsupported %.1f s sends target byte %#x, want slot 2 alone", own.radar.Stale, d[28])
+	}
+	theirs.radar.Stale = unsupported + 0.1
+	if d := sent()[5]; d[28] != 0xff {
+		t.Errorf("another's unsupported AIM-120 sends target byte %#x, want 0xff", d[28])
+	}
+	own.target, own.radar.Stale = -1, unsupported+0.1 // a maddog that found nobody
 	if d := sent()[4]; d[28] != 0xff {
 		t.Errorf("a round with no target sends target byte %d, want 0xff", d[28])
 	}
+	own.radar.Stale = 0
 	// On a chaff cloud: the seeker took a bloom the target beamed.
 	target := i.aircraft[2].model.State
 	estimate := round.Target{Position: target.Position, Velocity: target.Velocity}

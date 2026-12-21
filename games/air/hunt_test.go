@@ -2621,6 +2621,111 @@ func TestApproachSeam(t *testing.T) {
 	}
 }
 
+// TestApproachYields: beyond the seam a reflex decide() handed the controls to
+// keeps them (#344), the approach's and the crank's alike, and a leg that does
+// fly names itself and fills the demand with its own command, so the recorded
+// doctrine and the journal say what flew.
+func TestApproachYields(t *testing.T) {
+	sentinel := flight.Vec3{Y: -1}
+	type flown struct {
+		approached, cranked bool
+		aim                 flight.Vec3
+		g                   float64
+		mode                string
+		demand              Demand
+	}
+	fly := func(mode string, own bool) flown {
+		t.Helper()
+		i, novice, machine, _ := radar_pair(t)
+		self, slot := -1, -1
+		for _, s := range i.slots() {
+			switch i.aircraft[s] {
+			case machine:
+				self = s
+			case novice:
+				slot = s
+			}
+		}
+		b := machine.brain
+		machine.model.State.Position, machine.model.State.Velocity, machine.model.State.Attitude = flight.Vec3{Y: bvraltitude}, flight.Vec3{X: 250}, flight.Quat{W: 1}
+		machine.emitter, machine.lock, machine.release = 1, -1, 0 // no shot this tick
+		novice.emitter, novice.lock = 0, -1                       // silent: neither pressed nor spiking it
+		park(novice, flight.Vec3{X: 28000, Y: bvraltitude, Z: 28000}, flight.Vec3{X: -250})
+		b.target = slot
+		b.known[slot] = &track{when: 120, position: novice.model.State.Position, velocity: novice.model.State.Velocity}
+		if own {
+			r := round.New(flight.Vec3{X: 500, Y: bvraltitude}, flight.Vec3{X: 900}, &round.Target{Position: novice.model.State.Position}, flight.Environment{Frame: scene, Chart: scene}, 0)
+			i.flying = append(i.flying, &missile{radar: r, shooter: self, launcher: machine, target: slot, position: r.Position, velocity: r.Velocity, life: 60})
+		}
+		b.mode, b.aim, b.g, b.demand = mode, sentinel, 6, Demand{Law: 6, Corner: 6, Capped: 6}
+		i.hunt(self, machine, 120)
+		return flown{b.approach == 120, b.cranked == 120, b.aim, b.g, b.mode, b.demand}
+	}
+	for _, own := range []bool{false, true} {
+		leg := "approach"
+		if own {
+			leg = "crank"
+		}
+		f := fly("press", own) // 40 km off, the arbiter's play
+		if f.approached != !own || f.cranked != own {
+			t.Errorf("with the arbiter's play, approached %v and cranked %v: want the %s", f.approached, f.cranked, leg)
+			continue
+		}
+		if f.mode != leg {
+			t.Errorf("the %s records its doctrine as %q", leg, f.mode)
+		}
+		if want := (Demand{Law: f.g, Corner: f.g, Capped: f.g}); f.demand != want {
+			t.Errorf("the %s commands %.1f g but the demand reads %+v", leg, f.g, f.demand)
+		}
+		for reflex := range reflexes {
+			f := fly(reflex, own)
+			if f.approached || f.cranked || f.aim != sentinel || f.g != 6 || f.mode != reflex {
+				t.Errorf("with a round %v aloft, the %s reflex lost the controls: approached %v, cranked %v, aim %+v, %.1f g, mode %q", own, reflex, f.approached, f.cranked, f.aim, f.g, f.mode)
+			}
+		}
+	}
+}
+
+// TestEvadeReheat: the evade cuts the burner against a heater, whose decoy the
+// plume outshines, and keeps it against a radar round, which never sees the
+// plume and which the break's speed defeats (#344).
+func TestEvadeReheat(t *testing.T) {
+	reheat := func(radar bool) (string, float64) {
+		t.Helper()
+		i, novice, machine, _ := radar_pair(t)
+		self, slot := -1, -1
+		for _, s := range i.slots() {
+			switch i.aircraft[s] {
+			case machine:
+				self = s
+			case novice:
+				slot = s
+			}
+		}
+		b := novice.brain
+		novice.model.State.Position, novice.model.State.Velocity, novice.model.State.Attitude = flight.Vec3{Y: bvraltitude}, flight.Vec3{X: 250}, flight.Quat{W: 1}
+		park(machine, flight.Vec3{X: 30000, Y: bvraltitude}, flight.Vec3{X: -250})
+		from := flight.Vec3{X: 3000, Y: bvraltitude}
+		m := &missile{shooter: self, launcher: machine, target: slot, position: from, velocity: flight.Vec3{X: -800}, life: 20, burn: 2, number: 77}
+		if radar {
+			m.radar = round.New(from, m.velocity, &round.Target{Position: novice.model.State.Position}, flight.Environment{Frame: scene, Chart: scene}, 0)
+			m.position, m.velocity = m.radar.Position, m.radar.Velocity
+		}
+		i.flying = append(i.flying, m)
+		b.noticed, b.judged = map[uint64]bool{77: true}, map[uint64]bool{77: true}
+		b.alert = 1 // seen long ago: the reaction delay has run
+		b.reheat = 0.5
+		i.decide(slot, novice, 6000)
+		return b.mode, b.reheat
+	}
+	if mode, r := reheat(false); mode != "evade" || r != 0 {
+		t.Errorf("against a heater 3 km off: mode %q, burner %.1f; want the evade in military power", mode, r)
+	}
+	if mode, r := reheat(true); mode != "evade" || r != 1 {
+		t.Errorf("against a radar round 3 km off: mode %q, burner %.1f; want the evade in burner", mode, r)
+	}
+}
+
 // TestCrankPressed: pressed (#313), the expert and the superhuman fly the
 // crank with no round of their own to support, in burner, and climb level with
 // a jet above their block, no higher than the ceiling. The intermediate cranks

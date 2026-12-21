@@ -1566,6 +1566,9 @@ func (i *instance) decide(slot int, a *craft, tick uint64) {
 			}
 			b.aim = side.Subtract(inbound.Scale(0.4)).Normalize() // break across the seeker, away from it
 			b.reheat = 0                                          // burner doubles the decoy's job
+			if radar {
+				b.reheat = 1 // a radar seeker never sees the plume, and the speed is the break's (#344)
+			}
 			b.throttle = 1
 			// A PROGRAMME per defended round (#43), not a stream. This used to
 			// re-flare every 0.9 s for as long as the threat lasted — nine to

@@ -3411,9 +3411,14 @@ const (
 	// the seeker's phase in flag bits 2-3, a chaff hold in bit 4, and at byte
 	// 28 the slot the round goes for, 0xff for none and on every other round.
 	// Once the seeker is loose it holds no cloud, and bits 6-7 with bit 4 as
-	// the third say why it went loose (#345): round.Cause, 0 for none.
+	// the third say why it went loose (#345): round.Cause, 0 for none. The
+	// target byte's high bit says its datalink has been lost unsupported
+	// seconds (#346), the HUD's LOST.
 	// The client's darts.ts DART_STRIDE must match, in the same release.
 	dart_record = 29
+	// unsupported is how long, s, his own AIM-120 goes without a datalink
+	// update before his HUD calls it LOST (#346), as single player's does.
+	unsupported = 2.0
 	// pose_record is the packed aircraft. The uint16 at 35 is the gun
 	// expenditure, which is what lets a recipient's recording say how much
 	// anyone else shot: a client can see a neighbour's trigger flag at 20 Hz
@@ -3916,8 +3921,11 @@ func (i *instance) Snapshot(tick uint64) map[string]any {
 				} else if sh.m.radar.Held() {
 					d[25] |= 16 // on a chaff cloud
 				}
-				if sh.m.target >= 0 && sh.m.target < 0xff {
+				if sh.m.target >= 0 && sh.m.target <= slot_most {
 					d[28] = byte(sh.m.target) // the jet it goes for, which his weapon view marks and looks at
+					if sh.m.radar.Stale > unsupported {
+						d[28] |= 0x80 // its datalink lost (#346): the HUD's LOST, as single player's core says it; slot_most keeps the bit free
+					}
 				}
 			}
 			darts = append(darts, d[:]...)

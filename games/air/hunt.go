@@ -1027,7 +1027,11 @@ func (i *instance) hunt(slot int, a *craft, tick uint64) {
 	// them on its picture, but the seam is the range, as the defence judges it:
 	// a last look carried on past the target's turn read beyond the seam with the
 	// jet five kilometres off, and the crank took the merge from the arbiter.
-	if span > radar_seam && i.span(a.model, prey.model) > radar_seam {
+	// A reflex decide() handed the controls to (#344) keeps them, as defence
+	// does: the approach flew the novice's evade from a round 3 km off as a 2 g
+	// climb along the line to the pilot. Each leg names itself, so the recorded
+	// doctrine, the journal and the demand say what flew.
+	if span > radar_seam && i.span(a.model, prey.model) > radar_seam && !reflexes[b.mode] {
 		// The crank: while an own round is in midcourse, offset the nose toward
 		// the gimbal edge - closure drops, the lock survives, the datalink holds.
 		// It serves spike awareness too. The novice does not crank: it keeps
@@ -1080,7 +1084,7 @@ func (i *instance) hunt(slot int, a *craft, tick uint64) {
 				// round it answers with and the turn onto the beam it owes.
 				b.throttle, b.reheat = 1, 1
 			}
-			b.cranked = tick
+			b.mode, b.cranked = "crank", tick
 		} else {
 			// The approach (#342): with nothing to crank for it holds a line on
 			// him at its block, as a pilot closing to his shot does. Left to the
@@ -1096,8 +1100,9 @@ func (i *instance) hunt(slot int, a *craft, tick uint64) {
 				b.g = 4
 			}
 			stoke(a)
-			b.approach = tick
+			b.mode, b.approach = "approach", tick
 		}
+		b.demand.Law, b.demand.Corner, b.demand.Capped = b.g, b.g, b.g // the leg's own command is the whole stack, as a bypass's is
 	}
 }
 
