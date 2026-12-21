@@ -139,16 +139,43 @@ func TestRoundBoresight(t *testing.T) {
 		r[1], r[9] = 1.0/60, 1
 		r[10], r[11], r[12] = flying[0].Position.X+12000*math.Cos(angle), 5000, flying[0].Position.Z+12000*math.Sin(angle)
 		r[13], r[15] = -200*math.Cos(angle), -200*math.Sin(angle)
-		out := js.Global().Get("Uint8Array").New(20 * 8)
+		out := js.Global().Get("Uint8Array").New(21 * 8)
 		if failed := round_step(js.Undefined(), []js.Value{words(r), out}); failed != nil {
 			t.Fatalf("round_step: %v", failed)
 		}
-		return floats(out, 20)[19]
+		return floats(out, 21)[19]
 	}
 	if got := searching(20); got != 1 {
 		t.Errorf("a hunting round with a jet 20° off its nose reads searching %v, want 1", got)
 	}
 	if got := searching(2); got != 0 {
 		t.Errorf("a hunting round that took a jet 2° off its nose reads searching %v, want 0", got)
+	}
+}
+
+// TestRoundCause (#345): round_step's word 20 says why the round went loose,
+// round.Reasons numbered from 1, and 0 while it guides.
+func TestRoundCause(t *testing.T) {
+	rounds()
+	r := make([]float64, 17) // the client's round_input
+	r[2], r[4], r[8], r[9], r[14] = 5000, 290, 30000, 5000, 1
+	if failed := round_launch(js.Undefined(), []js.Value{words(r)}); failed != nil {
+		t.Fatalf("round_launch: %v", failed)
+	}
+	cause := func() float64 {
+		step := make([]float64, 17)
+		step[1] = 1.0 / 60
+		out := js.Global().Get("Uint8Array").New(21 * 8)
+		if failed := round_step(js.Undefined(), []js.Value{words(step), out}); failed != nil {
+			t.Fatalf("round_step: %v", failed)
+		}
+		return floats(out, 21)[20]
+	}
+	if got := cause(); got != 0 {
+		t.Errorf("a guiding round reads cause %v, want 0", got)
+	}
+	flying[0].Phase, flying[0].Reason = round.Loose, "gimbal"
+	if got := cause(); got != 4 {
+		t.Errorf("a round loose on the gimbal reads cause %v, want 4", got)
 	}
 }

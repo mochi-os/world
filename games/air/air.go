@@ -3410,6 +3410,8 @@ const (
 	// own AIM-120s alone it also carries what his weapon view shows (#298):
 	// the seeker's phase in flag bits 2-3, a chaff hold in bit 4, and at byte
 	// 28 the slot the round goes for, 0xff for none and on every other round.
+	// Once the seeker is loose it holds no cloud, and bits 6-7 with bit 4 as
+	// the third say why it went loose (#345): round.Cause, 0 for none.
 	// The client's darts.ts DART_STRIDE must match, in the same release.
 	dart_record = 29
 	// pose_record is the packed aircraft. The uint16 at 35 is the gun
@@ -3908,7 +3910,10 @@ func (i *instance) Snapshot(tick uint64) map[string]any {
 			d[28] = 0xff
 			if sh.mine {
 				d[25] |= byte(sh.m.radar.Phase&3) << 2 // midcourse, active, pitbull or loose: the state his weapon view names
-				if sh.m.radar.Held() {
+				if sh.m.radar.Phase == round.Loose {
+					cause := sh.m.radar.Cause()
+					d[25] |= byte(cause&3)<<6 | byte(cause>>2&1)<<4 // why it went loose (#345), which his recording names
+				} else if sh.m.radar.Held() {
 					d[25] |= 16 // on a chaff cloud
 				}
 				if sh.m.target >= 0 && sh.m.target < 0xff {

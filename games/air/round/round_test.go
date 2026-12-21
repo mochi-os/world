@@ -379,6 +379,104 @@ func TestBattery(t *testing.T) {
 	}
 }
 
+// TestReason (#345): a round going Loose names why, the first cause standing
+// through a battery that runs out after it, and the beacon taking a loose
+// round back up clears it. Cause numbers Reasons from 1 for the bridge and the
+// match's dart, 0 for none.
+func TestReason(t *testing.T) {
+	_, sound := atmosphere(6000)
+	environment := flight.Environment{Frame: scene, Chart: scene}
+	loose := func(m *Model, support func() *Target, truth func() *Target) {
+		for m.Time < 60 && m.Phase != Loose {
+			m.Step(dt, support(), truth())
+		}
+	}
+	none := func() *Target { return nil }
+
+	// An estimate nothing occupies, with no datalink: the round arrives active
+	// at it and finds nothing there.
+	m := New(flight.Vec3{Y: 6000}, flight.Vec3{X: 300}, &Target{Position: flight.Vec3{X: 3000, Y: 6000}}, environment, 0)
+	loose(m, none, none)
+	if m.Phase != Loose || m.Reason != "stale" {
+		t.Errorf("a round arriving at a stale estimate went phase %d for %q, want Loose for \"stale\"", m.Phase, m.Reason)
+	}
+
+	// The beacon takes that round back up, guiding again with no reason.
+	jammer := Target{Position: m.Position.Add(m.Velocity.Normalize().Scale(8000)), Velocity: m.Velocity.Normalize().Scale(-250)}
+	m.Beacon = true
+	m.Step(dt, nil, &jammer)
+	if m.Phase != Active || m.Reason != "" {
+		t.Errorf("a loose round the beacon took up is phase %d with reason %q, want Active with none", m.Phase, m.Reason)
+	}
+
+	// A cloud a kilometre ahead, offered by a jet beaming 6 km off: the
+	// seeker holds the cloud and reaches it.
+	target := Target{Position: flight.Vec3{X: 6000, Y: 6000}, Velocity: flight.Vec3{Z: 250}}
+	m = New(flight.Vec3{Y: 6000}, flight.Vec3{X: 300}, &Target{Position: target.Position}, environment, 0)
+	m.Step(dt, nil, nil)
+	if !m.Distract(flight.Vec3{X: 1000, Y: 6000}, target) {
+		t.Fatalf("the beaming jet's cloud did not seduce the active round (phase %d)", m.Phase)
+	}
+	loose(m, none, func() *Target { return &target })
+	if m.Phase != Loose || m.Reason != "chaff" {
+		t.Errorf("a round that reached the cloud it held went phase %d for %q, want Loose for \"chaff\"", m.Phase, m.Reason)
+	}
+
+	// pitbull flies a supported round to its own track on a jet coming head on.
+	pitbull := func() (*Model, *Target) {
+		target := &Target{Position: flight.Vec3{X: 14000, Y: 6000}, Velocity: flight.Vec3{X: -0.9 * sound}}
+		m := New(flight.Vec3{Y: 6000}, flight.Vec3{X: 0.9 * sound}, &Target{Position: target.Position, Velocity: target.Velocity}, environment, 0)
+		for m.Time < 60 && m.Phase != Pitbull {
+			m.Step(dt, &Target{Position: target.Position, Velocity: target.Velocity}, target)
+			target.Position = target.Position.Add(target.Velocity.Scale(dt))
+		}
+		if m.Phase != Pitbull {
+			t.Fatalf("never reached Pitbull (phase %d)", m.Phase)
+		}
+		return m, target
+	}
+
+	// Its target gone from the truth: nothing left to hold.
+	m, _ = pitbull()
+	m.Step(dt, nil, nil)
+	if m.Phase != Loose || m.Reason != "lost" {
+		t.Errorf("a pitbull round whose target is gone went phase %d for %q, want Loose for \"lost\"", m.Phase, m.Reason)
+	}
+
+	// The jet past the look cone, behind the round.
+	m, target2 := pitbull()
+	target2.Position = m.Position.Subtract(m.Velocity.Normalize().Scale(3000))
+	m.Step(dt, nil, target2)
+	if m.Phase != Loose || m.Reason != "gimbal" {
+		t.Errorf("a pitbull round its target beat for the cone went phase %d for %q, want Loose for \"gimbal\"", m.Phase, m.Reason)
+	}
+	// Its battery running out after keeps the cause it went loose for.
+	for m.Life > -1 {
+		m.Advance(dt, nil, target2)
+	}
+	if m.Reason != "gimbal" {
+		t.Errorf("a round loose on the gimbal whose battery then ran out reads %q, want \"gimbal\"", m.Reason)
+	}
+
+	// Still guiding when the battery runs out.
+	m = New(flight.Vec3{Y: 5000}, flight.Vec3{X: 300}, &Target{Position: flight.Vec3{X: 400000, Y: 5000}}, environment, 0)
+	for m.Life > -1 {
+		if m.Phase == Loose && m.Life > 0 {
+			t.Fatalf("the round went loose for %q at %.1f s, before its battery ran out", m.Reason, m.Time)
+		}
+		m.Advance(dt, nil, nil)
+	}
+	if m.Phase != Loose || m.Reason != "battery" {
+		t.Errorf("a round still guiding when its battery ran out went phase %d for %q, want Loose for \"battery\"", m.Phase, m.Reason)
+	}
+
+	for k, reason := range append([]string{""}, Reasons...) {
+		if got := (&Model{Reason: reason}).Cause(); got != k {
+			t.Errorf("Cause of %q is %d, want %d", reason, got, k)
+		}
+	}
+}
+
 // TestPredict (#309): the fire control's forecast of a round in flight. A
 // supported shot flown with the model goes active and fuses when the forecast
 // made at launch said, and when the one made from its own state 12 s into the

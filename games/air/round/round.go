@@ -68,6 +68,29 @@ const (
 	Loose            // no estimate worth flying and nothing in the seeker: ballistic, fuse live
 )
 
+// Reasons are why a round goes Loose (#345), in the order the browser's
+// bridge and the match's dart number them from 1: it reached the chaff cloud
+// its seeker held, it arrived active at an estimate nothing occupies, its
+// target was gone from the truth in pitbull, the target beat the seeker's
+// look cone, or its battery ran out.
+var Reasons = []string{"chaff", "stale", "lost", "gimbal", "battery"}
+
+// Cause is the round's Reason numbered as Reasons are, from 1; 0 while it
+// guides.
+func (m *Model) Cause() int {
+	for k, reason := range Reasons {
+		if reason == m.Reason {
+			return k + 1
+		}
+	}
+	return 0
+}
+
+// loosen turns the round ballistic for reason.
+func (m *Model) loosen(reason string) {
+	m.Phase, m.Reason = Loose, reason
+}
+
 // Target is a position and velocity pair: a datalink estimate or the truth.
 type Target struct {
 	Position flight.Vec3
@@ -85,6 +108,12 @@ type Model struct {
 	Fuel     float64 // propellant remaining, kg
 	Phase    int
 	Loft     bool // the loft autopilot (off for VISUAL/boresight shots)
+
+	// Reason is why the round went Loose (#345), one of Reasons, empty while
+	// it guides. It names the first cause: a round already ballistic when its
+	// battery runs out keeps the reason it went for, and one the beacon takes
+	// back up guides again with none.
+	Reason string
 
 	// Boresight marks a VISUAL shot launched with no jet in the shooter's
 	// circle (#307), set by the caller: until its seeker takes a jet it searches
@@ -376,7 +405,7 @@ func (m *Model) step(dt float64, support *Target, truth *Target) bool {
 		m.held -= dt
 		if m.Range() < 150 {
 			m.held = 0
-			m.Phase = Loose
+			m.loosen("chaff")
 		}
 	}
 
@@ -464,7 +493,7 @@ func (m *Model) step(dt float64, support *Target, truth *Target) bool {
 		// nothing that reads the phase (the target's warning receiver, the
 		// shooter's support) takes it for an active seeker.
 		if (m.Phase == Midcourse || m.Phase == Loose) && reach <= Activation {
-			m.Phase = Active
+			m.Phase, m.Reason = Active, ""
 		}
 		return m.integrate(dt, command, speed, forward)
 	}
@@ -475,7 +504,7 @@ func (m *Model) step(dt float64, support *Target, truth *Target) bool {
 	// nothing occupies and cannot look behind its gimbal. Without this it orbits
 	// the stale point; a fresh estimate is real and fuses on proximity.
 	if m.Phase == Active && m.Stale > 1 && m.Range() < 150 {
-		m.Phase = Loose
+		m.loosen("stale")
 	}
 	if m.Phase == Active && truth != nil && m.held <= 0 {
 		sight := m.relative(m.Position, truth.Position)
@@ -503,14 +532,14 @@ func (m *Model) step(dt float64, support *Target, truth *Target) bool {
 	switch m.Phase {
 	case Pitbull:
 		if truth == nil {
-			m.Phase = Loose
+			m.loosen("lost")
 			break
 		}
 		sight := m.relative(m.Position, truth.Position)
 		reach := sight.Length()
 		unit := sight.Scale(1 / math.Max(reach, 1))
 		if unit.Dot(forward) < Gimbal {
-			m.Phase = Loose // the target beat the look cone: ballistic
+			m.loosen("gimbal") // the target beat the look cone: ballistic
 			break
 		}
 		// Augmented proportional navigation, N=4. Plain PN leaves a steady miss
@@ -627,7 +656,9 @@ func (m *Model) coast(dt float64) {
 	out := m.lay()
 	m.Time += dt
 	m.Life -= dt
-	m.Phase = Loose
+	if m.Phase != Loose {
+		m.loosen("battery")
+	}
 	through := m.Velocity.Subtract(m.Wind())
 	speed := math.Max(through.Length(), 1)
 	m.integrate(dt, flight.Vec3{}, speed, through.Scale(1/speed))

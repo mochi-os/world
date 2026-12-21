@@ -3638,7 +3638,7 @@ func TestDartsCarryTheWeaponView(t *testing.T) {
 	at := me.model.State.Position
 	own := &missile{shooter: 0, launcher: me, target: 2, number: 4, position: at.Add(flight.Vec3{X: 3000}), velocity: flight.Vec3{X: 900}, life: 10, radar: &round.Model{Phase: round.Pitbull}}
 	theirs := &missile{shooter: 1, launcher: i.aircraft[1], target: 2, number: 5, position: at.Add(flight.Vec3{X: 4000}), velocity: flight.Vec3{X: 900}, life: 10, radar: &round.Model{Phase: round.Pitbull}}
-	stray := &missile{shooter: 0, launcher: &craft{}, target: 1, number: 6, position: at.Add(flight.Vec3{X: 5000}), velocity: flight.Vec3{X: 900}, life: 10, radar: &round.Model{Phase: round.Loose}}
+	stray := &missile{shooter: 0, launcher: &craft{}, target: 1, number: 6, position: at.Add(flight.Vec3{X: 5000}), velocity: flight.Vec3{X: 900}, life: 10, radar: &round.Model{Phase: round.Loose, Reason: "battery"}}
 	heater := &missile{shooter: 0, launcher: me, target: 1, number: 7, position: at.Add(flight.Vec3{X: 6000}), velocity: flight.Vec3{X: 600}, life: 10, burn: 1}
 	i.flying = []*missile{own, theirs, stray, heater}
 	sent := func() map[uint16][]byte {
@@ -3659,7 +3659,7 @@ func TestDartsCarryTheWeaponView(t *testing.T) {
 		t.Errorf("his own AIM-120: target byte %d, flags %08b; want slot 2, pitbull and no chaff", d[28], d[25])
 	}
 	for _, number := range []uint16{5, 6, 7} {
-		if d := got[number]; d[28] != 0xff || d[25]&0x1c != 0 {
+		if d := got[number]; d[28] != 0xff || d[25]&0xdc != 0 {
 			t.Errorf("round %d, not his own AIM-120: target byte %d, flags %08b; want 0xff and none of the weapon view's bits", number, d[28], d[25])
 		}
 	}
@@ -3677,8 +3677,17 @@ func TestDartsCarryTheWeaponView(t *testing.T) {
 		t.Fatal("the beaming target's chaff did not seduce the round")
 	}
 	own.radar, own.target = model, 2
-	if d := sent()[4]; d[25]&16 == 0 || int(d[25]>>2&3) != round.Active {
-		t.Errorf("a round on a chaff cloud sends flags %08b, want the chaff bit and the active phase", d[25])
+	if d := sent()[4]; d[25]&16 == 0 || int(d[25]>>2&3) != round.Active || d[25]&0xc0 != 0 {
+		t.Errorf("a round on a chaff cloud sends flags %08b, want the chaff bit, the active phase and no cause", d[25])
+	}
+	// Gone loose, its seeker holds no cloud: bits 6-7 with bit 4 as the third
+	// say why (#345), round.Reasons numbered from 1.
+	for k, reason := range round.Reasons {
+		own.radar = &round.Model{Phase: round.Loose, Reason: reason}
+		d := sent()[4]
+		if cause := int(d[25]>>6&3 | d[25]>>4&1<<2); int(d[25]>>2&3) != round.Loose || cause != k+1 {
+			t.Errorf("his AIM-120 loose for %q sends flags %08b, cause %d; want the loose phase and cause %d", reason, d[25], cause, k+1)
+		}
 	}
 }
 
