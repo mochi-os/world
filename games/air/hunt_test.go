@@ -2547,9 +2547,9 @@ func TestCrankSeam(t *testing.T) {
 // TestApproachSeam (#342): beyond the merge seam with nothing to crank for, a
 // bot of any tier holds a line on its target at its block, rather than handing
 // the flight path to the WVR arbiter, whose plays tie against a jet that far
-// off and flip at every re-plan. It holds the line at 2 g and gets onto it,
-// out of a dive or round from far off it, at 4. Inside the seam the arbiter
-// keeps it.
+// off and flip at every re-plan. It holds the line at 2 g, gets onto it from
+// far off it at 4, and pulls out of a dive at the tier's pull (#350). Inside
+// the seam the arbiter keeps it.
 func TestApproachSeam(t *testing.T) {
 	sentinel := flight.Vec3{Y: -1}
 	type flown struct {
@@ -2597,7 +2597,7 @@ func TestApproachSeam(t *testing.T) {
 		}{
 			{"at its block, 10 degrees off the line", bvraltitude, level, 39400, 6900, 2},
 			{"at its block, 45 degrees off the line", bvraltitude, level, 28000, 28000, 4},
-			{"at its block in a 55 degree dive", bvraltitude, dive, 40000, 0, 4},
+			{"at its block in a 55 degree dive", bvraltitude, dive, 40000, 0, 7.5}, // the tier's pull (#350)
 			{"10,000 ft under its block, 45 degrees off the line", 3000, level, 28000, 28000, 4},
 		} {
 			f := fly(machine, c.height, c.velocity, c.x, c.z) // 40 km off
@@ -2612,11 +2612,87 @@ func TestApproachSeam(t *testing.T) {
 				t.Errorf("%s %s aims %.2f up: want a climb to its block from below it and level at it", tier, c.name, f.aim.Y)
 			}
 			if f.g != c.g {
-				t.Errorf("%s %s pulls to %.1f g: want %.0f", tier, c.name, f.g, c.g)
+				t.Errorf("%s %s pulls to %.1f g: want %.1f", tier, c.name, f.g, c.g)
 			}
 		}
 		if f := fly(machine, bvraltitude, level, 3500, 3500); f.approached || f.cranked || f.aim != sentinel { // 5 km off: the merge
 			t.Errorf("%s inside the seam flew the approach (aim %+v): the arbiter's flight path was overridden", tier, f.aim)
+		}
+	}
+}
+
+// TestApproachRecovers: the approach pulls out of a drag's dive at the tier's
+// pull (#350). The novice in 01a298c1 came out of its drag at 17,500 ft in a 48
+// degree dive at 607 kt, 75 degrees off the line to the pilot and banked past
+// the vertical, and the approach's firm 4 g took 13 s to swing it back onto
+// him, bottoming 6,350 ft lower at 11,165 ft. From that state each tier flies
+// the approach for 20 s against a silent jet 44 km off.
+func TestApproachRecovers(t *testing.T) {
+	type flown struct {
+		lost, off float64 // the most height lost, m; the flight path's angle off the line to its target at the end, degrees
+		other     int     // ticks flown in another mode
+	}
+	fly := func(machine bool) flown {
+		t.Helper()
+		i, novice, superhuman, _ := radar_pair(t)
+		hunter, prey := novice, superhuman
+		if machine {
+			hunter, prey = superhuman, novice
+		}
+		slot := -1
+		for _, s := range i.slots() {
+			if i.aircraft[s] == prey {
+				slot = s
+			}
+		}
+		const start = 5340.0
+		dive, away, bank := 48*math.Pi/180, 75*math.Pi/180, 110*math.Pi/180
+		heading := flight.Vec3{X: math.Cos(away), Z: math.Sin(away)}
+		forward := heading.Scale(math.Cos(dive)).Add(flight.Vec3{Y: -math.Sin(dive)})
+		above := (flight.Vec3{Y: 1}).Subtract(forward.Scale(forward.Y)).Normalize() // wings level
+		outward := forward.Cross(above).Normalize()
+		if outward.X > 0 {
+			outward = outward.Scale(-1) // the side away from him: the slice carried on
+		}
+		hunter.model.State.Position, hunter.model.State.Velocity = flight.Vec3{Y: start}, forward.Scale(312)
+		hunter.model.State.Attitude = flight.Basis(forward, above.Scale(math.Cos(bank)).Add(outward.Scale(math.Sin(bank))))
+		hunter.emitter, hunter.lock, hunter.release = 1, -1, 0
+		hunter.amraams, hunter.missiles = 0, 0 // nothing to shoot, so nothing to crank for
+		b := hunter.brain
+		b.target, b.missiles = slot, 0
+		var f flown
+		for tick := uint64(600); tick < 600+60*20; tick++ {
+			park(prey, flight.Vec3{X: 44000, Y: 7100}, flight.Vec3{X: -250})
+			prey.emitter, prey.lock, prey.amraams, prey.missiles = 0, -1, 0, 0 // silent and unarmed: neither pressing nor threatening it
+			b.known[slot] = &track{when: tick, position: prey.model.State.Position, velocity: prey.model.State.Velocity}
+			i.Step(tick, nil)
+			if !hunter.alive || hunter.model == nil {
+				t.Fatalf("the jet under test died at tick %d", tick)
+			}
+			if b.mode != "approach" {
+				f.other++
+			}
+			f.lost = math.Max(f.lost, start-hunter.model.State.Position.Y)
+		}
+		line := prey.model.State.Position.Subtract(hunter.model.State.Position).Normalize()
+		f.off = math.Acos(clamp(hunter.model.State.Velocity.Normalize().Dot(line), -1, 1)) * 180 / math.Pi
+		return f
+	}
+	for _, machine := range []bool{false, true} {
+		tier := "the novice"
+		if machine {
+			tier = "the superhuman"
+		}
+		f := fly(machine)
+		fmt.Printf("  %-14s out of the dive: lost %.0f ft, %.0f degrees off the line after 20 s, %d ticks in another mode\n", tier, f.lost*3.281, f.off, f.other)
+		if f.other > 0 {
+			t.Errorf("%s flew %d of 1,200 ticks outside the approach", tier, f.other)
+		}
+		if f.lost > 1500 {
+			t.Errorf("%s gave up %.0f ft pulling out of the dive: want under 4,900 (#350)", tier, f.lost*3.281)
+		}
+		if f.off > 20 {
+			t.Errorf("%s still flew %.0f degrees off the line to its target after 20 s", tier, f.off)
 		}
 	}
 }
@@ -2683,6 +2759,154 @@ func TestApproachYields(t *testing.T) {
 				t.Errorf("with a round %v aloft, the %s reflex lost the controls: approached %v, cranked %v, aim %+v, %.1f g, mode %q", own, reflex, f.approached, f.cranked, f.aim, f.g, f.mode)
 			}
 		}
+	}
+}
+
+// TestEvadeBreaks: the evade breaks across the round at the tier's pull (#349).
+// It aimed along the jet's own wing, read again at every decision, so the aim
+// moved as the jet rolled: the novice in 01a298c1 asked 7.5 g and flew 0.6-3.3 g
+// at 123-175 degrees of bank for 6.5 s, its velocity turning from 28 to 51
+// degrees off the round's line, and the round fused 1.0 m off. Each tier here
+// meets a heater held 3 km off, 30 degrees right of its nose and 35 above, and
+// once rolled onto the break must pull hard and put the round on its beam.
+func TestEvadeBreaks(t *testing.T) {
+	type flown struct {
+		pull, beam float64 // mean load factor from the second to the sixth second, g; the most the velocity got off the round's line, degrees
+		other      int     // ticks of the six seconds flown in another mode
+		started    bool
+	}
+	fly := func(machine bool) flown {
+		t.Helper()
+		i, novice, superhuman, _ := radar_pair(t)
+		target, other := novice, superhuman
+		if machine {
+			target, other = superhuman, novice
+		}
+		self, slot := -1, -1
+		for _, s := range i.slots() {
+			switch i.aircraft[s] {
+			case other:
+				self = s
+			case target:
+				slot = s
+			}
+		}
+		target.model.State.Position, target.model.State.Velocity, target.model.State.Attitude = flight.Vec3{Y: 6000}, flight.Vec3{X: 300}, flight.Quat{W: 1}
+		park(other, flight.Vec3{X: -150000, Y: 6000}, flight.Vec3{X: -250}) // far astern, flying away: nothing but the round
+		other.emitter, other.lock = 0, -1
+		up, right := 35*math.Pi/180, 30*math.Pi/180
+		line := flight.Vec3{X: math.Cos(up) * math.Cos(right), Y: math.Sin(up), Z: math.Cos(up) * math.Sin(right)}
+		m := &missile{shooter: self, launcher: other, target: slot, life: 60, burn: 2, number: 77}
+		i.flying = append(i.flying, m)
+		b := target.brain
+		b.noticed, b.judged = map[uint64]bool{77: true}, map[uint64]bool{77: true}
+		b.alert = 1 // seen long ago: the reaction delay has run
+		var f flown
+		var load float64
+		samples, from := 0, uint64(0)
+		for tick := uint64(600); tick < 600+60*10; tick++ {
+			me := target.model.State
+			// Held 3 km off on its line, closing, and still guiding: the top
+			// tiers leave a beaten round alone.
+			m.position, m.velocity, m.burn, m.life = me.Position.Add(line.Scale(3000)), line.Scale(-800), 2, 60
+			m.loose, m.blind = false, 0
+			i.Step(tick, nil)
+			if !target.alive || target.model == nil {
+				t.Fatalf("the jet under test died at tick %d", tick)
+			}
+			if !f.started {
+				if b.mode != "evade" {
+					continue
+				}
+				f.started, from = true, tick
+			}
+			if tick-from >= 360 {
+				break
+			}
+			if b.mode != "evade" {
+				f.other++
+			}
+			if tick-from >= 120 {
+				load += target.model.Nz()
+				samples++
+			}
+			velocity := target.model.State.Velocity
+			if off := math.Acos(math.Max(-1, math.Min(1, velocity.Normalize().Dot(line)))) * 180 / math.Pi; off > f.beam {
+				f.beam = off
+			}
+		}
+		f.pull = load / math.Max(1, float64(samples))
+		return f
+	}
+	for _, machine := range []bool{false, true} {
+		tier := "the novice"
+		if machine {
+			tier = "the superhuman"
+		}
+		f := fly(machine)
+		fmt.Printf("  %-14s evade: mean %.2f g from 2 s to 6 s, velocity up to %.0f degrees off the round's line, %d ticks in another mode\n", tier, f.pull, f.beam, f.other)
+		if !f.started || f.other > 0 {
+			t.Errorf("%s evaded a heater 3 km off: started %v, %d of 360 ticks in another mode", tier, f.started, f.other)
+			continue
+		}
+		if f.pull < 5 {
+			t.Errorf("%s evaded at a mean %.2f g against its 7.5 g pull: the break rolls and does not pull (#349)", tier, f.pull)
+		}
+		if f.beam < 80 {
+			t.Errorf("%s turned its velocity only %.0f degrees off the round's line in six seconds: the round never reached its beam (#349)", tier, f.beam)
+		}
+	}
+}
+
+// TestEvadeHoldsItsSide: the evade picks its side of a round once (#349), away
+// from it where the flight path leans, and holds it while that round's line
+// wanders across the nose; a new round is judged afresh.
+func TestEvadeHoldsItsSide(t *testing.T) {
+	i, novice, machine, _ := radar_pair(t)
+	self, slot := -1, -1
+	for _, s := range i.slots() {
+		switch i.aircraft[s] {
+		case machine:
+			self = s
+		case novice:
+			slot = s
+		}
+	}
+	b := novice.brain
+	novice.model.State.Position, novice.model.State.Velocity, novice.model.State.Attitude = flight.Vec3{Y: bvraltitude}, flight.Vec3{X: 250}, flight.Quat{W: 1}
+	park(machine, flight.Vec3{X: 30000, Y: bvraltitude}, flight.Vec3{X: -250})
+	off := 5 * math.Pi / 180
+	place := func(m *missile, side float64) { // 3 km out, 5 degrees to that side of the nose, closing
+		line := flight.Vec3{X: math.Cos(off), Z: side * math.Sin(off)}
+		m.position, m.velocity = novice.model.State.Position.Add(line.Scale(3000)), line.Scale(-800)
+	}
+	first := &missile{shooter: self, launcher: machine, target: slot, life: 20, burn: 2, number: 77}
+	i.flying = append(i.flying, first)
+	b.noticed, b.judged = map[uint64]bool{77: true, 78: true}, map[uint64]bool{77: true, 78: true}
+	b.alert = 1 // seen long ago: the reaction delay has run
+	turn := func() float64 {
+		t.Helper()
+		i.decide(slot, novice, 6000)
+		if b.mode != "evade" {
+			t.Fatalf("mode %q against a heater 3 km off: want the evade", b.mode)
+		}
+		return math.Copysign(1, b.aim.Z)
+	}
+	place(first, 1)
+	chosen := turn()
+	if chosen != -1 {
+		t.Errorf("against a round right of the nose the break turns %+.0f: want away from it, to the left", chosen)
+	}
+	place(first, -1)
+	if side := turn(); side != chosen {
+		t.Errorf("the round's line crossed the nose and the break reversed from %+.0f to %+.0f: want its side held (#349)", chosen, side)
+	}
+	first.life = 0 // gone: the next round is judged on its own
+	second := &missile{shooter: self, launcher: machine, target: slot, life: 20, burn: 2, number: 78}
+	place(second, -1)
+	i.flying = append(i.flying, second)
+	if side := turn(); side != -chosen {
+		t.Errorf("a new round left of the nose: the break turns %+.0f, want away from it, to the right", side)
 	}
 }
 

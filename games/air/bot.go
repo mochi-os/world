@@ -733,6 +733,8 @@ type brain struct {
 	phase     float64     // current jink roll phase
 	missiles  int
 	alert     uint64          // tick an inbound missile was first noticed (react delay runs from here)
+	evading   uint64          // the round the evade's break is set across (#349)
+	flank     float64         // which side of that round the break turns, +1 or -1 along its line crossed with up; 0 until a break is chosen
 	noticed   map[uint64]bool // inbound rounds already sighted (launch flash or the corner of the eye)
 	judged    map[uint64]bool // rounds whose one launch-sighting roll has been taken
 	plan      string          // the circle game plan chosen at the merge: "one" or "two" (held ~12 s; re-deciding every cadence is no plan at all)
@@ -778,7 +780,7 @@ func mind(level string) *brain {
 
 // reborn resets the per-life state after a respawn.
 func (b *brain) reborn() {
-	b.mode, b.target, b.alert = "cruise", -1, 0 // b.missiles is the rails' count, which arm() sets before every reborn
+	b.mode, b.target, b.alert, b.flank = "cruise", -1, 0, 0 // b.missiles is the rails' count, which arm() sets before every reborn
 	b.lane = flight.Vec3{}
 	b.saddle, b.press = 0, 0
 	b.aimed, b.closing = 0, 0
@@ -1475,6 +1477,7 @@ func (i *instance) decide(slot int, a *craft, tick uint64) {
 	// sighted, the skill's reaction delay runs as before: flares, cold
 	// engines, and an orthogonal break. Trumps everything but the floor.
 	inbound := flight.Vec3{}
+	threat := uint64(0)               // the round's number
 	threatened, radar := false, false // and whether the round that threatens is a radar missile: the split programme (#43) spends chaff on it and flares on a heater
 	if len(b.judged) > 64 {           // rounds despawn and numbers only grow: reset rather than leak (a live round re-rolls once, harmlessly)
 		b.noticed, b.judged = nil, nil
@@ -1542,7 +1545,7 @@ func (i *instance) decide(slot int, a *craft, tick uint64) {
 		}
 		if b.noticed[m.number] && distance < 4500 && !beaten(b, m) &&
 			!spent(b, m, -m.velocity.Subtract(me.Velocity).Dot(direction)) {
-			threatened, inbound, radar = true, direction, m.radar != nil
+			threatened, inbound, radar, threat = true, direction, m.radar != nil, m.number
 			break
 		}
 	}
@@ -1560,12 +1563,32 @@ func (i *instance) decide(slot int, a *craft, tick uint64) {
 		} else if float64(tick-b.alert) >= math.Max(b.skill.react, threat_confirm)*60 {
 			b.mode = "evade"
 			b.press = 0
-			side := me.Attitude.Rotate(flight.Vec3{Z: 1})
-			if inbound.Dot(side) > 0 {
-				side = side.Scale(-1)
+			// Break across the seeker, away from it, on a line held in the
+			// world (#349). Read off the jet's own wing at every decision, the
+			// aim rolled with the jet: compose() rolls first and pulls only once
+			// the lift vector is on the aim, so a break re-aimed a quarter turn
+			// off the lift vector each time rolled and never pulled (the novice
+			// asked 7.5 g and flew 0.6-3.3 g at 123-175 degrees of bank for
+			// 6.5 s, and the round fused). The side is chosen once a round,
+			// where the flight path already leans, the least turn to the beam,
+			// or nose or tail on to it where the lift vector points.
+			across := inbound.Cross(flight.Vec3{Y: 1})
+			if across.Length() < 0.2 { // the round straight above or below: every level heading is its beam
+				across = flight.Vec3{X: me.Velocity.X, Z: me.Velocity.Z}
+				b.flank = 0
+			} else {
+				across = across.Normalize()
+				if b.flank == 0 || b.evading != threat {
+					lean := me.Velocity.Normalize().Dot(across)
+					if math.Abs(lean) < 0.17 {
+						lean += me.Attitude.Rotate(flight.Vec3{Y: 1}).Dot(across)
+					}
+					b.evading, b.flank = threat, math.Copysign(1, lean)
+				}
+				across = across.Scale(b.flank)
 			}
-			b.aim = side.Subtract(inbound.Scale(0.4)).Normalize() // break across the seeker, away from it
-			b.reheat = 0                                          // burner doubles the decoy's job
+			b.aim = across.Normalize().Subtract(inbound.Scale(0.4)).Normalize()
+			b.reheat = 0 // burner doubles the decoy's job
 			if radar {
 				b.reheat = 1 // a radar seeker never sees the plume, and the speed is the break's (#344)
 			}
@@ -1593,7 +1616,7 @@ func (i *instance) decide(slot int, a *craft, tick uint64) {
 			return
 		}
 	} else {
-		b.alert = 0
+		b.alert, b.flank = 0, 0
 		b.dispensed = 0
 	}
 

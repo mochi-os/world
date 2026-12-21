@@ -1092,12 +1092,21 @@ func (i *instance) hunt(slot int, a *craft, tick uint64) {
 			// by noise: the novice flipped press, left and right at every
 			// re-plan at 4-6 g in burner and lost 135 kt at 38-46 nm with
 			// nothing near it. A modest pull holds the line; getting onto it,
-			// out of a drag's dive or back from the beam, takes a firm one, or
-			// the 2 g pull-out from a 55 degree dive at 700 kt gave up 14,000 ft.
+			// back from the beam, takes a firm one, or the 2 g pull-out from a
+			// 55 degree dive at 700 kt gave up 14,000 ft. Out of a dive it pulls
+			// as hard as the tier does (#350): at the firm 4 g the novice took
+			// 13 s to come out of its drag's 48 degree dive at 607 kt and gave
+			// up 6,350 ft, ending 12,000 ft below the pilot.
 			b.aim = soar(line, a.model.State.Position.Y, block)
 			b.g = 2
-			if path := airflow(&a.model.State, a.model.Environment); path.Length() > 1 && path.Normalize().Dot(b.aim) < math.Cos(0.35) {
-				b.g = 4
+			if path := airflow(&a.model.State, a.model.Environment); path.Length() > 1 {
+				path = path.Normalize()
+				if path.Dot(b.aim) < math.Cos(0.35) {
+					b.g = 4
+				}
+				if math.Asin(clamp(b.aim.Y, -1, 1))-math.Asin(clamp(path.Y, -1, 1)) > 0.5 {
+					b.g = b.skill.pull
+				}
 			}
 			stoke(a)
 			b.mode, b.approach = "approach", tick

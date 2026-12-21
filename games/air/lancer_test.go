@@ -900,7 +900,11 @@ var tiers = []string{"novice", "intermediate", "expert", "superhuman"}
 // ten-AMRAAM fit and the bandit's stick read against the pitch law's own
 // range: 43-17, 35-31, 14-56, 12-57 of 72; 2026-12-20, every tier holding a
 // line on him beyond the seam (#342), and the user's variant counted:
-// 88-1, 38-44, 19-71, 10-84 of 96.
+// 88-1, 38-44, 19-71, 10-84 of 96; later that day, the reflexes keeping the
+// controls beyond the seam (#344): 71-15, 39-49, 19-71, 11-84 of 96;
+// 2026-12-21, the evade breaking across the round on a held side (#349) and
+// the approach pulling out of a dive at the tier's pull (#350): 71-7, 31-51,
+// 19-72, 11-84 of 96.
 func TestLancerLadder(t *testing.T) {
 	heavy(t)
 	names := []string{}
