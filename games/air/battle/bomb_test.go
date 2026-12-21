@@ -91,15 +91,18 @@ func TestRetardedDrag(t *testing.T) {
 	}
 }
 
-// TestLaserKit: a GBU-12's folded wings open over the first 0.3 s after any
+// TestLaserKit: the laser kits' wings unfold and their seekers fill their
+// nose wells. A GBU-12's folded wings open over the first 0.3 s after any
 // release, free or retarded, leaving its drag the shut table's; and with a
 // seeker in its nose well and no DSU-33, EFUZ VT has nothing to fire it over
 // the surface, so its tail fuze bursts it on impact.
 func TestLaserKit(t *testing.T) {
-	ballistics := Bombs["gbu12"]
-	if ballistics.Unfolding <= 0 || !ballistics.Seeker || len(ballistics.Retarded) > 0 {
-		t.Fatalf("the GBU-12 unfolds in %v s, seeker %v, retarded table %v", ballistics.Unfolding, ballistics.Seeker, ballistics.Retarded)
+	for _, store := range []string{"gbu12", "gbu16", "gbu10"} {
+		if b := Bombs[store]; b.Unfolding <= 0 || !b.Seeker || len(b.Retarded) > 0 {
+			t.Errorf("the %s unfolds in %v s, seeker %v, retarded table %v", store, b.Unfolding, b.Seeker, b.Retarded)
+		}
 	}
+	ballistics := Bombs["gbu12"]
 	for _, c := range []struct {
 		retard    bool
 		age, open float64

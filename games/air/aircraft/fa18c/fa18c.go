@@ -206,6 +206,14 @@ func build() *flight.Airframe {
 		// and limited as the BLU-110; its 19.6 in fins and the strakes add a
 		// little to the drag about its face, an estimate.
 		{Name: "gbu32", Offset: flight.Vec3{Y: -0.114}, Mass: 459, Area: 0.055, Length: 3.04, Radius: 0.178, Limit: struct{ Roll bool }{Roll: true}},
+		// The GBU-16: the BLU-110A/B with the Paveway II laser kit, its
+		// guidance group in the nose well and its MXU-667 wing group in place
+		// of the conical fin. 495 kg (1,092 lb, designation-systems.net); 3.68
+		// m long from its seeker's dome to its folded wings' tips (its drawn
+		// model's points file). Hung, drawn and limited as the BLU-110; its
+		// canards and the wing group's arms, 26 in across, add a little more
+		// to the drag about its face than the JDAM's fins, an estimate.
+		{Name: "gbu16", Offset: flight.Vec3{Y: -0.114}, Mass: 495, Area: 0.06, Length: 3.68, Radius: 0.178, Limit: struct{ Roll bool }{Roll: true}},
 		// The GBU-31(V)2/B: the BLU-117A/B with the JDAM kit, a KMU-556/B tail
 		// kit and strakes round its middle. 924 kg (the Navy's fact file:
 		// 2,036 lb); 3.88 m long from its DSU-33's tip to the tail kit's cap
@@ -213,6 +221,15 @@ func build() *flight.Airframe {
 		// BLU-117; its 25 in fins and the strakes add a little to the drag
 		// about its face, an estimate.
 		{Name: "gbu31", Offset: flight.Vec3{Y: -0.169}, Mass: 924, Area: 0.095, Length: 3.88, Radius: 0.232, Limit: struct{ Roll bool }{Roll: true}},
+		// The GBU-10: the BLU-117A/B with the Paveway II laser kit, its
+		// guidance group in the nose well and its MXU-651 wing group in place
+		// of the conical fin. 957 kg (the Air Force's weapons file: 2,110.25
+		// lb); 4.39 m long from its seeker's dome to its folded wings' tips
+		// (its drawn model's points file). Hung, drawn and limited as the
+		// BLU-117; its canards and the wing group's arms, 28 in across, add a
+		// little more to the drag about its face than the JDAM's fins, an
+		// estimate.
+		{Name: "gbu10", Offset: flight.Vec3{Y: -0.169}, Mass: 957, Area: 0.1, Length: 4.39, Radius: 0.232, Limit: struct{ Roll bool }{Roll: true}},
 		// The fixtures. The wing stations' single launcher and the LAU-115
 		// with a LAU-127 each side for two rounds; the inboard pylon alone;
 		// the centreline pylon; the cheeks' LAU-116 ejector.

@@ -108,6 +108,10 @@ func TestCarriage(t *testing.T) {
 		{"gbu383", 3, Vec3{X: 0.0, Y: -1.17, Z: -2.24}, 268, 0.035, 0, 0, true},
 		// The GBU-12: the BLU-111's place, heavier by the Paveway II kit.
 		{"gbu123", 3, Vec3{X: 0.0, Y: -1.17, Z: -2.24}, 275, 0.04, 0, 0, true},
+		// The GBU-16 and GBU-10: the BLU-110's and BLU-117's places, heavier by
+		// the Paveway II kit.
+		{"gbu162", 2, Vec3{X: 0.0, Y: -1.164, Z: -3.35}, 495, 0.06, 0, 0, true},
+		{"gbu107", 7, Vec3{X: 0.0, Y: -1.269, Z: 2.24}, 957, 0.1, 0, 0, true},
 		// The GBU-32(V)2/B: the BLU-110's place, heavier by the JDAM kit.
 		{"gbu322", 2, Vec3{X: 0.0, Y: -1.164, Z: -3.35}, 459, 0.055, 0, 0, true},
 		// The BLU-117A/B: its axis 0.169 m under a round's.

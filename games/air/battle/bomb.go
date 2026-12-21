@@ -116,6 +116,11 @@ var Bombs = map[string]Ballistics{
 	// guidance group fills the nose well, so it has no DSU-33. Its case,
 	// charge and fragments are the BLU-111's.
 	"gbu12": {Drag: mk82, Lugs: 1.25, Unfolding: 0.3, Seeker: true, Charge: 89, Case: 135, Mott: 0.008},
+	// The GBU-16 and GBU-10 (gbu16, gbu10): the BLU-110 and BLU-117 with the
+	// Paveway II kit, falling on their bombs' tables, unfolding and fuzed as
+	// the GBU-12. Their cases, charges and fragments are their bombs'.
+	"gbu16": {Drag: mk83, Lugs: 1, Unfolding: 0.3, Seeker: true, Charge: 202, Case: 218, Mott: 0.011},
+	"gbu10": {Drag: mk83, Lugs: 1, Unfolding: 0.3, Seeker: true, Charge: 409, Case: 440, Mott: 0.015},
 	// The BLU-110 is the Mk 83's case, with 202 kg of PBXN-109 (the
 	// catalogue's entry), flying on the Mk 83's own table, its lugs already in
 	// it; its DSU-33 is rounder than the plug the table's bombs flew with,
